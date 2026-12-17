@@ -18,8 +18,8 @@
 //	nextGenerationRuleTreeMoorePartial4 (RuleTree, Moore)
 //	nextGenerationRuleTreeVN (RuleTree, von Neumann)
 //	nextGenerationRuleTableMoore (RuleTable, Moore)
-//	nextGenerationRuleTableHex (RuleTable, Moore)
-//	nextGenerationRuleTableVN (RuleTable, Moore)
+//	nextGenerationRuleTableHex (RuleTable, Hex)
+//	nextGenerationRuleTableVN (RuleTable, von Neumann)
 //	nextGenerationRuleLoaderMooreLookupN (RuleLoader, Moore)
 //	nextGenerationRuleLoaderVNLookupN (RuleLoader, von Neumann)
 //	nextGenerationRuleLoaderHexLookupN (RuleLoader, Hex)
@@ -1031,7 +1031,7 @@ void convertToPensNeighbours(
 				}
 
 				// if any pens were > 1 then the tile is alive
-				if (tileAlive & 0xfefefefe) {
+				if (tileAlive) {
 					nextTiles |= (1 << b);
 				}
 			}
@@ -1282,8 +1282,8 @@ void nextGeneration(
 	uint32_t neighbours = 0;
 
 	// bottom left
-	const uint32_t bLeftX = (width - bWidth) / 2;
-	const uint32_t bBottomY = (height - bHeight) / 2;
+	const uint32_t bLeftX = (width - bWidth + 1) / 2;
+	const uint32_t bBottomY = (height - bHeight + 1) / 2;
 
 	// top right
 	const uint32_t bRightX = bLeftX + bWidth - 1;
@@ -2167,7 +2167,7 @@ void nextGenerationSuperMoore(
 							switch (c) {
 								case 1:  value = 2; break;
 								case 3:
-								case 5:  value = 9; break;
+								case 5:  value = 4; break;
 								case 7:
 								case 8:  value = 0; break;
 								case 9:  value = 10; break;
@@ -2474,7 +2474,7 @@ void nextGenerationSuperHex(
 							if (c == 1) {
 								value = 2;
 							} else if (c == 3 || c == 5) {
-								value = 9;
+								value = 4;
 							} else if (c == 7 || c == 8 || c >= 13) {
 								value = 0;
 							} else if (c == 9) {
@@ -2835,7 +2835,7 @@ void nextGenerationSuperVN(
 							if (c == 1) {
 								value = 2;
 							} else if (c == 3 || c == 5) {
-								value = 9;
+								value = 4;
 							} else if (c == 7 || c == 8 || c >= 13) {
 								value = 0;
 							} else if (c == 9) {
@@ -10592,6 +10592,7 @@ void nextGenerationRuleTableVN(
 							} else {
 								e = gridRow1[x + 1];
 							}
+							s = gridRow2[x];
 
 							uint32_t *lutc = lut0 + c * nCompressed;
 							uint32_t *lutn = lut1 + n * nCompressed;

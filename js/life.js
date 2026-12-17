@@ -27983,7 +27983,7 @@ This file is part of LifeViewer
 
 			// get alternate lookup buffer if specified
 			if (this.altSpecified) {
-				ruleArray = this.manager.ruleAltArray;
+				ruleArray = this.manager.ruleArray;
 			}
 		} else {
 			grid = this.colourGrid;
@@ -27991,6 +27991,11 @@ This file is part of LifeViewer
 			nextGrid = this.nextColourGrid;
 			tileGrid = this.tileGrid;
 			nextTileGrid = this.nextTileGrid;
+
+			// get alternate lookup buffer if specified
+			if (this.altSpecified) {
+				ruleArray = this.manager.ruleAltArray;
+			}
 		}
 
 		// clear column occupied flags

@@ -1,3 +1,7 @@
+Build 1389
+- fixed issue with LifeViewer Pro RuleTable VN iterator for rules with > 32 states
+- fixed issue with LifeViewer Pro Super iterator
+
 Build 1388
 - significant performance improvements for LifeViewer Pro
 	- HROT von Neumann 2-state 7x
