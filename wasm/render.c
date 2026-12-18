@@ -500,76 +500,37 @@ void create32x32ColourGrid(
 						uint32_t *colourRow = colourGrid + cr + colourRowOffset;
 						uint32_t *smallRow = smallColourGrid + cr + colourRowOffset;
 
-						uint32_t max = 0;
+						// maximum of each byte lane over the whole block, reduced to one value at the end
+						v128_t blockMax = wasm_i8x16_splat(0);
 
 						// process the left two tiles
-						for (uint32_t h = bottomY; h < topY; h += 4) {
-							// load a row of the tile
-							v128_t row1 = wasm_v128_load(colourRow);
-							v128_t row2 = wasm_v128_load(colourRow + colourGridWidth);
-							v128_t row3 = wasm_v128_load(colourRow + cgw2);
-							v128_t row4 = wasm_v128_load(colourRow + cgw3);
-
-							// get the maximum of the rows
-							row1 = wasm_u8x16_max(row1, row2);
-							row3 = wasm_u8x16_max(row3, row4);
-							v128_t v16x1 = wasm_u8x16_max(row1, row3);
-
-							// perform pairwise maximum of 16 lanes to reduce to 8 lanes
-							v16x1 = wasm_u8x16_max(v16x1, wasm_i8x16_swizzle(v16x1, swizzle8));
-
-							// reduce to 4 lanes
-							v16x1 = wasm_u8x16_max(v16x1, wasm_i8x16_swizzle(v16x1, swizzle4));
-
-							// reduce to 2 lanes
-							v16x1 = wasm_u8x16_max(v16x1, wasm_i8x16_swizzle(v16x1, swizzle2));
-
-							// reduce to 1 lane (final result)
-							v16x1 = wasm_u8x16_max(v16x1, wasm_i8x16_swizzle(v16x1, swizzle1));
-
-							// extract the maximum value from the final reduced vector
-							uint32_t rowMax = wasm_u8x16_extract_lane(v16x1, 0);
-							if (rowMax > max) {
-								max = rowMax;
+							for (uint32_t h = bottomY; h < topY; h += 4) {
+								v128_t row1 = wasm_v128_load(colourRow);
+								v128_t row2 = wasm_v128_load(colourRow + colourGridWidth);
+								v128_t row3 = wasm_v128_load(colourRow + cgw2);
+								v128_t row4 = wasm_v128_load(colourRow + cgw3);
+								blockMax = wasm_u8x16_max(blockMax, wasm_u8x16_max(wasm_u8x16_max(row1, row2), wasm_u8x16_max(row3, row4)));
+								colourRow += cgw4;
 							}
-
-							colourRow += cgw4;
-						}
 
 						// process the right two tiles
 						colourRow = colourGrid + cr + colourRowOffset + 4;
-						for (uint32_t h = bottomY; h < topY; h += 4) {
-							// load a row of the tile
-							v128_t row1 = wasm_v128_load(colourRow);
-							v128_t row2 = wasm_v128_load(colourRow + colourGridWidth);
-							v128_t row3 = wasm_v128_load(colourRow + cgw2);
-							v128_t row4 = wasm_v128_load(colourRow + cgw3);
-
-							// get the maximum of the rows
-							row1 = wasm_u8x16_max(row1, row2);
-							row3 = wasm_u8x16_max(row3, row4);
-							v128_t v16x1 = wasm_u8x16_max(row1, row3);
-
-							// perform pairwise maximum of 16 lanes to reduce to 8 lanes
-							v16x1 = wasm_u8x16_max(v16x1, wasm_i8x16_swizzle(v16x1, swizzle8));
-
-							// reduce to 4 lanes
-							v16x1 = wasm_u8x16_max(v16x1, wasm_i8x16_swizzle(v16x1, swizzle4));
-
-							// reduce to 2 lanes
-							v16x1 = wasm_u8x16_max(v16x1, wasm_i8x16_swizzle(v16x1, swizzle2));
-
-							// reduce to 1 lane (final result)
-							v16x1 = wasm_u8x16_max(v16x1, wasm_i8x16_swizzle(v16x1, swizzle1));
-
-							// extract the maximum value from the final reduced vector
-							uint32_t rowMax = wasm_u8x16_extract_lane(v16x1, 0);
-							if (rowMax > max) {
-								max = rowMax;
+							for (uint32_t h = bottomY; h < topY; h += 4) {
+								v128_t row1 = wasm_v128_load(colourRow);
+								v128_t row2 = wasm_v128_load(colourRow + colourGridWidth);
+								v128_t row3 = wasm_v128_load(colourRow + cgw2);
+								v128_t row4 = wasm_v128_load(colourRow + cgw3);
+								blockMax = wasm_u8x16_max(blockMax, wasm_u8x16_max(wasm_u8x16_max(row1, row2), wasm_u8x16_max(row3, row4)));
+								colourRow += cgw4;
 							}
 
-							colourRow += cgw4;
-						}
+						// reduce 16 lanes to 1
+						blockMax = wasm_u8x16_max(blockMax, wasm_i8x16_swizzle(blockMax, swizzle8));
+						blockMax = wasm_u8x16_max(blockMax, wasm_i8x16_swizzle(blockMax, swizzle4));
+						blockMax = wasm_u8x16_max(blockMax, wasm_i8x16_swizzle(blockMax, swizzle2));
+						blockMax = wasm_u8x16_max(blockMax, wasm_i8x16_swizzle(blockMax, swizzle1));
+						const uint32_t max = wasm_u8x16_extract_lane(blockMax, 0);
+
 						*smallRow = max;
 					}
 					leftX += xSize1;
@@ -1125,84 +1086,45 @@ void create32x32ColourGridSuper(
 						uint32_t *colourRow = colourGrid + cr + colourRowOffset;
 						uint32_t *smallRow = smallColourGrid + cr + colourRowOffset;
 
-						uint32_t max = 0;
+						// maximum of each byte lane over the whole block, reduced to one value at the end
+						v128_t blockMax = wasm_i8x16_splat(0);
 
 						// process the left two tiles
-						for (uint32_t h = bottomY; h < topY; h += 4) {
-							// load a row of the tile
-							v128_t row1 = wasm_v128_load(colourRow);
-							row1 = wasm_v128_or(row1, wasm_i8x16_shl(wasm_v128_and(row1, lsbMask), 5));
-							v128_t row2 = wasm_v128_load(colourRow + colourGridWidth);
-							row2 = wasm_v128_or(row2, wasm_i8x16_shl(wasm_v128_and(row2, lsbMask), 5));
-							v128_t row3 = wasm_v128_load(colourRow + cgw2);
-							row3 = wasm_v128_or(row3, wasm_i8x16_shl(wasm_v128_and(row3, lsbMask), 5));
-							v128_t row4 = wasm_v128_load(colourRow + cgw3);
-							row4 = wasm_v128_or(row4, wasm_i8x16_shl(wasm_v128_and(row4, lsbMask), 5));
-
-							// get the maximum of the rows
-							row1 = wasm_u8x16_max(row1, row2);
-							row3 = wasm_u8x16_max(row3, row4);
-							v128_t v16x1 = wasm_u8x16_max(row1, row3);
-
-							// perform pairwise maximum of 16 lanes to reduce to 8 lanes
-							v16x1 = wasm_u8x16_max(v16x1, wasm_i8x16_swizzle(v16x1, swizzle8));
-
-							// reduce to 4 lanes
-							v16x1 = wasm_u8x16_max(v16x1, wasm_i8x16_swizzle(v16x1, swizzle4));
-
-							// reduce to 2 lanes
-							v16x1 = wasm_u8x16_max(v16x1, wasm_i8x16_swizzle(v16x1, swizzle2));
-
-							// reduce to 1 lane (final result)
-							v16x1 = wasm_u8x16_max(v16x1, wasm_i8x16_swizzle(v16x1, swizzle1));
-
-							// extract the maximum value from the final reduced vector
-							uint32_t rowMax = wasm_u8x16_extract_lane(v16x1, 0);
-							if (rowMax > max) {
-								max = rowMax;
+							for (uint32_t h = bottomY; h < topY; h += 4) {
+								v128_t row1 = wasm_v128_load(colourRow);
+								row1 = wasm_v128_or(row1, wasm_i8x16_shl(wasm_v128_and(row1, lsbMask), 5));
+								v128_t row2 = wasm_v128_load(colourRow + colourGridWidth);
+								row2 = wasm_v128_or(row2, wasm_i8x16_shl(wasm_v128_and(row2, lsbMask), 5));
+								v128_t row3 = wasm_v128_load(colourRow + cgw2);
+								row3 = wasm_v128_or(row3, wasm_i8x16_shl(wasm_v128_and(row3, lsbMask), 5));
+								v128_t row4 = wasm_v128_load(colourRow + cgw3);
+								row4 = wasm_v128_or(row4, wasm_i8x16_shl(wasm_v128_and(row4, lsbMask), 5));
+								blockMax = wasm_u8x16_max(blockMax, wasm_u8x16_max(wasm_u8x16_max(row1, row2), wasm_u8x16_max(row3, row4)));
+								colourRow += cgw4;
 							}
-
-							colourRow += cgw4;
-						}
 
 						// process the right two tiles
 						colourRow = colourGrid + cr + colourRowOffset + 4;
-						for (uint32_t h = bottomY; h < topY; h += 4) {
-							// load a row of the tile
-							v128_t row1 = wasm_v128_load(colourRow);
-							row1 = wasm_v128_or(row1, wasm_i8x16_shl(wasm_v128_and(row1, lsbMask), 5));
-							v128_t row2 = wasm_v128_load(colourRow + colourGridWidth);
-							row2 = wasm_v128_or(row2, wasm_i8x16_shl(wasm_v128_and(row2, lsbMask), 5));
-							v128_t row3 = wasm_v128_load(colourRow + cgw2);
-							row3 = wasm_v128_or(row3, wasm_i8x16_shl(wasm_v128_and(row3, lsbMask), 5));
-							v128_t row4 = wasm_v128_load(colourRow + cgw3);
-							row4 = wasm_v128_or(row4, wasm_i8x16_shl(wasm_v128_and(row4, lsbMask), 5));
-
-							// get the maximum of the rows
-							row1 = wasm_u8x16_max(row1, row2);
-							row3 = wasm_u8x16_max(row3, row4);
-							v128_t v16x1 = wasm_u8x16_max(row1, row3);
-
-							// perform pairwise maximum of 16 lanes to reduce to 8 lanes
-							v16x1 = wasm_u8x16_max(v16x1, wasm_i8x16_swizzle(v16x1, swizzle8));
-
-							// reduce to 4 lanes
-							v16x1 = wasm_u8x16_max(v16x1, wasm_i8x16_swizzle(v16x1, swizzle4));
-
-							// reduce to 2 lanes
-							v16x1 = wasm_u8x16_max(v16x1, wasm_i8x16_swizzle(v16x1, swizzle2));
-
-							// reduce to 1 lane (final result)
-							v16x1 = wasm_u8x16_max(v16x1, wasm_i8x16_swizzle(v16x1, swizzle1));
-
-							// extract the maximum value from the final reduced vector
-							uint32_t rowMax = wasm_u8x16_extract_lane(v16x1, 0);
-							if (rowMax > max) {
-								max = rowMax;
+							for (uint32_t h = bottomY; h < topY; h += 4) {
+								v128_t row1 = wasm_v128_load(colourRow);
+								row1 = wasm_v128_or(row1, wasm_i8x16_shl(wasm_v128_and(row1, lsbMask), 5));
+								v128_t row2 = wasm_v128_load(colourRow + colourGridWidth);
+								row2 = wasm_v128_or(row2, wasm_i8x16_shl(wasm_v128_and(row2, lsbMask), 5));
+								v128_t row3 = wasm_v128_load(colourRow + cgw2);
+								row3 = wasm_v128_or(row3, wasm_i8x16_shl(wasm_v128_and(row3, lsbMask), 5));
+								v128_t row4 = wasm_v128_load(colourRow + cgw3);
+								row4 = wasm_v128_or(row4, wasm_i8x16_shl(wasm_v128_and(row4, lsbMask), 5));
+								blockMax = wasm_u8x16_max(blockMax, wasm_u8x16_max(wasm_u8x16_max(row1, row2), wasm_u8x16_max(row3, row4)));
+								colourRow += cgw4;
 							}
 
-							colourRow += cgw4;
-						}
+						// reduce 16 lanes to 1
+						blockMax = wasm_u8x16_max(blockMax, wasm_i8x16_swizzle(blockMax, swizzle8));
+						blockMax = wasm_u8x16_max(blockMax, wasm_i8x16_swizzle(blockMax, swizzle4));
+						blockMax = wasm_u8x16_max(blockMax, wasm_i8x16_swizzle(blockMax, swizzle2));
+						blockMax = wasm_u8x16_max(blockMax, wasm_i8x16_swizzle(blockMax, swizzle1));
+						const uint32_t max = wasm_u8x16_extract_lane(blockMax, 0);
+
 						*smallRow = max & removeMask;
 					}
 					leftX += xSize1;
@@ -1215,6 +1137,184 @@ void create32x32ColourGridSuper(
 		bottomY += tileY << 1;
 		topY += tileY << 1;
 		tileRowOffset += tileGridWidth << 1;
+	}
+}
+
+
+// Render helpers shared by the four render functions below.
+//
+// Two things make the renders faster when zoomed in, both giving exactly the same pixels as before:
+//	1. display rows that read the same grid row (and so would be drawn identically) are copied from the row above
+//	2. runs of display pixels that read the same grid cell are drawn with one lookup and vector fills, rather
+//	   than one lookup per pixel (used from zoom RENDER_GRID_RUN_ZOOM for the grid renders and RENDER_OVERLAY_RUN_ZOOM
+//	   for the overlay renders; below those the original per pixel lookups are faster)
+
+// most horizontal runs on a display row
+#define RENDER_RUN_MAX 16384
+
+// zooms at which run filling is used
+#define RENDER_GRID_RUN_ZOOM 3
+#define RENDER_OVERLAY_RUN_ZOOM 2
+
+// grid cell x offset (or off grid marker), first display pixel and display pixel after the end of each run
+static int32_t renderRunX[RENDER_RUN_MAX];
+static uint32_t renderRunStart[RENDER_RUN_MAX];
+static uint32_t renderRunEnd[RENDER_RUN_MAX];
+
+// number of runs (from the left) that end at least 3 pixels before the end of the row
+static uint32_t renderRunsSafe;
+
+// set the end of each run and how many can use the fast fill
+static void renderSetRunEnds(const uint32_t runs, const uint32_t n) {
+	renderRunsSafe = 0;
+	for (uint32_t r = 0; r < runs; r++) {
+		renderRunEnd[r] = (r + 1 < runs) ? renderRunStart[r + 1] : n;
+		if (renderRunEnd[r] + 3 <= n) {
+			renderRunsSafe = r + 1;
+		}
+	}
+}
+
+// find the runs of equal x offsets in the first n display pixels if zoomed in to at least minZoom
+// returns the number of runs, or 0 if runs should not be used
+static uint32_t renderFindRuns16(const uint16_t *const xOffsets, const uint32_t n, const double camZoom, const double minZoom) {
+	uint32_t runs = 0;
+
+	if (!(camZoom >= minZoom)) {
+		return 0;
+	}
+
+	for (uint32_t i = 0; i < n; i++) {
+		if (i == 0 || xOffsets[i] != xOffsets[i - 1]) {
+			if (runs == RENDER_RUN_MAX) {
+				return 0;
+			}
+			renderRunX[runs] = xOffsets[i];
+			renderRunStart[runs] = i;
+			runs++;
+		}
+	}
+
+	renderSetRunEnds(runs, n);
+
+	return runs;
+}
+
+static uint32_t renderFindRuns32(const int32_t *const xOffsets, const uint32_t n, const double camZoom, const double minZoom) {
+	uint32_t runs = 0;
+
+	if (!(camZoom >= minZoom)) {
+		return 0;
+	}
+
+	for (uint32_t i = 0; i < n; i++) {
+		if (i == 0 || xOffsets[i] != xOffsets[i - 1]) {
+			if (runs == RENDER_RUN_MAX) {
+				return 0;
+			}
+			renderRunX[runs] = xOffsets[i];
+			renderRunStart[runs] = i;
+			runs++;
+		}
+	}
+
+	renderSetRunEnds(runs, n);
+
+	return runs;
+}
+
+// fill display pixels start to end - 1 with a colour
+// may write up to 3 pixels past end (the next run then overwrites them), so only for runs that end at least
+// 3 pixels before the end of the row (the first renderRunsSafe runs)
+static inline void renderFillRun(uint32_t *const out, uint32_t start, const uint32_t end, const uint32_t colour) {
+	const v128_t colourVec = wasm_u32x4_splat(colour);
+
+	do {
+		wasm_v128_store(out + start, colourVec);
+		start += 4;
+	} while (start < end);
+}
+
+// fill display pixels start to end - 1 with a colour, writing nothing past end (for the runs at the end of a row)
+static inline void renderFillRunEnd(uint32_t *const out, uint32_t start, const uint32_t end, const uint32_t colour) {
+	const v128_t colourVec = wasm_u32x4_splat(colour);
+
+	while (start + 4 <= end) {
+		wasm_v128_store(out + start, colourVec);
+		start += 4;
+	}
+	while (start < end) {
+		out[start++] = colour;
+	}
+}
+
+// copy a display row of w8 8 pixel chunks (kept out of line: inlined it slows the per pixel vector code in the overlay renders)
+static void __attribute__((noinline)) renderCopyRow(uint32_t *restrict out, const uint32_t *restrict in, const uint32_t w8) {
+	for (uint32_t w = 0; w < w8; w++) {
+		wasm_v128_store(out, wasm_v128_load(in));
+		wasm_v128_store(out + 4, wasm_v128_load(in + 4));
+		out += 8;
+		in += 8;
+	}
+}
+
+// pixel colour index for a [R]History overlay cell (the scalar form of the 16 bit lane code in the overlay renders)
+static inline uint32_t renderOverlayIndex(const uint32_t pixel, const uint32_t overlay, const uint16_t state3,
+	const uint16_t state4, const uint16_t state5, const uint16_t state6, const int16_t aliveStart) {
+	const uint16_t p = (uint16_t)pixel;
+	const uint16_t o = (uint16_t)overlay;
+	const uint32_t isState4or6 = (o == state4) | (o == state6);
+	const uint32_t isState3or5 = (o == state3) | (o == state5);
+	const uint32_t cellAlive = (int16_t)p >= aliveStart;
+	uint16_t result = o;
+
+	if (isState4or6 & cellAlive) {
+		result = state3;
+	}
+	if (isState3or5 & !cellAlive) {
+		result = state4;
+	}
+
+	return (isState4or6 | isState3or5) ? result : p;
+}
+
+// display colour for a run in the clipped overlay render: an on grid cell, off grid or off max grid
+static inline uint32_t renderOverlayClipColour(const int32_t i, const uint8_t *const gridRow, const uint8_t *const overlayRow,
+	const uint32_t *const pixelColours, const uint16_t state3, const uint16_t state4, const uint16_t state5, const uint16_t state6,
+	const int16_t aliveStart, const uint32_t offMaxGrid) {
+	if (i >= 0) {
+		return pixelColours[renderOverlayIndex(gridRow[i], overlayRow[i], state3, state4, state5, state6, aliveStart)];
+	}
+	if (i == -2) {
+		// off grid
+		return pixelColours[0];
+	}
+	if (i == -1) {
+		// off max grid
+		return offMaxGrid;
+	}
+
+	// not produced by the x offsets, but matches the vector code
+	return pixelColours[renderOverlayIndex(gridRow[0], overlayRow[0], state3, state4, state5, state6, aliveStart)];
+}
+
+// draw a display row of the overlay renders from the runs
+// kept out of line so the per pixel vector code in the renders is compiled as before
+static void __attribute__((noinline)) renderOverlayRuns(uint32_t *const out, const uint8_t *const gridRow, const uint8_t *const overlayRow,
+	const uint32_t *const pixelColours, const uint16_t state3, const uint16_t state4, const uint16_t state5, const uint16_t state6,
+	const int16_t aliveStart, const uint32_t clip, const uint32_t offMaxGrid, const uint32_t runs) {
+	uint32_t r = 0;
+
+	for (; r < runs; r++) {
+		const int32_t i = renderRunX[r];
+		const uint32_t c = clip ? renderOverlayClipColour(i, gridRow, overlayRow, pixelColours, state3, state4, state5, state6, aliveStart, offMaxGrid)
+			: pixelColours[renderOverlayIndex(gridRow[i], overlayRow[i], state3, state4, state5, state6, aliveStart)];
+
+		if (r < renderRunsSafe) {
+			renderFillRun(out, renderRunStart[r], renderRunEnd[r], c);
+		} else {
+			renderFillRunEnd(out, renderRunStart[r], renderRunEnd[r], c);
+		}
 	}
 }
 
@@ -1256,12 +1356,42 @@ void renderGridNoClipNoRotate(
 		xOffsets[i] = ((uint16_t)(sx + i * dyx)) & wm;
 	}
 
+	// display row length and runs of display pixels reading the same grid cell
+	const uint32_t rowLen = w8 << 3;
+	const uint32_t runs = renderFindRuns16(xOffsets, rowLen, camZoom, RENDER_GRID_RUN_ZOOM);
+	uint32_t lastRow = 0, haveLast = 0;
+
 	// process each row
 	for (uint32_t h = 0; h < displayHeight; h++) {
+		const uint32_t gridY = (uint32_t)sy & hm;
+
+		// a display row drawn from the same grid row as the one above is a copy of it
+		if (haveLast && gridY == lastRow) {
+			renderCopyRow(out32, out32 - rowLen, w8);
+			out32 += rowLen;
+			sy += dyy;
+			continue;
+		}
+		lastRow = gridY;
+		haveLast = 1;
+
 		// local restrict pointers for the current row
-		const uint8_t *restrict gridRow = grid + ((uint32_t)sy & hm) * gridWidth;
+		const uint8_t *restrict gridRow = grid + gridY * gridWidth;
 		const uint16_t *restrict xPtr = xOffsets;
 
+		if (runs) {
+			// zoomed in so draw each run with one lookup
+			uint32_t r = 0;
+			for (; r < renderRunsSafe; r++) {
+				const uint32_t c = colors[gridRow[renderRunX[r]]];
+				renderFillRun(out32, renderRunStart[r], renderRunEnd[r], c);
+			}
+			for (; r < runs; r++) {
+				const uint32_t c = colors[gridRow[renderRunX[r]]];
+				renderFillRunEnd(out32, renderRunStart[r], renderRunEnd[r], c);
+			}
+			out32 += rowLen;
+		} else
 		// process each 8 pixel chunk on the row
 		for (uint32_t w = 0; w < w8; w++) {
 
@@ -1371,15 +1501,46 @@ void renderGridClipNoRotate(
 	uint32_t *restrict out32 = data32;
 	const uint32_t *restrict colors = pixelColours;
 
+	// display row length and runs of display pixels reading the same grid cell
+	const uint32_t rowLen = w8 << 3;
+	const uint32_t runs = renderFindRuns32(xOffsets, rowLen, camZoom, RENDER_GRID_RUN_ZOOM);
+	int32_t lastRow = 0;
+	uint32_t haveLast = 0;
+
 	// process each row
 	for (uint32_t h = 0; h < displayHeight; h++) {
 		int32_t yi = (int32_t)floor(sy);
+
+		// a display row drawn from the same grid row as the one above is a copy of it
+		if (haveLast && yi == lastRow) {
+			renderCopyRow(out32, out32 - rowLen, w8);
+			out32 += rowLen;
+			sy += dyy;
+			continue;
+		}
+		lastRow = yi;
+		haveLast = 1;
 
 		if (yi >= 0 && ((yi & ht) == (yi & hm))) {
 			// on the grid
 			const uint8_t *restrict gridRow = grid + (yi & hm) * gridWidth;
 			const int32_t *restrict xPtr = xOffsets;
 
+			if (runs) {
+				// zoomed in so draw each run with one lookup
+				uint32_t r = 0;
+				for (; r < renderRunsSafe; r++) {
+					const int32_t i = renderRunX[r];
+					const uint32_t c = (i >= 0) ? colors[gridRow[i]] : ((i == offGridValue) ? offGridColor : offMaxGrid);
+					renderFillRun(out32, renderRunStart[r], renderRunEnd[r], c);
+				}
+				for (; r < runs; r++) {
+					const int32_t i = renderRunX[r];
+					const uint32_t c = (i >= 0) ? colors[gridRow[i]] : ((i == offGridValue) ? offGridColor : offMaxGrid);
+					renderFillRunEnd(out32, renderRunStart[r], renderRunEnd[r], c);
+				}
+				out32 += rowLen;
+			} else
 			for (uint32_t w = 0; w < w8; w++) {
 				int32_t i0 = xPtr[0];
 				int32_t i1 = xPtr[1];
@@ -1483,11 +1644,33 @@ void renderOverlayNoClipNoRotate(
 		xOffsets[i] = ((uint16_t)(sx + i * dyx)) & wm;
 	}
 
+	// display row length and runs of display pixels reading the same grid cell
+	const uint32_t rowLen = w8 << 3;
+	const uint32_t runs = renderFindRuns16(xOffsets, rowLen, camZoom, RENDER_OVERLAY_RUN_ZOOM);
+	uint32_t lastRow = 0, haveLast = 0;
+
 	// process each row
 	for (uint32_t h = 0; h < displayHeight; h++) {
-		uint8_t *gridRow = grid + ((uint32_t)sy & hm) * gridWidth;
-		uint8_t *overlayRow = overlayGrid + ((uint32_t)sy & hm) * gridWidth;
+		const uint32_t gridY = (uint32_t)sy & hm;
 
+		// a display row drawn from the same grid row as the one above is a copy of it
+		if (haveLast && gridY == lastRow) {
+			renderCopyRow(data32, data32 - rowLen, w8);
+			data32 += rowLen;
+			sy += dyy;
+			continue;
+		}
+		lastRow = gridY;
+		haveLast = 1;
+
+		uint8_t *gridRow = grid + gridY * gridWidth;
+		uint8_t *overlayRow = overlayGrid + gridY * gridWidth;
+
+		if (runs) {
+			// zoomed in so draw each run with one lookup
+			renderOverlayRuns(data32, gridRow, overlayRow, pixelColours, state3, state4, state5, state6, (int16_t)aliveStart, 0, 0, runs);
+			data32 += rowLen;
+		} else
 		// process each 8 pixel chunk on the row
 		for (uint32_t w = 0; w < w8; w++) {
 			// load 8 pixel indices
@@ -1681,16 +1864,37 @@ void renderOverlayClipNoRotate(
 	const v128_t state6Vec = wasm_u16x8_splat(state6);
 	const v128_t aliveVec = wasm_u16x8_splat(aliveStart);
 
+	// display row length and runs of display pixels reading the same grid cell
+	const uint32_t rowLen = w8 << 3;
+	const uint32_t runs = renderFindRuns32(xOffsets, rowLen, camZoom, RENDER_OVERLAY_RUN_ZOOM);
+	int32_t lastRow = 0;
+	uint32_t haveLast = 0;
+
 	// process each row
 	for (uint32_t h = 0; h < displayHeight; h++) {
 		// get the next grid row
 		int32_t yi = (int32_t)floor(sy);
+
+		// a display row drawn from the same grid row as the one above is a copy of it
+		if (haveLast && yi == lastRow) {
+			renderCopyRow(data32, data32 - rowLen, w8);
+			data32 += rowLen;
+			sy += dyy;
+			continue;
+		}
+		lastRow = yi;
+		haveLast = 1;
 
 		// check the row is on the grid
 		if (yi >= 0 && ((yi & ht) == (yi & hm))) {
 			uint8_t *gridRow = grid + (yi & hm) * gridWidth;
 			uint8_t *overlayRow = overlayGrid + (yi & hm) * gridWidth;
 
+			if (runs) {
+				// zoomed in so draw each run with one lookup
+				renderOverlayRuns(data32, gridRow, overlayRow, pixelColours, state3, state4, state5, state6, (int16_t)aliveStart, 1, offMaxGrid, runs);
+				data32 += rowLen;
+			} else
 			for (uint32_t w = 0; w < w8; w++) {
 				// load 8 pixel indices
 				v128_t indices1 = wasm_v128_load(xOffsets + (w << 3));
@@ -1826,4 +2030,3 @@ void renderOverlayClipNoRotate(
 		sy += dyy;
 	}
 }
-

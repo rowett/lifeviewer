@@ -35,10 +35,109 @@ This file is part of LifeViewer
 #include <wasm_simd128.h>
 #include <emscripten.h>
 
+// reverse byte order
+// alive cells in a middle chunk from which the counts are updated with vectors
+#define COUNT_VECTOR_MIN 4
 
-EMSCRIPTEN_KEEPALIVE
-// update cell occupancy for rotor and stator calculation
-void updateOccupancyStrict(
+#define REVERSE_VEC wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
+
+// alive cells in a 16 cell chunk as a 16 bit mask
+// (FIRST: bit 15 is the first cell, LAST: bit 0 is the first cell)
+// ALIVE_GE: alive if the state is at least aliveStart, ALIVE_ODD: alive if the state is odd (Super and RuleTree)
+#define ALIVE_GE(p, aliveVec) wasm_u8x16_ge(wasm_v128_load(p), aliveVec)
+#define ALIVE_ODD(p, oneVec) wasm_i8x16_eq(wasm_v128_and(wasm_v128_load(p), oneVec), oneVec)
+
+// write a row of occupancy frame words for the cells left to right from 16 bit chunk masks (bit 15 is the first cell)
+// each frame word holds 16 cells, the first in bit 15, and the last word holds the remaining cells in its top bits
+#define OCCUPANCY_ROWS(ALIVE, aliveVec) { \
+	const uint32_t first = left & ~15; \
+	const uint32_t chunks = ((right & ~15) - first) / 16 + 1; \
+	const uint32_t shift = left & 15; \
+	const uint32_t cells = right - left + 1; \
+	const uint32_t words = (cells + 15) >> 4; \
+	const uint32_t tail = cells & 15; \
+	const uint32_t lastWordMask = tail ? (0xffff << (16 - tail)) & 0xffff : 0xffff; \
+	uint32_t rowOffset = generation * bitFrameInBytes; \
+	for (uint32_t y = bottom; y <= top; y++) { \
+		uint16_t *frameRow = frames + rowOffset; \
+		const uint8_t *colourRow = colourGrid + y * colourGridWidth + first; \
+		uint32_t prev = wasm_i8x16_bitmask(wasm_i8x16_swizzle(ALIVE(colourRow, aliveVec), REVERSE_VEC)); \
+		uint32_t k = 0; \
+		if (shift) { \
+			/* each word is the end of one chunk and the start of the next */ \
+			for (; k + 1 < words; k++) { \
+				colourRow += 16; \
+				const uint32_t cur = wasm_i8x16_bitmask(wasm_i8x16_swizzle(ALIVE(colourRow, aliveVec), REVERSE_VEC)); \
+				frameRow[k] = (prev << shift) | (cur >> (16 - shift)); \
+				prev = cur; \
+			} \
+			uint32_t cur = 0; \
+			if (words < chunks) { \
+				cur = wasm_i8x16_bitmask(wasm_i8x16_swizzle(ALIVE(colourRow + 16, aliveVec), REVERSE_VEC)); \
+			} \
+			frameRow[k] = ((prev << shift) | (cur >> (16 - shift))) & lastWordMask; \
+		} else { \
+			/* each word is a chunk */ \
+			for (; k + 1 < words; k++) { \
+				frameRow[k] = prev; \
+				colourRow += 16; \
+				prev = wasm_i8x16_bitmask(wasm_i8x16_swizzle(ALIVE(colourRow, aliveVec), REVERSE_VEC)); \
+			} \
+			frameRow[k] = prev & lastWordMask; \
+		} \
+		rowOffset += bitRowInBytes; \
+	} \
+}
+
+// add one to the count of each alive cell left to right in each row (counts are consecutive, one per cell)
+// the first and last chunks of a row are masked to the box; a middle chunk with many alive cells is done with vectors
+#define COUNT_CHUNK(mask, chunkCounts) { \
+	uint32_t m = (mask); \
+	while (m) { \
+		(chunkCounts)[__builtin_ctz(m)] += 1; \
+		m &= m - 1; \
+	} \
+}
+#define COUNT_ROWS(ALIVE, aliveVec) { \
+	const uint32_t first = left & ~15; \
+	const uint32_t last = right & ~15; \
+	const uint32_t cells = right - left + 1; \
+	const uint32_t firstMask = (0xffff << (left & 15)) & 0xffff; \
+	const uint32_t lastMask = 0xffff >> (15 - (right & 15)); \
+	uint32_t *rowCounts = counts - (left - first); \
+	for (uint32_t y = bottom; y <= top; y++) { \
+		const uint8_t *colourRow = colourGrid + y * colourGridWidth + first; \
+		if (first == last) { \
+			COUNT_CHUNK(wasm_i8x16_bitmask(ALIVE(colourRow, aliveVec)) & firstMask & lastMask, rowCounts); \
+		} else { \
+			COUNT_CHUNK(wasm_i8x16_bitmask(ALIVE(colourRow, aliveVec)) & firstMask, rowCounts); \
+			uint32_t *chunkCounts = rowCounts + 16; \
+			colourRow += 16; \
+			for (uint32_t x = first + 16; x < last; x += 16) { \
+				const v128_t aliveCells = ALIVE(colourRow, aliveVec); \
+				const uint32_t mask = wasm_i8x16_bitmask(aliveCells); \
+				if (__builtin_popcount(mask) >= COUNT_VECTOR_MIN) { \
+					/* subtract the all ones lanes (each -1) widened to 32 bits */ \
+					const v128_t lo16 = wasm_i16x8_extend_low_i8x16(aliveCells); \
+					const v128_t hi16 = wasm_i16x8_extend_high_i8x16(aliveCells); \
+					wasm_v128_store(chunkCounts, wasm_i32x4_sub(wasm_v128_load(chunkCounts), wasm_i32x4_extend_low_i16x8(lo16))); \
+					wasm_v128_store(chunkCounts + 4, wasm_i32x4_sub(wasm_v128_load(chunkCounts + 4), wasm_i32x4_extend_high_i16x8(lo16))); \
+					wasm_v128_store(chunkCounts + 8, wasm_i32x4_sub(wasm_v128_load(chunkCounts + 8), wasm_i32x4_extend_low_i16x8(hi16))); \
+					wasm_v128_store(chunkCounts + 12, wasm_i32x4_sub(wasm_v128_load(chunkCounts + 12), wasm_i32x4_extend_high_i16x8(hi16))); \
+				} else { \
+					COUNT_CHUNK(mask, chunkCounts); \
+				} \
+				chunkCounts += 16; \
+				colourRow += 16; \
+			} \
+			COUNT_CHUNK(wasm_i8x16_bitmask(ALIVE(colourRow, aliveVec)) & lastMask, chunkCounts); \
+		} \
+		rowCounts += cells; \
+	} \
+}
+
+// update cell occupancy for rotor and stator calculation (any frame word size)
+static void updateOccupancyStrictAnyFrame(
 	uint8_t *const colourGrid,
 	uint16_t *const frames,
 	const uint32_t bottom,
@@ -134,9 +233,8 @@ void updateOccupancyStrict(
 }
 
 
-EMSCRIPTEN_KEEPALIVE
-// update cell occupancy for rotor and stator calculation
-void updateOccupancyStrictSuperOrRuleLoader(
+// update cell occupancy for rotor and stator calculation (any frame word size)
+static void updateOccupancyStrictSuperOrRuleLoaderAnyFrame(
 	uint8_t *const colourGrid,
 	uint16_t *const frames,
 	const uint32_t bottom,
@@ -232,6 +330,66 @@ void updateOccupancyStrictSuperOrRuleLoader(
 
 
 EMSCRIPTEN_KEEPALIVE
+// update cell occupancy for rotor and stator calculation
+void updateOccupancyStrict(
+	uint8_t *const colourGrid,
+	uint16_t *const frames,
+	const uint32_t bottom,
+	const uint32_t left,
+	const uint32_t top,
+	const uint32_t right,
+	const int32_t generation,
+	const int32_t bitRowInBytes,
+	const int32_t bitFrameInBytes,
+	int32_t bitStart,
+	const int32_t aliveStart,
+	const int32_t colourGridWidth
+) {
+	// frames are 16 bit words with the first cell in the top bit
+	if (bitStart != 32768) {
+		updateOccupancyStrictAnyFrame(colourGrid, frames, bottom, left, top, right, generation, bitRowInBytes, bitFrameInBytes, bitStart, aliveStart, colourGridWidth);
+		return;
+	}
+
+	// alive cells
+	const v128_t alive = wasm_u8x16_splat(aliveStart);
+
+	// whole rows in 16 cell chunks, including the partial chunks at each end
+	// (cells outside the box in those chunks are read but not used)
+	OCCUPANCY_ROWS(ALIVE_GE, alive);
+}
+
+
+EMSCRIPTEN_KEEPALIVE
+// update cell occupancy for rotor and stator calculation
+void updateOccupancyStrictSuperOrRuleLoader(
+	uint8_t *const colourGrid,
+	uint16_t *const frames,
+	const uint32_t bottom,
+	const uint32_t left,
+	const uint32_t top,
+	const uint32_t right,
+	const int32_t generation,
+	const int32_t bitRowInBytes,
+	const int32_t bitFrameInBytes,
+	int32_t bitStart,
+	const int32_t colourGridWidth
+) {
+	// frames are 16 bit words with the first cell in the top bit
+	if (bitStart != 32768) {
+		updateOccupancyStrictSuperOrRuleLoaderAnyFrame(colourGrid, frames, bottom, left, top, right, generation, bitRowInBytes, bitFrameInBytes, bitStart, colourGridWidth);
+		return;
+	}
+
+	// alive cells mask
+	const v128_t oneVec = wasm_u8x16_splat(1);
+
+	// whole rows in 16 cell chunks, including the partial chunks at each end
+	OCCUPANCY_ROWS(ALIVE_ODD, oneVec);
+}
+
+
+EMSCRIPTEN_KEEPALIVE
 // update the cell counts for strict volatility
 void updateCellCounts(
 	uint8_t *const colourGrid,
@@ -246,58 +404,8 @@ void updateCellCounts(
 	// alive cells
 	const v128_t alive = wasm_u8x16_splat(aliveStart);
 
-	// align row to 16 bytes
-	const uint32_t align16Left = (left + 15) & ~15;
-	const uint32_t align16Right = right & ~15;
-
-	// compute the first target (either the start of a 16 byte run or if smaller the right)
-	const uint32_t leftTarget = align16Left > right + 1 ? right + 1 : align16Left;
-
-	// process each row
-	for (uint32_t y = bottom; y <= top; y++) {
-		uint32_t x = left;
-
-		// read the first cells on the row up to 16 byte alignment or right edge (whichever comes first)
-		uint8_t* colourRow = colourGrid + y * colourGridWidth + x;
-
-		while (x < leftTarget) {
-			if (*colourRow >= aliveStart) {
-				*(counts) += 1;
-			}
-			colourRow++;
-			counts++;
-			x++;
-		}
-
-		// do the rest of the row in 16 cell chunks
-		while (x < align16Right) {
-			// get the next 16 cells
-			v128_t row = wasm_v128_load(colourRow);
-			row = wasm_u8x16_ge(row, alive);
-			uint16_t mask = wasm_i8x16_bitmask(row);
-
-			// increment counts for those that are alive
-			while (mask) {
-				uint32_t i = __builtin_ctz(mask);
-				*(counts + i) += 1;
-				mask &= (mask - 1);
-			}
-
-			// next chunk
-			counts += 16;
-			colourRow += 16;
-			x += 16;
-		}
-
-		while (x <= right) {
-			if (*colourRow >= aliveStart) {
-				*(counts) += 1;
-			}
-			colourRow++;
-			counts++;
-			x++;
-		}
-	}
+	// whole rows in 16 cell chunks, including the partial chunks at each end
+	COUNT_ROWS(ALIVE_GE, alive);
 }
 
 
@@ -315,59 +423,8 @@ void updateCellCountsSuperOrRuleTree(
 	// alive cells mask
 	const v128_t oneVec = wasm_u8x16_splat(1);
 
-	// align row to 16 bytes
-	const uint32_t align16Left = (left + 15) & ~15;
-	const uint32_t align16Right = right & ~15;
-
-	// compute the first target (either the start of a 16 byte run or if smaller the right)
-	const uint32_t leftTarget = align16Left > right + 1 ? right + 1 : align16Left;
-
-	// process each row
-	for (uint32_t y = bottom; y <= top; y++) {
-		uint32_t x = left;
-
-		// read the first cells on the row up to 16 byte alignment or right edge (whichever comes first)
-		uint8_t* colourRow = colourGrid + y * colourGridWidth + x;
-
-		while (x < leftTarget) {
-			if (*colourRow & 1) {
-				*(counts) += 1;
-			}
-			colourRow++;
-			counts++;
-			x++;
-		}
-
-		// do the rest of the row in 16 cell chunks
-		while (x < align16Right) {
-			// get the next 16 cells
-			v128_t row = wasm_v128_load(colourRow);
-			row = wasm_v128_and(row, oneVec);
-			row = wasm_i8x16_eq(row, oneVec);
-			uint16_t mask = wasm_i8x16_bitmask(row);
-
-			// increment counts for those that are alive
-			while (mask) {
-				uint32_t i = __builtin_ctz(mask);
-				*(counts + i) += 1;
-				mask &= (mask - 1);
-			}
-
-			// next chunk
-			counts += 16;
-			colourRow += 16;
-			x += 16;
-		}
-
-		while (x <= right) {
-			if (*colourRow & 1) {
-				*(counts) += 1;
-			}
-			colourRow++;
-			counts++;
-			x++;
-		}
-	}
+	// whole rows in 16 cell chunks, including the partial chunks at each end
+	COUNT_ROWS(ALIVE_ODD, oneVec);
 }
 
 
@@ -708,6 +765,7 @@ void getHashRuleLoaderOrPCAOrExtended(
 	shared[0] = (uint32_t)hash;
 	shared[1] = (uint32_t)hash2;
 }
+
 
 EMSCRIPTEN_KEEPALIVE
 // create a hash from the colour grid for Generations

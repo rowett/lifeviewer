@@ -787,6 +787,186 @@ void nextGenerationWeightedStates2(
 	}
 }
 
+// row prefix sums for neighbourhoods made of one segment of cells per row (L2 / circular, hexagonal)
+// a ring of rows, one per neighbourhood row, each holding the running count of alive cells along the row modulo 256
+// (a byte); the count for a row segment is the difference of two entries, which is exact while the segment has at most
+// 255 cells
+#define SHAPED_PREFIX_BYTES (4 << 20)
+#define SHAPED_PREFIX_MAX_ROWS 1025
+#define SHAPED_PREFIX_MIN_CELLS 1
+static uint8_t shapedPrefixRows[SHAPED_PREFIX_BYTES] __attribute__((aligned(16)));
+
+// running counts for colour row y, columns colStart to colEnd, into prefixRow (prefixRow[0] is 0, prefixRow[k + 1] is the
+// count of alive cells from colStart to colStart + k)
+// alive is state > aliveThresh (2-state) or state == aliveState (N-state)
+static inline void shapedPrefixRow(uint8_t *restrict const prefixRow, const uint8_t *restrict colourRow, const int32_t colStart,
+	const int32_t colEnd, const v128_t aliveVec, const uint32_t equalMode) {
+	const v128_t zero = wasm_i8x16_splat(0);
+	const v128_t one = wasm_i8x16_splat(1);
+	v128_t carry = zero;
+
+	prefixRow[0] = 0;
+	for (int32_t x = colStart; x <= colEnd; x += 16) {
+		const v128_t cells = wasm_v128_load(colourRow + x);
+		const v128_t alive = equalMode ? wasm_i8x16_eq(cells, aliveVec) : wasm_u8x16_gt(cells, aliveVec);
+		v128_t ones = wasm_v128_and(alive, one);
+		ones = wasm_i8x16_add(ones, wasm_i8x16_shuffle(zero, ones, 0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30));
+		ones = wasm_i8x16_add(ones, wasm_i8x16_shuffle(zero, ones, 0, 1, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29));
+		ones = wasm_i8x16_add(ones, wasm_i8x16_shuffle(zero, ones, 0, 1, 2, 3, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27));
+		ones = wasm_i8x16_add(ones, wasm_i8x16_shuffle(zero, ones, 0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23));
+		ones = wasm_i8x16_add(ones, carry);
+		wasm_v128_store(prefixRow + 1 + (x - colStart), ones);
+		carry = wasm_i8x16_splat(wasm_u8x16_extract_lane(ones, 15));
+	}
+}
+
+// neighbourhood counts from row prefix sums: O(range) per cell instead of O(range^2)
+// neighbourhood row j (0 to 2 * yrange, for y - yrange + j) covers columns x + segLo[j] to x + segHi[j] (empty if segHi < segLo)
+// returns 0 (and does nothing) if the neighbourhood or grid is too big for the prefix rows or the byte arithmetic, in which
+// case the caller counts the original way
+static uint32_t segmentCountsPrefix(
+	int32_t *const counts,
+	const uint32_t countsWidth,
+	const uint8_t *const colourGrid,
+	const uint32_t colourGridWidth,
+	const int32_t *const segLo,
+	const int32_t *const segHi,
+	const int32_t bottomY,
+	const int32_t topY,
+	const int32_t leftX,
+	const int32_t rightX,
+	const int32_t xrange,
+	const int32_t yrange,
+	const uint32_t aliveValue,
+	const uint32_t equalMode
+) {
+	const int32_t startX = leftX - xrange;
+	const int32_t endX = rightX + xrange;
+	const int32_t rows = 2 * yrange + 1;
+
+	if (rows > SHAPED_PREFIX_MAX_ROWS) {
+		return 0;
+	}
+
+	// leftmost and rightmost columns, longest segment and the most cells in the neighbourhood
+	int32_t minLo = 0, maxHi = 0, maxLen = 0;
+	uint32_t maxCount = 0;
+	for (int32_t j = 0; j < rows; j++) {
+		const int32_t len = segHi[j] - segLo[j] + 1;
+		if (len > 0) {
+			if (segLo[j] < minLo) {
+				minLo = segLo[j];
+			}
+			if (segHi[j] > maxHi) {
+				maxHi = segHi[j];
+			}
+			if (len > maxLen) {
+				maxLen = len;
+			}
+			maxCount += len;
+		}
+	}
+
+	// columns read (no more than counting each cell directly), and the prefix row stride (with room for a final 16 byte chunk)
+	const int32_t colStart = startX + minLo;
+	const int32_t colEnd = endX + maxHi;
+	const uint32_t stride = ((uint32_t)(colEnd - colStart + 1) + 32) & ~15u;
+
+	// segments must fit in a byte, totals in 16 bits, and the rows in the buffer; and for small neighbourhoods counting each
+	// cell is quicker (2-state only: the N-state original counts one cell at a time)
+	if (maxLen > 255 || maxCount > 65535 || endX < startX || (uint64_t)stride * rows > SHAPED_PREFIX_BYTES
+		|| (!equalMode && maxCount < SHAPED_PREFIX_MIN_CELLS)) {
+		return 0;
+	}
+
+	// segment end and start pointers for each neighbourhood row
+	const uint8_t *segEnd[SHAPED_PREFIX_MAX_ROWS];
+	const uint8_t *segStart[SHAPED_PREFIX_MAX_ROWS];
+
+	const v128_t aliveVec = wasm_u8x16_splat(aliveValue);
+	#define PREFIX_SLOT(row) (shapedPrefixRows + (uint32_t)(((row) % rows + rows) % rows) * stride)
+
+	// prefix rows for the first output row's neighbourhood
+	const int32_t firstY = bottomY - yrange;
+	const int32_t lastY = topY + yrange;
+	for (int32_t r = firstY - yrange; r < firstY + yrange; r++) {
+		shapedPrefixRow(PREFIX_SLOT(r), colourGrid + r * colourGridWidth, colStart, colEnd, aliveVec, equalMode);
+	}
+
+	for (int32_t y = firstY; y <= lastY; y++) {
+		// add the neighbourhood's new top row (replacing the row that left the bottom)
+		shapedPrefixRow(PREFIX_SLOT(y + yrange), colourGrid + (y + yrange) * colourGridWidth, colStart, colEnd, aliveVec, equalMode);
+
+		int32_t *const countRow = counts + y * countsWidth;
+		int32_t x = startX;
+
+		// for each neighbourhood row, where its segment ends (+1) and starts relative to the cell's column (an empty segment
+		// starts where it ends)
+		for (int32_t j = 0; j < rows; j++) {
+			const uint8_t *const p = PREFIX_SLOT(y - yrange + j) - colStart;
+			segStart[j] = p + segLo[j];
+			segEnd[j] = (segHi[j] >= segLo[j]) ? p + segHi[j] + 1 : segStart[j];
+		}
+
+		// 16 cells at a time: for each neighbourhood row, the segment count is the difference of two prefix entries
+		for (; x + 16 <= endX + 1; x += 16) {
+			v128_t sumLo = wasm_i16x8_splat(0);
+			v128_t sumHi = wasm_i16x8_splat(0);
+			for (int32_t j = 0; j < rows; j++) {
+				const v128_t segment = wasm_i8x16_sub(wasm_v128_load(segEnd[j] + x), wasm_v128_load(segStart[j] + x));
+				sumLo = wasm_i16x8_add(sumLo, wasm_u16x8_extend_low_u8x16(segment));
+				sumHi = wasm_i16x8_add(sumHi, wasm_u16x8_extend_high_u8x16(segment));
+			}
+			wasm_v128_store(countRow + x, wasm_u32x4_extend_low_u16x8(sumLo));
+			wasm_v128_store(countRow + x + 4, wasm_u32x4_extend_high_u16x8(sumLo));
+			wasm_v128_store(countRow + x + 8, wasm_u32x4_extend_low_u16x8(sumHi));
+			wasm_v128_store(countRow + x + 12, wasm_u32x4_extend_high_u16x8(sumHi));
+		}
+
+		// the remaining cells one at a time
+		for (; x <= endX; x++) {
+			uint32_t count = 0;
+			for (int32_t j = 0; j < rows; j++) {
+				count += (uint8_t)(segEnd[j][x] - segStart[j][x]);
+			}
+			countRow[x] = count;
+		}
+	}
+	#undef PREFIX_SLOT
+
+	return 1;
+}
+
+// shaped (L2 / circular) neighbourhood: row j covers -widths[j] to widths[j]
+static uint32_t shapedCountsPrefix(int32_t *const counts, const uint32_t countsWidth, const uint8_t *const colourGrid,
+	const uint32_t colourGridWidth, const uint32_t *const widths, const int32_t bottomY, const int32_t topY, const int32_t leftX,
+	const int32_t rightX, const int32_t xrange, const int32_t yrange, const uint32_t aliveValue, const uint32_t equalMode) {
+	int32_t segLo[SHAPED_PREFIX_MAX_ROWS], segHi[SHAPED_PREFIX_MAX_ROWS];
+	if (2 * yrange + 1 > SHAPED_PREFIX_MAX_ROWS) {
+		return 0;
+	}
+	for (int32_t j = 0; j <= 2 * yrange; j++) {
+		segLo[j] = -(int32_t)widths[j];
+		segHi[j] = (int32_t)widths[j];
+	}
+	return segmentCountsPrefix(counts, countsWidth, colourGrid, colourGridWidth, segLo, segHi, bottomY, topY, leftX, rightX, xrange, yrange, aliveValue, equalMode);
+}
+
+// hexagonal neighbourhood: rows above the cell cover -xrange to xrange + j, the cell's row and those below -xrange + j to xrange
+static uint32_t hexagonalCountsPrefix(int32_t *const counts, const uint32_t countsWidth, const uint8_t *const colourGrid,
+	const uint32_t colourGridWidth, const int32_t bottomY, const int32_t topY, const int32_t leftX, const int32_t rightX,
+	const int32_t xrange, const int32_t yrange, const uint32_t aliveValue, const uint32_t equalMode) {
+	int32_t segLo[SHAPED_PREFIX_MAX_ROWS], segHi[SHAPED_PREFIX_MAX_ROWS];
+	if (2 * yrange + 1 > SHAPED_PREFIX_MAX_ROWS) {
+		return 0;
+	}
+	for (int32_t j = -yrange; j <= yrange; j++) {
+		segLo[j + yrange] = (j < 0) ? -xrange : -xrange + j;
+		segHi[j + yrange] = (j < 0) ? xrange + j : xrange;
+	}
+	return segmentCountsPrefix(counts, countsWidth, colourGrid, colourGridWidth, segLo, segHi, bottomY, topY, leftX, rightX, xrange, yrange, aliveValue, equalMode);
+}
+
 // EMSCRIPTEN_KEEPALIVE
 void nextGenerationShaped2(
     int32_t *const counts,
@@ -802,6 +982,12 @@ void nextGenerationShaped2(
     const int32_t yrange,
     const int32_t aliveStart)
 {
+	// row prefix sums when the neighbourhood and grid allow it
+	if (shapedCountsPrefix(counts, countsWidth, colourGrid, colourGridWidth, widths, bottomY, topY, leftX, rightX, xrange, yrange, (uint32_t)(aliveStart - 1) & 255, 0))
+	{
+		return;
+	}
+
 	int32_t x, y, i, j;
 	int32_t startX = leftX - xrange;
 	int32_t endX = rightX + xrange;
@@ -980,6 +1166,12 @@ void nextGenerationHexagonal2(
     const int32_t yrange,
     const int32_t aliveStart)
 {
+	// row prefix sums when the neighbourhood and grid allow it
+	if (hexagonalCountsPrefix(counts, countsWidth, colourGrid, colourGridWidth, bottomY, topY, leftX, rightX, xrange, yrange, (uint32_t)(aliveStart - 1) & 255, 0))
+	{
+		return;
+	}
+
 	int32_t x, y, i, j;
 	int32_t startX = leftX - xrange;
 	int32_t endX = rightX + xrange;
@@ -3486,6 +3678,12 @@ void nextGenerationShapedN(
     const int32_t yrange,
     const int32_t maxGenState)
 {
+	// row prefix sums when the neighbourhood and grid allow it
+	if ((uint32_t)maxGenState <= 255 && shapedCountsPrefix(counts, countsWidth, colourGrid, colourGridWidth, widths, bottomY, topY, leftX, rightX, xrange, yrange, (uint32_t)maxGenState, 1))
+	{
+		return;
+	}
+
 	int32_t i, j, x, y, width, count;
 
 	// L2 or Circular
@@ -3564,6 +3762,12 @@ void nextGenerationHexagonalN(
     const int32_t yrange,
     const int32_t maxGenState)
 {
+	// row prefix sums when the neighbourhood and grid allow it
+	if ((uint32_t)maxGenState <= 255 && hexagonalCountsPrefix(counts, countsWidth, colourGrid, colourGridWidth, bottomY, topY, leftX, rightX, xrange, yrange, (uint32_t)maxGenState, 1))
+	{
+		return;
+	}
+
 	int32_t x, y, i, j, count;
 
 	int32_t *countRow = counts + (bottomY - yrange) * countsWidth;

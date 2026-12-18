@@ -1191,6 +1191,30 @@ This file is part of LifeViewer
 		// ruletree fast partial lookup
 		/** @type {Uint32Array} */ this.ruleTreePartialLookup = null;
 
+		// RuleTree, RuleTable and RuleLoader WASM change-driven tile skip buffers
+		/** @type {Uint8Array} */ this.ruleTreeSkipDirty = null;
+		/** @type {Uint32Array} */ this.ruleTreeSkipState = null;
+
+		// rule arrays the skip state was built for (tree a and b, table LUT and output, RuleLoader lookup, 2-state lookups)
+		/** @type {Array<Object>} */ this.ruleTreeSkipRules = [null, null, null, null, null, null, null];
+
+		// RuleTree von Neumann row-level skip buffers (row masks are 16 bits per tile so these are separate from the above)
+		/** @type {Uint16Array} */ this.ruleTreeVNSkipDirty = null;
+		/** @type {Uint32Array} */ this.ruleTreeVNSkipState = null;
+		/** @type {Array<Object>} */ this.ruleTreeVNSkipRules = [null, null];
+
+		// Investigator and Super WASM unchanged neighbourhood reuse buffers
+		/** @type {Uint8Array} */ this.ruleTreeMemoIn = null;
+		/** @type {Uint8Array} */ this.ruleTreeMemoOut = null;
+		/** @type {Uint32Array} */ this.ruleTreeMemoState = null;
+
+		// Super WASM reuse buffer (Life bit row in and out for each 16 cell segment)
+		/** @type {Uint16Array} */ this.ruleTreeMemoBits = null;
+
+		// rule arrays the reuse buffers were built for
+		/** @type {Object} */ this.ruleTreeMemoRuleA = null;
+		/** @type {Object} */ this.ruleTreeMemoRuleB = null;
+
 		// ruleLoader lookup bits
 		/** @type {number} */ this.ruleLoaderLookupBits = 0;
 
@@ -9213,6 +9237,9 @@ This file is part of LifeViewer
 			// x coordinate for boundary check
 			/** @type {number} */ cx = 0;
 
+		// a cell is changing outside the RuleTree / RuleTable iterator (draw, paste, undo, random fill...)
+		this.invalidateSkip();
+
 		// check if the cell is on the grid
 		if (!((x === (x & this.widthMask)) && (y === (y & this.heightMask)))) {
 			onGrid = false;
@@ -9454,6 +9481,9 @@ This file is part of LifeViewer
 
 			// x coordinate for boundary check
 			/** @type {number} */ cx = 0;
+
+		// a cell is changing outside the RuleTree / RuleTable iterator (draw, paste, undo, random fill...)
+		this.invalidateSkip();
 
 		// check if the cell is on the grid
 		if (!((x === (x & this.widthMask)) && (y === (y & this.heightMask)))) {
@@ -9701,6 +9731,9 @@ This file is part of LifeViewer
 
 			// x coordinate for boundary check
 			/** @type {number} */ cx = 0;
+
+		// a cell is changing outside the RuleTree / RuleTable iterator (draw, paste, undo, random fill...)
+		this.invalidateSkip();
 
 		// check for PCA, RuleTree, Super or Extended rules
 		if (this.isPCA || this.isRuleTree || this.isSuper || this.isExtended) {
@@ -10532,6 +10565,9 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ colourGrid = this.colourGrid,
 			/** @type {Array<Uint8Array>} */ overlayGrid = this.overlayGrid;
 
+		// the grid is being replaced (reset, step back, rewind) so the RuleTree / RuleTable skip state is stale
+		this.invalidateSkip();
+
 		// restore the counter
 		this.counter = snapshot.counter;
 		view.fixedPointCounter = snapshot.fixedCounter;
@@ -10676,6 +10712,9 @@ This file is part of LifeViewer
 		var	/** @type {Array<Uint8Array>} */ currentOverlayGrid = this.overlayGrid,
 			/** @type {Array<Uint16Array>} */ currentMaskGrid = this.state6Mask;
 
+		// the grid is changing size so the RuleTree / RuleTable skip state is stale
+		this.invalidateSkip();
+
 		// set width and height
 		this.width = width;
 		this.height = height;
@@ -10768,6 +10807,9 @@ This file is part of LifeViewer
 
 	// allocate grid
 	Life.prototype.allocateGrid = function(/** @type {number} */ width, /** @type {number} */ height) {
+		// the grid is being reallocated so the RuleTree / RuleTable skip state is stale
+		this.invalidateSkip();
+
 		// allocate new grid
 		this.width = width;
 		this.height = height;
@@ -10847,6 +10889,9 @@ This file is part of LifeViewer
 	Life.prototype.copyGridToCenter = function(/** @type {number} */ currentHeight, /** @type {number} */ yOffset, /** @type {number} */ xOffset, /** @type {Array} */ destGrid, /** @type {Array} */ sourceGrid) {
 		var	/** @type {number} */ y = 0;
 
+		// the grid contents are moving so the RuleTree / RuleTable skip state is stale
+		this.invalidateSkip();
+
 		for (y = 0; y < currentHeight; y += 1) {
 			destGrid[y + yOffset].set(sourceGrid[y], xOffset);
 		}
@@ -10896,6 +10941,9 @@ This file is part of LifeViewer
 
 			// row number
 			/** @type {number} */ y = 0;
+
+		// the grid is growing so the RuleTree / RuleTable skip state is stale
+		this.invalidateSkip();
 
 		// check if already at maximum size or just allocating
 		if (currentWidth < this.maxGridSize || currentHeight < this.maxGridSize || !copyContents) {
@@ -11411,6 +11459,9 @@ This file is part of LifeViewer
 
 			// translated state 2 value
 			/** @type {number} */ state2 = ViewConstants.stateMap[2];
+
+		// cells are changing outside the RuleTree / RuleTable iterator
+		this.invalidateSkip();
 
 		// copy LifeHistory state 2 to colour grid
 		for (y = 0; y < height; y += 1) {
@@ -13275,6 +13326,9 @@ This file is part of LifeViewer
 			/** @type {Array<Uint16Array>} */ nextTileGrid = this.nextTileGrid,
 			/** @type {number} */ unoccupied = this.unoccupied;
 
+		// the grid is being cleared so the RuleTree / RuleTable skip state is stale
+		this.invalidateSkip();
+
 		// clear each cell
 		grid.whole.fill(0);
 		nextGrid.whole.fill(0);
@@ -14252,6 +14306,9 @@ This file is part of LifeViewer
 
 	// create rule loader lookup
 	Life.prototype.createRuleLoaderLookup = function() {
+		// the RuleLoader lookup may be rebuilt in place
+		this.invalidateSkip();
+
 		// check if enabled
 		if (this.ruleLoaderLookupEnabled) {
 			// time the generation
@@ -16703,6 +16760,9 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ colourGrid = this.colourGrid,
 			/** @type {Uint8Array} */ colourRow = null;
 
+		// cells up to a tile outside the bounded grid are cleared, beyond the border tiles markSkipBoundedTiles marks
+		this.invalidateSkip();
+
 		// swap grids every generation
 		if ((this.counter & 1) !== 0) {
 			colourGrid = this.nextColourGrid;
@@ -16980,6 +17040,9 @@ This file is part of LifeViewer
 			/** @type {number} */ state = 0,
 			/** @type {number} */ deadCell = 0,
 			/** @type {Array<number>} */ gliderRow = null;
+
+		// cells are being removed outside the RuleTree / RuleTable iterator
+		this.invalidateSkip();
 
 		// select the correct history colour for HROT rules
 		if (this.isHROT) {
@@ -20866,6 +20929,9 @@ This file is part of LifeViewer
 		// perform bounded grid pre-processing unless rule is HROT
 		if (this.boundedGridType !== -1 && !this.isHROT) {
 			this.preProcessBoundedGrid();
+
+			// the border cells were written outside the iterator
+			this.markSkipBoundedTiles();
 		}
 
 		// check if state 6 is on
@@ -21006,6 +21072,9 @@ This file is part of LifeViewer
 		// perform bounded grid post-processing
 		if (this.boundedGridType !== -1 && !this.isHROT) {
 			this.postProcessBoundedGrid();
+
+			// the border cells were cleared outside the iterator
+			this.markSkipBoundedTiles();
 		}
 
 		// clear boundary if maximum grid size
@@ -21660,6 +21729,9 @@ This file is part of LifeViewer
 			// number of cells cleared
 			/** @type {number} */ cleared = 0;
 
+		// cells are being removed outside the RuleTree / RuleTable iterator
+		this.invalidateSkip();
+
 		// stack the current cell
 		bx[index] = x;
 		by[index] = y;
@@ -21884,6 +21956,12 @@ This file is part of LifeViewer
 			/** @type {number} */ leftMask = 1 << 15,
 			/** @type {number} */ rightMask = 1 << 0;
 
+		// cells near the grid edge are cleared outside the 2-state iterator
+		this.markSkipTiles(0, 0, this.width - 1, 17);
+		this.markSkipTiles(0, this.height - 18, this.width - 1, this.height - 1);
+		this.markSkipTiles(0, 0, 17, this.height - 1);
+		this.markSkipTiles(this.width - 18, 0, this.width - 1, this.height - 1);
+
 		// check for Super
 		if (this.isSuper) {
 			// swap grids every generation
@@ -21986,6 +22064,9 @@ This file is part of LifeViewer
 
 			// number of cells cleared
 			/** @type {number} */ cleared = 0;
+
+		// cells are being removed outside the RuleTree / RuleTable iterator
+		this.invalidateSkip();
 
 		// swap grids every generation
 		if ((this.counter & 1) !== 0) {
@@ -22126,6 +22207,9 @@ This file is part of LifeViewer
 			// number of cells cleared
 			/** @type {number} */ cleared = 0;
 
+		// cells are being removed outside the RuleTree / RuleTable iterator
+		this.invalidateSkip();
+
 		// swap grids every generation
 		if ((this.counter & 1) !== 0) {
 			colourGrid = this.nextColourGrid;
@@ -22259,6 +22343,9 @@ This file is part of LifeViewer
 			// number of cells cleared
 			/** @type {number} */ cleared = 0;
 
+		// cells are being removed outside the RuleTree / RuleTable iterator
+		this.invalidateSkip();
+
 		// stack the current cell
 		bx[index] = x;
 		by[index] = y;
@@ -22388,6 +22475,9 @@ This file is part of LifeViewer
 
 			// number of cells cleared
 			/** @type {number} */ cleared = 0;
+
+		// cells are being removed outside the RuleTree / RuleTable iterator
+		this.invalidateSkip();
 
 		// stack the current cell
 		bx[index] = x;
@@ -24169,9 +24259,11 @@ This file is part of LifeViewer
 
 	// update the life grid for Life-like rules
 	Life.prototype.nextGenerationTile = function() {
-		var	/** @type {number} */ timing = performance.now();
+		var	/** @type {number} */ timing = performance.now(),
+			/** @type {number} */ skipState = 0;
 
 		if (Controller.useWASM && Controller.wasmEnableNextGeneration && this.view.wasmEnabled) {
+			skipState = this.setupLifeSkip();
 			WASM.nextGeneration(
 				this.grid16.whole.byteOffset | 0,
 				this.nextGrid16.whole.byteOffset | 0,
@@ -24208,7 +24300,9 @@ This file is part of LifeViewer
 				LifeConstants.leftSet | 0,
 				LifeConstants.rightSet | 0,
 				this.tileGrid.whole.byteLength | 0,
-				this.sharedBuffer.byteOffset | 0
+				this.sharedBuffer.byteOffset | 0,
+				(skipState ? this.ruleTreeSkipDirty.byteOffset : 0) | 0,
+				skipState | 0
 			);
 
 			this.population = this.sharedBuffer[0];
@@ -24230,6 +24324,9 @@ This file is part of LifeViewer
 
 	// update the life grid region using tiles Javascript version
 	Life.prototype.nextGenerationTileJS = function() {
+		// the WASM iterator's skip state does not track generations computed here
+		this.invalidateSkip();
+
 		var	/** @type {Uint8Array} */ indexLookup63 = this.indexLookup63,
 			/** @type {Uint16Array} */ gridRow0 = null,
 			/** @type {Uint16Array} */ gridRow1 = null,
@@ -31809,6 +31906,9 @@ This file is part of LifeViewer
 			// alive mask for two cells
 			/** @type {number} */ aliveMask16 = (64 << 8) | 64;
 
+		// cells are being removed outside the RuleTree / RuleTable iterator
+		this.invalidateSkip();
+
 		// initialize for first tile
 		topY = ySize;
 
@@ -31916,10 +32016,12 @@ This file is part of LifeViewer
 			/** @type {number} */ bBottomY = 0,
 			/** @type {number} */ bRightX = 0,
 			/** @type {number} */ bTopY = 0,
-			/** @type {number} */ timing = performance.now();
+			/** @type {number} */ timing = performance.now(),
+			/** @type {number} */ memoState = 0;
 
 		if (this.isHex) {
 			if (Controller.useWASM && Controller.wasmEnableNextGenerationInvestigator && this.view.wasmEnabled) {
+				memoState = this.setupRuleTreeMemo(this.manager.ruleArray, this.nextStateExtendedWASM);
 				WASM.nextGenerationInvestigatorHex(
 					this.colourGrid.whole.byteOffset | 0,
 					this.nextColourGrid.whole.byteOffset | 0,
@@ -31955,7 +32057,10 @@ This file is part of LifeViewer
 					LifeConstants.topLeftSet | 0,
 					LifeConstants.leftSet | 0,
 					LifeConstants.rightSet | 0,
-					this.sharedBuffer.byteOffset | 0
+					this.sharedBuffer.byteOffset | 0,
+					(memoState ? this.ruleTreeMemoIn.byteOffset : 0) | 0,
+					(memoState ? this.ruleTreeMemoOut.byteOffset : 0) | 0,
+					memoState | 0
 				);
 			} else {
 				this.nextGenerationExtendedTileHex();
@@ -31963,6 +32068,7 @@ This file is part of LifeViewer
 		} else {
 			if (this.isVonNeumann) {
 				if (Controller.useWASM && Controller.wasmEnableNextGenerationInvestigator && this.view.wasmEnabled) {
+					memoState = this.setupRuleTreeMemo(this.manager.ruleArray, this.nextStateExtendedWASM);
 					WASM.nextGenerationInvestigatorVN(
 						this.colourGrid.whole.byteOffset | 0,
 						this.nextColourGrid.whole.byteOffset | 0,
@@ -31998,13 +32104,17 @@ This file is part of LifeViewer
 						LifeConstants.topLeftSet | 0,
 						LifeConstants.leftSet | 0,
 						LifeConstants.rightSet | 0,
-						this.sharedBuffer.byteOffset | 0
+						this.sharedBuffer.byteOffset | 0,
+						(memoState ? this.ruleTreeMemoIn.byteOffset : 0) | 0,
+						(memoState ? this.ruleTreeMemoOut.byteOffset : 0) | 0,
+						memoState | 0
 					);
 				} else {
 					this.nextGenerationExtendedTileVN();
 				}
 			} else {
 				if (Controller.useWASM && Controller.wasmEnableNextGenerationInvestigator && this.view.wasmEnabled) {
+					memoState = this.setupRuleTreeMemo(this.manager.ruleArray, this.nextStateExtendedWASM);
 					WASM.nextGenerationInvestigatorMoore(
 						this.colourGrid.whole.byteOffset | 0,
 						this.nextColourGrid.whole.byteOffset | 0,
@@ -32040,7 +32150,10 @@ This file is part of LifeViewer
 						LifeConstants.topLeftSet | 0,
 						LifeConstants.leftSet | 0,
 						LifeConstants.rightSet | 0,
-						this.sharedBuffer.byteOffset | 0
+						this.sharedBuffer.byteOffset | 0,
+						(memoState ? this.ruleTreeMemoIn.byteOffset : 0) | 0,
+						(memoState ? this.ruleTreeMemoOut.byteOffset : 0) | 0,
+						memoState | 0
 					);
 				} else {
 					this.nextGenerationExtendedTileMoore();
@@ -32097,10 +32210,12 @@ This file is part of LifeViewer
 			/** @type {number} */ bBottomY = 0,
 			/** @type {number} */ bRightX = 0,
 			/** @type {number} */ bTopY = 0,
-			/** @type {number} */ timing = performance.now();
+			/** @type {number} */ timing = performance.now(),
+			/** @type {number} */ memoState = 0;
 
 		if (this.isHex) {
 			if (Controller.useWASM && Controller.wasmEnableNextGenerationSuper && this.view.wasmEnabled) {
+				memoState = this.setupSuperMemo();
 				WASM.nextGenerationSuperHex(
 					this.grid16.whole.byteOffset | 0,
 					this.nextGrid16.whole.byteOffset | 0,
@@ -32129,7 +32244,11 @@ This file is part of LifeViewer
 					this.population | 0,
 					this.births | 0,
 					this.deaths | 0,
-					this.sharedBuffer.byteOffset | 0
+					this.sharedBuffer.byteOffset | 0,
+					(memoState ? this.ruleTreeMemoIn.byteOffset : 0) | 0,
+					(memoState ? this.ruleTreeMemoOut.byteOffset : 0) | 0,
+					memoState | 0,
+					(memoState ? this.ruleTreeMemoBits.byteOffset : 0) | 0
 				);
 			} else {
 				this.nextGenerationSuperTileHex();
@@ -32137,6 +32256,7 @@ This file is part of LifeViewer
 		} else {
 			if (this.isVonNeumann) {
 				if (Controller.useWASM && Controller.wasmEnableNextGenerationSuper && this.view.wasmEnabled) {
+					memoState = this.setupSuperMemo();
 					WASM.nextGenerationSuperVN(
 						this.grid16.whole.byteOffset | 0,
 						this.nextGrid16.whole.byteOffset | 0,
@@ -32165,13 +32285,18 @@ This file is part of LifeViewer
 						this.population | 0,
 						this.births | 0,
 						this.deaths | 0,
-						this.sharedBuffer.byteOffset | 0
+						this.sharedBuffer.byteOffset | 0,
+						(memoState ? this.ruleTreeMemoIn.byteOffset : 0) | 0,
+						(memoState ? this.ruleTreeMemoOut.byteOffset : 0) | 0,
+						memoState | 0,
+						(memoState ? this.ruleTreeMemoBits.byteOffset : 0) | 0
 					);
 				} else {
 					this.nextGenerationSuperTileVN();
 				}
 			} else {
 				if (Controller.useWASM && Controller.wasmEnableNextGenerationSuper && this.view.wasmEnabled) {
+					memoState = this.setupSuperMemo();
 					WASM.nextGenerationSuperMoore(
 						this.grid16.whole.byteOffset | 0,
 						this.nextGrid16.whole.byteOffset | 0,
@@ -32200,7 +32325,11 @@ This file is part of LifeViewer
 						this.population | 0,
 						this.births | 0,
 						this.deaths | 0,
-						this.sharedBuffer.byteOffset | 0
+						this.sharedBuffer.byteOffset | 0,
+						(memoState ? this.ruleTreeMemoIn.byteOffset : 0) | 0,
+						(memoState ? this.ruleTreeMemoOut.byteOffset : 0) | 0,
+						memoState | 0,
+						(memoState ? this.ruleTreeMemoBits.byteOffset : 0) | 0
 					);
 				} else {
 					this.nextGenerationSuperTileMoore();
@@ -32254,7 +32383,8 @@ This file is part of LifeViewer
 
 	// update the life grid region using tiles for RuleTable patterns
 	Life.prototype.nextGenerationRuleTableTile = function() {
-		var	/** @type {number} */ timing = performance.now();
+		var	/** @type {number} */ timing = performance.now(),
+			/** @type {number} */ skipState = 0;
 
 		switch (this.ruleTableNeighbourhood) {
 		// von Neumann
@@ -32264,6 +32394,7 @@ This file is part of LifeViewer
 					// pick appropriate algo for state bits
 					switch (this.ruleLoaderLookupBits) {
 					case 1:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderVNLookup1(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32296,11 +32427,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					case 2:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderVNLookup2(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32333,11 +32467,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					case 3:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderVNLookup3(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32370,11 +32507,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					case 4:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderVNLookup4(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32407,11 +32547,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					case 5:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderVNLookup5(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32444,11 +32587,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					default:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleTableVN(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32484,11 +32630,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 					}
 				} else {
+					skipState = this.setupRuleTreeSkip();
 					WASM.nextGenerationRuleTableVN(
 						this.colourGrid.whole.byteOffset | 0,
 						this.nextColourGrid.whole.byteOffset | 0,
@@ -32524,7 +32673,9 @@ This file is part of LifeViewer
 						LifeConstants.topLeftSet | 0,
 						LifeConstants.leftSet | 0,
 						LifeConstants.rightSet | 0,
-						this.sharedBuffer.byteOffset | 0
+						this.sharedBuffer.byteOffset | 0,
+						this.ruleTreeSkipDirty.byteOffset | 0,
+						skipState | 0
 					);
 				}
 			} else {
@@ -32569,6 +32720,7 @@ This file is part of LifeViewer
 				if (this.ruleLoaderLookup !== null && this.ruleLoaderLookupEnabled && this.ruleLoaderStep === -1) {
 					switch (this.ruleLoaderLookupBits) {
 					case 1:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderMooreLookup1(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32601,11 +32753,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					case 2:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderMooreLookup2(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32638,11 +32793,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					case 3:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderMooreLookup3(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32675,11 +32833,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					default:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleTableMoore(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32715,10 +32876,13 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 					}
 				} else {
+					skipState = this.setupRuleTreeSkip();
 					WASM.nextGenerationRuleTableMoore(
 						this.colourGrid.whole.byteOffset | 0,
 						this.nextColourGrid.whole.byteOffset | 0,
@@ -32754,7 +32918,9 @@ This file is part of LifeViewer
 						LifeConstants.topLeftSet | 0,
 						LifeConstants.leftSet | 0,
 						LifeConstants.rightSet | 0,
-						this.sharedBuffer.byteOffset | 0
+						this.sharedBuffer.byteOffset | 0,
+						this.ruleTreeSkipDirty.byteOffset | 0,
+						skipState | 0
 					);
 				}
 			} else {
@@ -32790,6 +32956,7 @@ This file is part of LifeViewer
 				if (this.ruleLoaderLookup !== null && this.ruleLoaderLookupEnabled && this.ruleLoaderStep === -1) {
 					switch (this.ruleLoaderLookupBits) {
 					case 1:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderHexLookup1(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32822,11 +32989,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					case 2:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderHexLookup2(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32859,11 +33029,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					case 3:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderHexLookup3(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32896,11 +33069,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					default:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleTableHex(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32936,10 +33112,13 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 					}
 				} else {
+					skipState = this.setupRuleTreeSkip();
 					WASM.nextGenerationRuleTableHex(
 						this.colourGrid.whole.byteOffset | 0,
 						this.nextColourGrid.whole.byteOffset | 0,
@@ -32975,7 +33154,9 @@ This file is part of LifeViewer
 						LifeConstants.topLeftSet | 0,
 						LifeConstants.leftSet | 0,
 						LifeConstants.rightSet | 0,
-						this.sharedBuffer.byteOffset | 0
+						this.sharedBuffer.byteOffset | 0,
+						this.ruleTreeSkipDirty.byteOffset | 0,
+						skipState | 0
 					);
 				}
 			} else {
@@ -35176,9 +35357,238 @@ This file is part of LifeViewer
 		this.deaths = deaths;
 	};
 
+	// allocate or invalidate the buffers the WASM RuleTree, RuleTable, RuleLoader lookup and 2-state iterators use to skip
+	// tiles that cannot change: a tile is skipped if it was processed in the previous generation and neither it nor any
+	// neighbouring cell that its cells can see changed then (2-state: changed over the previous two generations)
+	// the skip tracks changes made by the iterator, so any other change to the grid must call invalidateSkip() (or
+	// markSkipTiles() for the cells it changed)
+	// returns the byte offset of the state buffer
+	/** @returns {number} */
+	Life.prototype.setupRuleTreeSkip = function() {
+		var	/** @type {number} */ numTiles = this.tileRows * this.tileCols,
+			/** @type {number} */ stateSize = 8 + 8 * numTiles + 34 * this.tileGrid.whole.length,
+			/** @type {Array<Object>} */ rules = this.ruleTreeSkipRules;
+
+		// allocate the buffers if needed or the tile grid size changed
+		if (this.ruleTreeSkipDirty === null || this.ruleTreeSkipDirty.length !== 2 * numTiles || this.ruleTreeSkipState.length !== stateSize) {
+			this.ruleTreeSkipDirty = /** @type {!Uint8Array} */ (this.allocator.allocate(Type.Uint8, 2 * numTiles, "Life.ruleTreeSkipDirty", Controller.useWASM));
+			this.ruleTreeSkipState = /** @type {!Uint32Array} */ (this.allocator.allocate(Type.Uint32, stateSize, "Life.ruleTreeSkipState", Controller.useWASM));
+			this.ruleTreeSkipState[0] = 0xffffffff;
+		}
+
+		// invalidate the skip state if the rule changed
+		// (the WASM iterator also invalidates it if the generation counter, grid size, iterator or rule pointers change)
+		if (rules[0] !== this.ruleTreeA || rules[1] !== this.ruleTreeB || rules[2] !== this.flatRuleTableLUT || rules[3] !== this.ruleTableOutput || rules[4] !== this.ruleLoaderLookup || rules[5] !== this.indexLookup63 || rules[6] !== this.indexLookup632) {
+			rules[0] = this.ruleTreeA;
+			rules[1] = this.ruleTreeB;
+			rules[2] = this.flatRuleTableLUT;
+			rules[3] = this.ruleTableOutput;
+			rules[4] = this.ruleLoaderLookup;
+			rules[5] = this.indexLookup63;
+			rules[6] = this.indexLookup632;
+			this.ruleTreeSkipState[0] = 0xffffffff;
+		}
+
+		return this.ruleTreeSkipState.byteOffset;
+	};
+
+	// allocate or invalidate the buffers the WASM RuleTree von Neumann iterator uses to compute only the cells whose
+	// neighbourhood changed
+	// skipDirty: 2 * tiles uint16 (two maps of per-tile row masks used alternately by generation parity)
+	// skipState: 8 header words, 3 words per tile, 17 words per 16 tile group, 8 words per tile (row alive cache),
+	// 2 x 8 words per tile (two maps of per-row cell masks, by generation parity; an empty mask means the whole row)
+	// returns the byte offset of the state buffer
+	/** @returns {number} */
+	Life.prototype.setupRuleTreeVNSkip = function() {
+		var	/** @type {number} */ numTiles = this.tileRows * this.tileCols,
+			/** @type {number} */ stateSize = 8 + 27 * numTiles + 17 * this.tileGrid.whole.length,
+			/** @type {Array<Object>} */ rules = this.ruleTreeVNSkipRules;
+
+		// allocate the buffers if needed or the tile grid size changed
+		if (this.ruleTreeVNSkipDirty === null || this.ruleTreeVNSkipDirty.length !== 2 * numTiles || this.ruleTreeVNSkipState.length !== stateSize) {
+			this.ruleTreeVNSkipDirty = /** @type {!Uint16Array} */ (this.allocator.allocate(Type.Uint16, 2 * numTiles, "Life.ruleTreeVNSkipDirty", Controller.useWASM));
+			this.ruleTreeVNSkipState = /** @type {!Uint32Array} */ (this.allocator.allocate(Type.Uint32, stateSize, "Life.ruleTreeVNSkipState", Controller.useWASM));
+			this.ruleTreeVNSkipState[0] = 0xffffffff;
+		}
+
+		// invalidate the skip state if the rule changed
+		// (the WASM iterator also invalidates it if the generation counter, grid size, rule pointers or base change)
+		if (rules[0] !== this.ruleTreeA || rules[1] !== this.ruleTreeB) {
+			rules[0] = this.ruleTreeA;
+			rules[1] = this.ruleTreeB;
+			this.ruleTreeVNSkipState[0] = 0xffffffff;
+		}
+
+		return this.ruleTreeVNSkipState.byteOffset;
+	};
+
+	// set up the 2-state iterator's tile skip and return its state buffer offset, or 0 if the rule changes the bit grid
+	// outside the iterator every generation ([R]History state 6, [R]Super, Generations decay) or alternates
+	/** @returns {number} */
+	Life.prototype.setupLifeSkip = function() {
+		if (this.altSpecified || this.isLifeHistory || this.isSuper || this.isExtended || this.multiNumStates !== -1 || this.state6Mask !== null) {
+			return 0;
+		}
+
+		return this.setupRuleTreeSkip();
+	};
+
+	// invalidate the RuleTree, RuleTable, RuleLoader and 2-state skip state after a change to the grid made outside the
+	// iterator (edit, paste, undo, reset, snapshot restore, pattern removal, grid resize) so the next generation processes
+	// every tile
+	Life.prototype.invalidateSkip = function() {
+		if (this.ruleTreeSkipState !== null) {
+			this.ruleTreeSkipState[0] = 0xffffffff;
+		}
+		if (this.ruleTreeVNSkipState !== null) {
+			this.ruleTreeVNSkipState[0] = 0xffffffff;
+		}
+	};
+
+	// mark the tiles that contain or are next to the given cell rectangle (inclusive) to be processed next generation
+	// cheaper than invalidateSkip() for changes made every generation to a small part of the grid (bounded grid edges)
+	Life.prototype.markSkipTiles = function(/** @type {number} */ leftX, /** @type {number} */ bottomY, /** @type {number} */ rightX, /** @type {number} */ topY) {
+		var	/** @type {Uint8Array} */ dirty = this.ruleTreeSkipDirty,
+			/** @type {Uint16Array} */ dirtyVN = this.ruleTreeVNSkipDirty,
+			/** @type {Uint32Array} */ stateVN = null,
+			/** @type {Uint16Array} */ masksVN = null,
+			/** @type {number} */ maskBase = 0,
+			/** @type {number} */ tileCols = this.tileCols,
+			/** @type {number} */ numTiles = this.tileRows * tileCols,
+			/** @type {number} */ base = 0,
+			/** @type {number} */ tx = 0,
+			/** @type {number} */ ty = 0,
+			/** @type {number} */ x0 = 0,
+			/** @type {number} */ x1 = 0,
+			/** @type {number} */ y0 = 0,
+			/** @type {number} */ y1 = 0;
+
+		// the map the next generation reads
+		base = (this.counter & 1) * numTiles;
+
+		// the tiles covering the rectangle grown by one cell (cells next to a changed cell can change)
+		x0 = Math.max(0, (leftX - 1) >> this.tilePower);
+		x1 = Math.min(tileCols - 1, (rightX + 1) >> this.tilePower);
+		y0 = Math.max(0, (bottomY - 1) >> this.tilePower);
+		y1 = Math.min(this.tileRows - 1, (topY + 1) >> this.tilePower);
+
+		// RuleTree von Neumann skip: set every row of the tiles to dirty, with empty cell masks (= whole rows)
+		if (dirtyVN !== null && dirtyVN.length === 2 * numTiles && this.ruleTreeVNSkipState[0] !== 0xffffffff) {
+			stateVN = this.ruleTreeVNSkipState;
+			masksVN = new Uint16Array(stateVN.buffer, stateVN.byteOffset, stateVN.length * 2);
+			maskBase = 2 * (8 + 3 * numTiles + 17 * this.tileGrid.whole.length) + 16 * numTiles + (this.counter & 1) * 16 * numTiles;
+			for (ty = y0; ty <= y1; ty += 1) {
+				dirtyVN.fill(0xffff, base + ty * tileCols + x0, base + ty * tileCols + x1 + 1);
+				masksVN.fill(0, maskBase + 16 * (ty * tileCols + x0), maskBase + 16 * (ty * tileCols + x1 + 1));
+			}
+		}
+
+		// nothing more to do if the shared skip is not in use or already invalid
+		if (dirty === null || dirty.length !== 2 * numTiles || this.ruleTreeSkipState[0] === 0xffffffff) {
+			return;
+		}
+
+		// set the tiles to dirty and not processed: the 2-state iterator compares with two generations ago, so a tile whose
+		// cells were changed from outside must be processed for two generations
+		for (ty = y0; ty <= y1; ty += 1) {
+			for (tx = x0; tx <= x1; tx += 1) {
+				dirty[base + ty * tileCols + tx] = 1;
+			}
+		}
+	};
+
+	// mark the tiles the bounded grid pre- and post-processing changes (border cells, wrapped edges and cleared rings, all within
+	// a few cells of the bounded grid edge) to be processed next generation
+	Life.prototype.markSkipBoundedTiles = function() {
+		var	/** @type {number} */ width = this.boundedGridWidth,
+			/** @type {number} */ height = this.boundedGridHeight,
+			/** @type {number} */ leftX = Math.round((this.width - width) / 2),
+			/** @type {number} */ bottomY = Math.round((this.height - height) / 2),
+			/** @type {number} */ rightX = leftX + width - 1,
+			/** @type {number} */ topY = bottomY + height - 1,
+			/** @const {number} */ ring = 5;
+
+		// nothing to do if the skip is not in use
+		if (this.ruleTreeSkipDirty === null && this.ruleTreeVNSkipDirty === null) {
+			return;
+		}
+
+		// check for infinite width or height
+		if (width === 0) {
+			leftX = 0;
+			rightX = this.width - 1;
+		}
+		if (height === 0) {
+			bottomY = 0;
+			topY = this.height - 1;
+		}
+
+		// bottom and top bands
+		this.markSkipTiles(leftX - ring, bottomY - ring, rightX + ring, bottomY + 1);
+		this.markSkipTiles(leftX - ring, topY - 1, rightX + ring, topY + ring);
+
+		// left and right bands
+		this.markSkipTiles(leftX - ring, bottomY - ring, leftX + 1, topY + ring);
+		this.markSkipTiles(rightX - 1, bottomY - ring, rightX + ring, topY + ring);
+	};
+
+	// allocate or invalidate the buffers the WASM Investigator and Super iterators use to reuse unchanged neighbourhoods
+	// ruleA and ruleB are the rule's arrays (Investigator rule and state table) so a rule change invalidates the saved state
+	// returns the byte offset of the state buffer, or 0 to disable reuse
+	/**
+	 * @param {Object} ruleA
+	 * @param {Object} ruleB
+	 * @returns {number}
+	 */
+	Life.prototype.setupRuleTreeMemo = function(ruleA, ruleB) {
+		var	/** @type {number} */ size = this.colourGrid.whole.length,
+			/** @type {number} */ stateSize = 8 + 2 * this.tileRows * this.tileCols;
+
+		// disable reuse on very large grids to limit memory (it needs two extra copies of the colour grid)
+		if (size > 4096 * 4096) {
+			return 0;
+		}
+
+		// allocate the buffers if needed or the grid size changed
+		if (this.ruleTreeMemoIn === null || this.ruleTreeMemoIn.length !== size || this.ruleTreeMemoState.length !== stateSize) {
+			this.ruleTreeMemoIn = /** @type {!Uint8Array} */ (this.allocator.allocate(Type.Uint8, size, "Life.ruleTreeMemoIn", Controller.useWASM));
+			this.ruleTreeMemoOut = /** @type {!Uint8Array} */ (this.allocator.allocate(Type.Uint8, size, "Life.ruleTreeMemoOut", Controller.useWASM));
+			this.ruleTreeMemoState = /** @type {!Uint32Array} */ (this.allocator.allocate(Type.Uint32, stateSize, "Life.ruleTreeMemoState", Controller.useWASM));
+			this.ruleTreeMemoState[0] = 0xffffffff;
+			this.ruleTreeMemoRuleA = null;
+			this.ruleTreeMemoRuleB = null;
+		}
+
+		// invalidate the saved state if the buffers are new or the rule changed
+		// (the WASM iterator also invalidates it if the generation counter, grid size or rule pointers change)
+		if (this.ruleTreeMemoRuleA !== ruleA || this.ruleTreeMemoRuleB !== ruleB) {
+			this.ruleTreeMemoState[0] = 0xffffffff;
+			this.ruleTreeMemoRuleA = ruleA;
+			this.ruleTreeMemoRuleB = ruleB;
+		}
+
+		return this.ruleTreeMemoState.byteOffset;
+	};
+
+	// allocate the extra buffer the WASM Super iterators use to reuse unchanged neighbourhoods
+	// returns the byte offset of the state buffer, or 0 to disable reuse
+	/** @returns {number} */
+	Life.prototype.setupSuperMemo = function() {
+		var	/** @type {number} */ memoState = this.setupRuleTreeMemo(null, null),
+			/** @type {number} */ size = this.grid16.whole.length * 2;
+
+		if (memoState !== 0 && (this.ruleTreeMemoBits === null || this.ruleTreeMemoBits.length !== size)) {
+			this.ruleTreeMemoBits = /** @type {!Uint16Array} */ (this.allocator.allocate(Type.Uint16, size, "Life.ruleTreeMemoBits", Controller.useWASM));
+			this.ruleTreeMemoState[0] = 0xffffffff;
+		}
+
+		return memoState;
+	};
+
 	// update the life grid using tiles for RuleTree patterns
 	Life.prototype.nextGenerationRuleTreeTile = function() {
-		var	/** @type {number} */ timing = performance.now();
+		var	/** @type {number} */ timing = performance.now(),
+			/** @type {number} */ skipState = 0;
 
 		// check neighbourhood
 		if (this.ruleTreeNeighbours === 4) {
@@ -35187,6 +35597,7 @@ This file is part of LifeViewer
 					// pick appropriate algo for state bits
 					switch (this.ruleLoaderLookupBits) {
 					case 1:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderVNLookup1(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35219,11 +35630,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					case 2:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderVNLookup2(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35256,11 +35670,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					case 3:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderVNLookup3(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35293,11 +35710,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					case 4:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderVNLookup4(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35330,11 +35750,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					case 5:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderVNLookup5(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35367,11 +35790,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					default:
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleTreeVN(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35406,11 +35832,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 					}
 				} else {
+					skipState = this.setupRuleTreeVNSkip();
 					WASM.nextGenerationRuleTreeVN(
 						this.colourGrid.whole.byteOffset | 0,
 						this.nextColourGrid.whole.byteOffset | 0,
@@ -35445,7 +35874,9 @@ This file is part of LifeViewer
 						LifeConstants.topLeftSet | 0,
 						LifeConstants.leftSet | 0,
 						LifeConstants.rightSet | 0,
-						this.sharedBuffer.byteOffset | 0
+						this.sharedBuffer.byteOffset | 0,
+						this.ruleTreeVNSkipDirty.byteOffset | 0,
+						skipState | 0
 					);
 				}
 			} else {
@@ -35486,6 +35917,7 @@ This file is part of LifeViewer
 				if (this.ruleLoaderLookup !== null && this.ruleLoaderLookupEnabled && this.ruleLoaderStep === -1) {
 					switch (this.ruleLoaderLookupBits) {
 					case 1:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderMooreLookup1(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35518,11 +35950,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					case 2:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderMooreLookup2(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35555,11 +35990,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					case 3:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleLoaderMooreLookup3(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35592,11 +36030,14 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 
 					default:
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleTreeMoore(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35631,12 +36072,15 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 						break;
 					};
 				} else {
 					if (this.ruleTreePartialLookup !== null && this.ruleLoaderLookupEnabled) {
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleTreeMoorePartial4(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35671,9 +36115,12 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 					} else {
+						skipState = this.setupRuleTreeSkip();
 						WASM.nextGenerationRuleTreeMoore(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35708,7 +36155,9 @@ This file is part of LifeViewer
 							LifeConstants.topLeftSet | 0,
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
-							this.sharedBuffer.byteOffset | 0
+							this.sharedBuffer.byteOffset | 0,
+							this.ruleTreeSkipDirty.byteOffset | 0,
+							skipState | 0
 						);
 					}
 				}

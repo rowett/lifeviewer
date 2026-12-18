@@ -54,6 +54,25 @@ This file is part of LifeViewer
 #include <wasm_simd128.h>
 #include <emscripten.h>
 
+// change-driven tile skip (RuleTree, RuleTable and RuleLoader iterators)
+#define SKIP_HEADER 8
+#define SKIP_TILE_WORDS 3
+#define SKIP_GROUP_WORDS 17
+#define SKIP_DIRTY 1
+#define SKIP_PROCESSED 2
+#define SKIP_KERNEL_LIFE 20
+#define SKIP_PREV 4
+#define SKIP_LIFE_TILE_WORDS 8
+#define SKIP_LIFE_GROUP_WORDS (2 * SKIP_GROUP_WORDS)
+#define SKIP_LIFE_PAUSE 16
+#define SKIP_LIFE_MIN_CLEAN 3
+
+
+// expand 16 cells from the bit grid (bit 15 is the leftmost cell) to 16 lanes: 255 for an alive cell, 0 for a dead one
+static inline v128_t expandBits16(const uint32_t bits) {
+	const v128_t bytes = wasm_i8x16_swizzle(wasm_i16x8_splat(bits), wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0));
+	return wasm_i8x16_ne(wasm_v128_and(bytes, wasm_u8x16_make(128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1)), wasm_u8x16_splat(0));
+}
 
 // update bounding box from the column and row occupancy arrays and append to shared memory, return next shared memory slot
 uint32_t* updateBoundingBox(
@@ -175,9 +194,6 @@ void shrinkTileGrid(
 	// tile columns in 16 bit values
 	const uint32_t tileCols16 = tileCols >> 4;
 
-	// flags for edges of tile occupied
-	uint32_t neighbours = 0;
-
 	// width of the grid in 16 bit chunks
 	const uint32_t width16 = width >> 4;
 
@@ -186,7 +202,6 @@ void shrinkTileGrid(
 
 	// scan each row of tiles
 	uint32_t bottomY = 0;
-	uint32_t topY = bottomY + ySize;
 
 	for (uint32_t th = 0; th < tileRows; th++) {
 		uint32_t leftX = 0;
@@ -228,164 +243,124 @@ void shrinkTileGrid(
 
 					leftX = currentX + xSize * (15 - b);
 
-					// mark tile not alive
-					bool tileAlive = false;
-
-					// clear the edge flags
-					neighbours = 0;
-
-					// process the bottom row
-					uint32_t h = bottomY;
-					uint16_t *gridRow = grid + h * gridWidth;
-
-					// get the cells from the grid
-					uint32_t output = *(gridRow + leftX);
-
-					// check if any cells were alive
-					if (output) {
-						// set tile alive
-						tileAlive = true;
-
-						if (output & leftMask) {
-							neighbours |= leftSet;
-							neighbours |= bottomLeftSet;
-						}
-
-						if (output & rightMask) {
-							neighbours |= rightSet;
-							neighbours |= bottomRightSet;
-						}
-						neighbours |= bottomSet;
+					// combine the tile's rows without branches: the bottom row, the top row and all of them
+					const uint16_t *gridRow = grid + bottomY * gridWidth + leftX;
+					const uint32_t first = *gridRow;
+					uint32_t all = first;
+					for (uint32_t r = 1; r < ySize - 1; r++) {
+						all |= gridRow[r * gridWidth];
 					}
-					h++;
-					gridRow += gridWidth;
-
-					// process middle rows of the tile
-					while (h < topY - 1) {
-						// get next row
-						output = *(gridRow + leftX);
-
-						// check if any cells were alive
-						if (output) {
-							tileAlive = true;
-
-							if (output & leftMask) {
-								neighbours |= leftSet;
-							}
-
-							if (output & rightMask) {
-								neighbours |= rightSet;
-							}
-						}
-
-						// next row
-						h++;
-						gridRow += gridWidth;
-					}
-
-					// process top row of tile
-					output = *(gridRow + leftX);
-
-					// check if any cells are alive
-					if (output) {
-						tileAlive = true;
-						if (output & leftMask) {
-							neighbours |= leftSet;
-							neighbours |= topLeftSet;
-						}
-
-						if (output & rightMask) {
-							neighbours |= rightSet;
-							neighbours |= topRightSet;
-						}
-
-						neighbours |= topSet;
-					}
+					const uint32_t last = gridRow[(ySize - 1) * gridWidth];
+					all |= last;
 
 					// check if the source was alive
-					if (tileAlive) {
+					if (all) {
+						// edge flags (as the row by row version sets them)
+						uint32_t neighbours = 0;
+						if (all & leftMask) {
+							neighbours |= leftSet;
+						}
+						if (all & rightMask) {
+							neighbours |= rightSet;
+						}
+						if (first) {
+							neighbours |= bottomSet;
+							if (first & leftMask) {
+								neighbours |= bottomLeftSet;
+							}
+							if (first & rightMask) {
+								neighbours |= bottomRightSet;
+							}
+						}
+						if (last) {
+							neighbours |= topSet;
+							if (last & leftMask) {
+								neighbours |= topLeftSet;
+							}
+							if (last & rightMask) {
+								neighbours |= topRightSet;
+							}
+						}
+
 						// update
 						nextTiles |= (1 << b);
 
-						// check for neighbours
-						if (neighbours) {
-							// check whether left edge occupied
-							if (neighbours & leftSet) {
-								if (b < 15) {
-									nextTiles |= (1 << (b + 1));
-								} else {
-									// set in previous set if not at left edge
-									if ((tw > 0) && (leftX > 0)) {
-										nextTileRow[tw - 1] |= 1;
-									}
+						// check whether left edge occupied
+						if (neighbours & leftSet) {
+							if (b < 15) {
+								nextTiles |= (1 << (b + 1));
+							} else {
+								// set in previous set if not at left edge
+								if ((tw > 0) && (leftX > 0)) {
+									nextTileRow[tw - 1] |= 1;
 								}
 							}
+						}
 
-							// check whether right edge occupied
-							if (neighbours & rightSet) {
-								if (b > 0) {
-									nextTiles |= (1 << (b - 1));
-								} else {
-									// set carry over to go into next set if not at right edge
-									if ((tw < tileCols16 - 1) && (leftX < width16 - 1)) {
-										nextTileRow[tw + 1] |= (1 << 15);
-									}
+						// check whether right edge occupied
+						if (neighbours & rightSet) {
+							if (b > 0) {
+								nextTiles |= (1 << (b - 1));
+							} else {
+								// set carry over to go into next set if not at right edge
+								if ((tw < tileCols16 - 1) && (leftX < width16 - 1)) {
+									nextTileRow[tw + 1] |= (1 << 15);
 								}
 							}
+						}
 
-							// check whether bottom edge occupied
-							if (neighbours & bottomSet) {
-								// set in lower tile set
-								belowNextTiles |= (1 << b);
-							}
+						// check whether bottom edge occupied
+						if (neighbours & bottomSet) {
+							// set in lower tile set
+							belowNextTiles |= (1 << b);
+						}
 
-							// check whether top edge occupied
-							if (neighbours & topSet) {
-								// set in upper tile set
-								aboveNextTiles |= (1 << b);
-							}
+						// check whether top edge occupied
+						if (neighbours & topSet) {
+							// set in upper tile set
+							aboveNextTiles |= (1 << b);
+						}
 
-							// check whether bottom left occupied
-							if (neighbours & bottomLeftSet) {
-								if (b < 15) {
-									belowNextTiles |= (1 << (b + 1));
-								} else {
-									if ((tw > 0) && (leftX > 0)) {
-										belowNextTileRow[tw - 1] |= 1;
-									}
+						// check whether bottom left occupied
+						if (neighbours & bottomLeftSet) {
+							if (b < 15) {
+								belowNextTiles |= (1 << (b + 1));
+							} else {
+								if ((tw > 0) && (leftX > 0)) {
+									belowNextTileRow[tw - 1] |= 1;
 								}
 							}
+						}
 
-							// check whether bottom right occupied
-							if (neighbours & bottomRightSet) {
-								if (b > 0) {
-									belowNextTiles |= (1 << (b - 1));
-								} else {
-									if ((tw < tileCols16 - 1) && (leftX < width16 - 1)) {
-										belowNextTileRow[tw + 1] |= (1 << 15);
-									}
+						// check whether bottom right occupied
+						if (neighbours & bottomRightSet) {
+							if (b > 0) {
+								belowNextTiles |= (1 << (b - 1));
+							} else {
+								if ((tw < tileCols16 - 1) && (leftX < width16 - 1)) {
+									belowNextTileRow[tw + 1] |= (1 << 15);
 								}
 							}
+						}
 
-							// check whether top left occupied
-							if (neighbours & topLeftSet) {
-								if (b < 15) {
-									aboveNextTiles |= (1 << (b + 1));
-								} else {
-									if ((tw > 0) && (leftX > 0)) {
-										aboveNextTileRow[tw - 1] |= 1;
-									}
+						// check whether top left occupied
+						if (neighbours & topLeftSet) {
+							if (b < 15) {
+								aboveNextTiles |= (1 << (b + 1));
+							} else {
+								if ((tw > 0) && (leftX > 0)) {
+									aboveNextTileRow[tw - 1] |= 1;
 								}
 							}
+						}
 
-							// check whether top right occupied
-							if (neighbours & topRightSet) {
-								if (b > 0) {
-									aboveNextTiles |= (1 << (b - 1));
-								} else {
-									if ((tw < tileCols16 - 1) && (leftX < width16 - 1)) {
-										aboveNextTileRow[tw + 1] |= (1 << 15);
-									}
+						// check whether top right occupied
+						if (neighbours & topRightSet) {
+							if (b > 0) {
+								aboveNextTiles |= (1 << (b - 1));
+							} else {
+								if ((tw < tileCols16 - 1) && (leftX < width16 - 1)) {
+									aboveNextTileRow[tw + 1] |= (1 << 15);
 								}
 							}
 						}
@@ -408,7 +383,6 @@ void shrinkTileGrid(
 
 		// next tile rows
 		bottomY += ySize;
-		topY += ySize;
 	}
 
 	// clear the blank tile row since it may have been written to at top and bottom
@@ -442,6 +416,9 @@ void resetBoxesBit(
 	// width in 16 bit chunks
 	const int32_t w16 = width >> 4;
 
+	// part of each row done 8 words at a time
+	const int32_t w16Vec = w16 & ~7;
+
 	// clear column occupied flags
 	memset(columnOccupied16, 0, columnOccupiedWidth * sizeof(*columnOccupied16));
 
@@ -454,19 +431,19 @@ void resetBoxesBit(
 	for (int32_t h = 0; h < height; h++) {
 		uint16_t *gridRow = grid + h * gridWidth;
 
-		uint32_t rowAlive = 0;
-
-		// check each column
-		for (int32_t w = 0; w < w16; w++) {
-			uint32_t input = *gridRow;
-
-			// update row alive flag
+		// combine the row into the column flags 8 words at a time
+		v128_t rowAliveVec = wasm_i16x8_splat(0);
+		int32_t w = 0;
+		for (; w < w16Vec; w += 8) {
+			const v128_t input = wasm_v128_load(gridRow + w);
+			rowAliveVec = wasm_v128_or(rowAliveVec, input);
+			wasm_v128_store(columnOccupied16 + w, wasm_v128_or(wasm_v128_load(columnOccupied16 + w), input));
+		}
+		uint32_t rowAlive = wasm_v128_any_true(rowAliveVec);
+		for (; w < w16; w++) {
+			const uint32_t input = gridRow[w];
 			rowAlive |= input;
-
-			// update column alive flag
 			columnOccupied16[w] |= input;
-
-			gridRow++;
 		}
 
 		// check if the row was alive
@@ -533,15 +510,23 @@ uint32_t resetPopulationBit(
 	rightX >>= 5;
 	gridWidth >>= 1;
 
+	// 4 words (128 cells) at a time: counts per byte, widened to 32 bit lanes
+	v128_t countVec = wasm_i32x4_splat(0);
+
 	for (uint32_t y = bottomY; y <= topY; y++) {
 		uint32_t *gridRow = grid + y * gridWidth;
+		uint32_t x = leftX;
 
-		for (uint32_t x = leftX; x <= rightX; x++) {
-			uint32_t bitCells = *(gridRow + x);
-
-			population += __builtin_popcount(bitCells);
+		for (; x + 4 <= rightX + 1; x += 4) {
+			const v128_t bytes = wasm_i8x16_popcnt(wasm_v128_load(gridRow + x));
+			countVec = wasm_i32x4_add(countVec, wasm_u32x4_extadd_pairwise_u16x8(wasm_u16x8_extadd_pairwise_u8x16(bytes)));
+		}
+		for (; x <= rightX; x++) {
+			population += __builtin_popcount(*(gridRow + x));
 		}
 	}
+
+	population += wasm_i32x4_extract_lane(countVec, 0) + wasm_i32x4_extract_lane(countVec, 1) + wasm_i32x4_extract_lane(countVec, 2) + wasm_i32x4_extract_lane(countVec, 3);
 
 	return population;
 }
@@ -732,7 +717,6 @@ void convertToPensAge(
 	uint16_t *const tileGrid,
 	const int32_t colourGridWidth
 ) {
-	uint32_t bottomY = 0, topY = tileY;
 	uint32_t tileRowOffset = 0;
 
 	const uint32_t xSize = tileX >> 1;
@@ -745,9 +729,7 @@ void convertToPensAge(
 	const v128_t penBaseSet = wasm_u8x16_splat(64);
 	const v128_t penMaxSet = wasm_u8x16_splat(127);
 	const v128_t penBaseClear = wasm_u8x16_splat(63);
-	const v128_t penMinClear = wasm_u8x16_splat(1);
-	const v128_t increment = wasm_u8x16_splat(1);
-	const v128_t mask = wasm_u64x2_splat(0x0102040810204080);
+	const v128_t one = wasm_u8x16_splat(1);
 
 	// find each occupied tile
 	for (int32_t th = 0; th < tileRows; th++) {
@@ -767,59 +749,37 @@ void convertToPensAge(
 				tiles &= ~(1 << b);
 
 				uint32_t currentX = leftX + xSize * (15 - b);
-				uint32_t cr = currentX << 4;
 
 				// prevent compiler from stalling loads
-				uint8_t *restrict colourRow = colourGrid + cr + colourRowOffset;
+				uint8_t *restrict colourRow = colourGrid + (currentX << 4) + colourRowOffset;
 				const uint16_t *restrict gridRow = grid + currentX + gridRowOffset;
 
-				uint32_t h = bottomY;
-
-				// 3. accumulate inside loop, process outside
+				// accumulate inside loop, process outside
 				v128_t tileAliveVec = zero;
 
-				while (h < topY) {
-					uint32_t nextCell = *gridRow;
+				for (int32_t h = 0; h < tileY; h++) {
+					const v128_t cells = expandBits16(*gridRow);
+					const v128_t pens = wasm_v128_load(colourRow);
 
-					v128_t lower = wasm_u8x16_splat(nextCell >> 8);
-					v128_t cells = wasm_u8x16_splat(nextCell & 0xff);
+					// alive: a pen below 64 becomes 64, otherwise it goes up by one to at most 127
+					const v128_t pensAlive = wasm_u8x16_max(wasm_u8x16_min(wasm_u8x16_add_sat(pens, one), penMaxSet), penBaseSet);
 
-					cells = wasm_v8x16_shuffle(lower, cells, 0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23);
-					cells = wasm_v128_and(cells, mask);
-					cells = wasm_u8x16_gt(cells, zero);
+					// dead: a pen of 64 or more becomes 63, a pen of 2 to 63 goes down by one, 0 and 1 stay
+					// (adding the all-ones compare result subtracts one)
+					const v128_t pensDead = wasm_u8x16_min(wasm_i8x16_add(pens, wasm_u8x16_gt(pens, one)), penBaseClear);
 
-					v128_t pens = wasm_v128_load(colourRow);
-					v128_t pensIfAlive = wasm_u8x16_ge(pens, penBaseSet);
-
-					// case 1: assume cells are alive
-					v128_t pensAlive = wasm_v128_bitselect(wasm_u8x16_add_sat(pens, increment), penBaseSet, pensIfAlive);
-					pensAlive = wasm_u8x16_min(pensAlive, penMaxSet);
-
-					// case 2: assume cells are dead
-					v128_t pensWereNotZero = wasm_u8x16_gt(pens, zero);
-
-					// clamping with max + AND
-					v128_t dec = wasm_u8x16_sub_sat(pens, increment);
-					v128_t decClamped = wasm_u8x16_max(dec, penMinClear);
-					v128_t deadPath = wasm_v128_and(decClamped, pensWereNotZero);
-
-					v128_t pensDead = wasm_v128_bitselect(penBaseClear, deadPath, pensIfAlive);
-
-					pens = wasm_v128_bitselect(pensAlive, pensDead, cells);
-
-					wasm_v128_store(colourRow, pens);
+					const v128_t newPens = wasm_v128_bitselect(pensAlive, pensDead, cells);
+					wasm_v128_store(colourRow, newPens);
 
 					// accumulate pens visually instead of folding them horizontally
-					tileAliveVec = wasm_v128_or(tileAliveVec, pens);
+					tileAliveVec = wasm_v128_or(tileAliveVec, newPens);
 
-					h++;
 					colourRow += colourGridWidth;
 					gridRow += gridWidth;
 				}
 
 				// if any lane accumulated a value > 1, the tile is alive
-				v128_t gt1 = wasm_u8x16_gt(tileAliveVec, increment);
-				if (wasm_i8x16_bitmask(gt1) != 0) {
+				if (wasm_v128_any_true(wasm_u8x16_gt(tileAliveVec, one))) {
 					nextTiles |= (1 << b);
 				}
 			}
@@ -833,8 +793,6 @@ void convertToPensAge(
 		}
 
 		// next tile row
-		bottomY += tileY;
-		topY += tileY;
 		tileRowOffset += tileGridWidth;
 	}
 }
@@ -1222,9 +1180,8 @@ void nextGenerationGenerations(
 }
 
 
-EMSCRIPTEN_KEEPALIVE
-// update the life grid region using tiles
-void nextGeneration(
+// update the life grid region using tiles (body, specialised on whether the tile skip is tracked)
+static inline __attribute__((always_inline)) void nextGenerationBody(
 	uint16_t *const grid16,
 	uint16_t *const nextGrid16,
 	const uint32_t gridWidth,
@@ -1260,7 +1217,10 @@ void nextGeneration(
 	const uint32_t leftSet,
 	const uint32_t rightSet,
 	const uint32_t tileGridWholeBytes,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const skipDirty,
+	uint32_t *const skipState,
+	const uint32_t skipOn
 ) {
 	uint32_t h;
 	uint32_t val0, val1, val2;
@@ -1309,6 +1269,51 @@ void nextGeneration(
 		}
 	}
 
+	// change-driven tile skip covering still lifes and period 2 oscillators (used when skipState is not 0 and there is no
+	// alternate rule)
+	// a cell's next state depends only on its Moore neighbourhood; if a tile and the cells next to it are the same in this
+	// generation as two generations ago, its next state is the same as in the previous generation, which is exactly what the
+	// destination buffer already holds (the buffers alternate), so nothing is written and the tile's bookkeeping is replayed
+	// from what was cached two generations ago (same buffer parity)
+	// each processed tile compares its new cells with the destination's previous contents (two generations ago) and marks
+	// itself, and any neighbour whose shared edge or corner changed, dirty for the next generation
+	// skipDirty: 2 * tileRows * tileCols bytes, two maps used alternately by counter parity; each byte has SKIP_PROCESSED set
+	// if the tile was processed or skipped in the generation that wrote the map, SKIP_PREV if it was also processed or skipped
+	// in the generation before, and SKIP_DIRTY if it or a neighbour changed over two generations
+	// skipState: SKIP_HEADER words, then SKIP_LIFE_TILE_WORDS per tile (two sets, one per parity), then
+	// SKIP_LIFE_GROUP_WORDS per 16 tile group (two sets)
+	// header: [0] expected counter, [1] rule lookup, [4] width, [5] height, [6] kernel, [7] pause << 16 | tracked generations
+	// any change to the grid made outside the iterator must set skipState[0] = 0xffffffff (or mark the affected tiles dirty)
+	const uint32_t numTiles = tileRows * tileCols;
+	const uint32_t tileGridSize = tileGridWholeBytes >> 1;
+	const uint8_t *const skipCur = skipDirty + (counter & 1) * numTiles;
+	uint8_t *const skipNext = skipDirty + ((counter & 1) ^ 1) * numTiles;
+	uint32_t *const tileCache = skipState + SKIP_HEADER;
+	uint32_t *const groupCache = tileCache + SKIP_LIFE_TILE_WORDS * numTiles;
+	const uint32_t parity = counter & 1;
+
+	if (skipOn) {
+		if (skipState[0] != counter || skipState[1] != (uint32_t)indexLookup631 || skipState[2] != 0 || skipState[3] != 0
+			|| skipState[4] != width || skipState[5] != height || skipState[6] != SKIP_KERNEL_LIFE) {
+			// not the generation after the last one processed, or the rule or grid changed: process every tile
+			memset((uint8_t *)skipCur, SKIP_DIRTY, numTiles);
+			memset(groupCache, 0, tileGridSize * SKIP_LIFE_GROUP_WORDS * sizeof(*groupCache));
+			skipState[1] = (uint32_t)indexLookup631;
+			skipState[2] = 0;
+			skipState[3] = 0;
+			skipState[4] = width;
+			skipState[5] = height;
+			skipState[6] = SKIP_KERNEL_LIFE;
+		}
+		memset(skipNext, 0, numTiles);
+	}
+
+	// lane i of a 16 tile group is tile bit 15 - i
+	const v128_t zeroVec = wasm_u8x16_splat(0);
+	const v128_t laneByteVec = wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+	const v128_t laneBitVec = wasm_u8x16_make(128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1);
+	const v128_t cleanVec = wasm_u8x16_splat(SKIP_PROCESSED | SKIP_PREV);
+
 	// clear column occupied flags
 	memset(columnOccupied16, 0, columnOccupiedWidth * sizeof(*columnOccupied16));
 
@@ -1349,12 +1354,59 @@ void nextGeneration(
 			uint32_t tiles = tileRow[tw];
 			uint32_t currentX = leftX;
 
-			// check if any are occupied
-			if (tiles) {
-				// get the destination (with any set because of edges)
-				uint32_t nextTiles = nextTileRow[tw];
-				belowNextTiles = belowNextTileRow[tw];
-				aboveNextTiles = aboveNextTileRow[tw];
+			// the group's tiles that were processed or skipped last generation with no change in or around them
+			const uint32_t groupTile = th * tileCols + (tw << 4);
+			v128_t tileLaneVec = zeroVec;
+			uint32_t groupClean = 0;
+			uint32_t *const groupEntry = groupCache + ((th * tileGridWidth + tw) * 2 + parity) * SKIP_GROUP_WORDS;
+			if (skipOn && tiles) {
+				tileLaneVec = wasm_i8x16_ne(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec), zeroVec);
+				groupClean = wasm_i8x16_all_true(wasm_v128_or(wasm_i8x16_eq(wasm_v128_load(skipCur + groupTile), cleanVec), wasm_v128_not(tileLaneVec)));
+			}
+
+			// group cache (one per parity): [0] valid, [1] tiles, [2] population, [3] rowOccupied, [4] nextTiles,
+			// [5] belowNextTiles, [6] aboveNextTiles, [7] spill flags, [8] births | deaths << 16, [9..16] columnOccupied pairs
+			if (groupClean && groupEntry[0] && groupEntry[1] == tiles) {
+				// no tile in the group can change: replay the group's cached effects
+				population += groupEntry[2];
+				births += groupEntry[8] & 0xffff;
+				deaths += groupEntry[8] >> 16;
+				rowOccupied16[th] |= groupEntry[3];
+				for (uint32_t k = 0; k < 8; k++) {
+					columnOccupied16[(tw << 4) + 2 * k] |= groupEntry[9 + k] & 0xffff;
+					columnOccupied16[(tw << 4) + 2 * k + 1] |= groupEntry[9 + k] >> 16;
+				}
+				nextTileRow[tw] |= groupEntry[4];
+				if (th > 0) {
+					belowNextTileRow[tw] |= groupEntry[5];
+				}
+				if (th < tileRows - 1) {
+					aboveNextTileRow[tw] |= groupEntry[6];
+				}
+				const uint32_t spill = groupEntry[7];
+				if (spill) {
+					if (spill & 1) nextTileRow[tw - 1] |= 1;
+					if (spill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (spill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (spill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+
+				// the group's tiles were skipped this generation
+				wasm_v128_store(skipNext + groupTile, wasm_v128_or(wasm_v128_load(skipNext + groupTile), wasm_v128_and(tileLaneVec, cleanVec)));
+			} else if (tiles) {
+				// the group's effects are collected locally, applied at the end and (when skipping) cached
+				uint32_t nextTiles = 0;
+				belowNextTiles = 0;
+				aboveNextTiles = 0;
+				uint32_t groupRow = 0;
+				uint32_t groupSpill = 0;
+				uint16_t groupCol[16] = {0};
+				const uint32_t groupPopBefore = population;
+				const uint32_t groupTiles = tiles;
+				const uint32_t groupBirthsBefore = births;
+				const uint32_t groupDeathsBefore = deaths;
 
 				uint16_t *gridRow0 = NULL;
 				uint16_t *gridRow1 = NULL;
@@ -1377,91 +1429,63 @@ void nextGeneration(
 					// clear the edge flags
 					neighbours = 0;
 
-					// process the bottom row of the tile
-					h = bottomY;
-					uint32_t rowIndex = 32768;
+					// tile cache (one per parity): [0] population, [1] colOccupied | rowOccupied << 16,
+					// [2] neighbours | any source cells << 16, [3] births | deaths << 16
+					const uint32_t skipX = (tw << 4) + (15 - b);
+					const uint32_t skipTile = th * tileCols + skipX;
+					uint32_t *const tileEntry = tileCache + SKIP_LIFE_TILE_WORDS * skipTile + parity * (SKIP_LIFE_TILE_WORDS >> 1);
 
-					// current row
-					gridRow1 = grid + h * gridWidth + leftX;
-
-					// deal with bottom row of the grid
-					if (h == 0) {
-						gridRow0 = blankRow16;
+					if (skipOn && skipCur[skipTile] == (SKIP_PROCESSED | SKIP_PREV)) {
+						// this tile and the cells next to it are the same as two generations ago so its next state is the
+						// one the destination already holds: replay the bookkeeping cached two generations ago
+						population += tileEntry[0];
+						births += tileEntry[3] & 0xffff;
+						deaths += tileEntry[3] >> 16;
+						colOccupied = tileEntry[1] & 0xffff;
+						rowOccupied = tileEntry[1] >> 16;
+						neighbours = tileEntry[2] & 0xffff;
+						tileCells = tileEntry[2] >> 16;
+						skipNext[skipTile] |= SKIP_PROCESSED | SKIP_PREV;
 					} else {
-						gridRow0 = gridRow1 - gridWidth;
-					}
+						// cells in this tile that differ from two generations ago (the destination's previous contents)
+						uint32_t changed = 0;
+						const uint32_t popBefore = population;
+						const uint32_t birthsBefore = births;
+						const uint32_t deathsBefore = deaths;
+						const uint32_t oldFirstRow = nextGrid[bottomY * gridWidth + leftX];
+						const uint32_t oldLastRow = nextGrid[(topY - 1) * gridWidth + leftX];
 
-					// next row
-					gridRow2 = gridRow1 + gridWidth;
+						// process the bottom row of the tile
+						h = bottomY;
+						uint32_t rowIndex = 32768;
 
-					// row in destination grid
-					nextRow = nextGrid + h * gridWidth + leftX;
+						// current row
+						gridRow1 = grid + h * gridWidth + leftX;
 
-					// get original value (used for top row only and then to determine if any cells were alive in tile)
-					origValue = *gridRow1;
-
-					// mix of original cells and cells computed in this tile
-					tileCells = origValue;
-
-					// check if at left edge of grid
-					if (!leftX) {
-						// process left edge tile first row
-						val0 = (*gridRow0 << 1) | (*(gridRow0 + 1) >> 15);
-						val1 = (origValue << 1) | (*(gridRow1 + 1) >> 15);
-						val2 = (*gridRow2 << 1) | (*(gridRow2 + 1) >> 15);
-						output = val0 | val1 | val2;
-						if (output) {
-							// get first 4 bits
-							output = indexLookup63[(val0 >> 12) | (val1 >> 12) << 6 | (val2 & 258048)] << 12;
-
-							// add three sets of 4 bits
-							output |= indexLookup63[((val0 >> 8) & 63) | ((val1 >> 2) & 4032) | ((val2 << 4) & 258048)] << 8;
-							output |= indexLookup63[((val0 >> 4) & 63) | ((val1 << 2) & 4032) | ((val2 << 8) & 258048)] << 4;
-							output |= indexLookup63[(val0 & 63) | (val1 & 63) << 6 | (val2 & 63) << 12];
-
-							// check if any cells are set
-							if (output) {
-								// update row and column occupied flags
-								colOccupied |= output;
-								rowOccupied |= rowIndex;
-
-								// check for right column now set
-								if (output & 1) {
-									neighbours |= bottomRightSet;
-								}
-
-								// bottom row set
-								neighbours |= bottomSet;
-
-								// update population
-								population += __builtin_popcount(output);
-							}
+						// deal with bottom row of the grid
+						if (h == 0) {
+							gridRow0 = blankRow16;
+						} else {
+							gridRow0 = gridRow1 - gridWidth;
 						}
 
-						// save output 16bits
-						*nextRow = output;
-						nextRow += gridWidth;
+						// next row
+						gridRow2 = gridRow1 + gridWidth;
 
-						// update statistics
-						if (output | origValue) {
-							births += __builtin_popcount(output & ~origValue);
-							deaths += __builtin_popcount(origValue & ~output);
-						}
+						// row in destination grid
+						nextRow = nextGrid + h * gridWidth + leftX;
 
-						// process left edge tile middle rows
-						h++;
-						rowIndex >>= 1;
-						while (h < topY - 1) {
-							// get original value for next row
-							origValue = *gridRow2;
-							tileCells |= origValue;
+						// get original value (used for top row only and then to determine if any cells were alive in tile)
+						origValue = *gridRow1;
 
-							// next row
-							gridRow2 += gridWidth;
+						// mix of original cells and cells computed in this tile
+						tileCells = origValue;
 
-							// read three rows
-							val0 = val1;
-							val1 = val2;
+						// check if at left edge of grid
+						if (!leftX) {
+							// process left edge tile first row
+							val0 = (*gridRow0 << 1) | (*(gridRow0 + 1) >> 15);
+							val1 = (origValue << 1) | (*(gridRow1 + 1) >> 15);
 							val2 = (*gridRow2 << 1) | (*(gridRow2 + 1) >> 15);
 							output = val0 | val1 | val2;
 							if (output) {
@@ -1479,116 +1503,21 @@ void nextGeneration(
 									colOccupied |= output;
 									rowOccupied |= rowIndex;
 
-									// update population
-									population += __builtin_popcount(output);
-								}
-							}
-
-							// save output 16bits
-							*nextRow = output;
-							nextRow += gridWidth;
-
-							// update statistics
-							if (output | origValue) {
-								births += __builtin_popcount(output & ~origValue);
-								deaths += __builtin_popcount(origValue & ~output);
-							}
-
-							// next row
-							h++;
-							rowIndex >>= 1;
-						}
-
-						// process left edge last row
-						origValue = *gridRow2;
-						tileCells |= origValue;
-
-						// deal with top row
-						if (h == height - 1) {
-							gridRow2 = blankRow16;
-						} else {
-							gridRow2 += gridWidth;
-						}
-
-						// read three rows
-						val0 = val1;
-						val1 = val2;
-						val2 = (*gridRow2 << 1) | (*(gridRow2 + 1) >> 15);
-						output = val0 | val1 | val2;
-						if (output) {
-							// get first 4 bits
-							output = indexLookup63[(val0 >> 12) | (val1 >> 12) << 6 | (val2 & 258048)] << 12;
-
-							// get next 4 bits
-							output |= indexLookup63[((val0 >> 8) & 63) | ((val1 >> 2) & 4032) | ((val2 << 4) & 258048)] << 8;
-							output |= indexLookup63[((val0 >> 4) & 63) | ((val1 << 2) & 4032) | ((val2 << 8) & 258048)] << 4;
-							output |= indexLookup63[(val0 & 63) | (val1 & 63) << 6 | (val2 & 63) << 12];
-
-							// check if any cells are set
-							if (output) {
-								// update row and column occupied flags
-								colOccupied |= output;
-								rowOccupied |= rowIndex;
-
-								// update population
-								population += __builtin_popcount(output);
-
-								// check for right column now set
-								if (output & 1) {
-									neighbours |= topRightSet;
-								}
-
-								// top row set
-								neighbours |= topSet;
-							}
-						}
-
-						// save output 16bits
-						*nextRow = output;
-						nextRow += gridWidth;
-
-						// update statistics
-						if (output | origValue) {
-							births += __builtin_popcount(output & ~origValue);
-							deaths += __builtin_popcount(origValue & ~output);
-						}
-					} else {
-						// check if at right edge
-						if (leftX >= width16 - 1) {
-							// process right edge tile first row
-							val0 = ((*(gridRow0 - 1) & 1) << 17) | (*gridRow0 << 1);
-							val1 = ((*(gridRow1 - 1) & 1) << 17) | (origValue << 1);
-							val2 = ((*(gridRow2 - 1) & 1) << 17) | (*gridRow2 << 1);
-							output = val0 | val1 | val2;
-							if (output) {
-								// get first 4 bits
-								output = indexLookup63[(val0 >> 12) | (val1 >> 12) << 6 | (val2 & 258048)] << 12;
-
-								// add three sets of 4 bits
-								output |= indexLookup63[((val0 >> 8) & 63) | ((val1 >> 2) & 4032) | ((val2 << 4) & 258048)] << 8;
-								output |= indexLookup63[((val0 >> 4) & 63) | ((val1 << 2) & 4032) | ((val2 << 8) & 258048)] << 4;
-								output |= indexLookup63[(val0 & 63) | (val1 & 63) << 6 | (val2 & 63) << 12];
-
-								// check if any cells are set
-								if (output) {
-									// update row and column occupied flags
-									colOccupied |= output;
-									rowOccupied |= rowIndex;
-
-									// update population
-									population += __builtin_popcount(output);
-
-									// check for left column now set
-									if (output & 32768) {
-										neighbours |= bottomLeftSet;
+									// check for right column now set
+									if (output & 1) {
+										neighbours |= bottomRightSet;
 									}
 
 									// bottom row set
 									neighbours |= bottomSet;
+
+									// update population
+									population += __builtin_popcount(output);
 								}
 							}
 
 							// save output 16bits
+							changed |= output ^ *nextRow;
 							*nextRow = output;
 							nextRow += gridWidth;
 
@@ -1601,7 +1530,6 @@ void nextGeneration(
 							// process left edge tile middle rows
 							h++;
 							rowIndex >>= 1;
-
 							while (h < topY - 1) {
 								// get original value for next row
 								origValue = *gridRow2;
@@ -1613,7 +1541,7 @@ void nextGeneration(
 								// read three rows
 								val0 = val1;
 								val1 = val2;
-								val2 = ((*(gridRow2 - 1) & 1) << 17) | (*gridRow2 << 1);
+								val2 = (*gridRow2 << 1) | (*(gridRow2 + 1) >> 15);
 								output = val0 | val1 | val2;
 								if (output) {
 									// get first 4 bits
@@ -1636,6 +1564,7 @@ void nextGeneration(
 								}
 
 								// save output 16bits
+								changed |= output ^ *nextRow;
 								*nextRow = output;
 								nextRow += gridWidth;
 
@@ -1664,7 +1593,7 @@ void nextGeneration(
 							// read three rows
 							val0 = val1;
 							val1 = val2;
-							val2 = ((*(gridRow2 - 1) & 1) << 17) | (*gridRow2 << 1);
+							val2 = (*gridRow2 << 1) | (*(gridRow2 + 1) >> 15);
 							output = val0 | val1 | val2;
 							if (output) {
 								// get first 4 bits
@@ -1684,9 +1613,9 @@ void nextGeneration(
 									// update population
 									population += __builtin_popcount(output);
 
-									// check for left column now set
-									if (output & 32768) {
-										neighbours |= topLeftSet;
+									// check for right column now set
+									if (output & 1) {
+										neighbours |= topRightSet;
 									}
 
 									// top row set
@@ -1695,6 +1624,7 @@ void nextGeneration(
 							}
 
 							// save output 16bits
+							changed |= output ^ *nextRow;
 							*nextRow = output;
 							nextRow += gridWidth;
 
@@ -1704,70 +1634,120 @@ void nextGeneration(
 								deaths += __builtin_popcount(origValue & ~output);
 							}
 						} else {
-							// process normal tile
-							val0 = ((*(gridRow0 - 1) & 1) << 17) | (*gridRow0 << 1) | (*(gridRow0 + 1) >> 15);
-							val1 = ((*(gridRow1 - 1) & 1) << 17) | (origValue << 1) | (*(gridRow1 + 1) >> 15);
-							val2 = ((*(gridRow2 - 1) & 1) << 17) | (*gridRow2 << 1) | (*(gridRow2 + 1) >> 15);
-							output = val0 | val1 | val2;
-							if (output) {
-								// get first 4 bits
-								output = indexLookup63[(val0 >> 12) | (val1 >> 12) << 6 | (val2 & 258048)] << 12;
-
-								// add three sets of 4 bits
-								output |= indexLookup63[((val0 >> 8) & 63) | ((val1 >> 2) & 4032) | ((val2 << 4) & 258048)] << 8;
-								output |= indexLookup63[((val0 >> 4) & 63) | ((val1 << 2) & 4032) | ((val2 << 8) & 258048)] << 4;
-								output |= indexLookup63[(val0 & 63) | (val1 & 63) << 6 | (val2 & 63) << 12];
-
-								// check if any cells are set
+							// check if at right edge
+							if (leftX >= width16 - 1) {
+								// process right edge tile first row
+								val0 = ((*(gridRow0 - 1) & 1) << 17) | (*gridRow0 << 1);
+								val1 = ((*(gridRow1 - 1) & 1) << 17) | (origValue << 1);
+								val2 = ((*(gridRow2 - 1) & 1) << 17) | (*gridRow2 << 1);
+								output = val0 | val1 | val2;
 								if (output) {
-									// update row and column occupied flags
-									colOccupied |= output;
-									rowOccupied |= rowIndex;
+									// get first 4 bits
+									output = indexLookup63[(val0 >> 12) | (val1 >> 12) << 6 | (val2 & 258048)] << 12;
 
-									// update population
-									population += __builtin_popcount(output);
+									// add three sets of 4 bits
+									output |= indexLookup63[((val0 >> 8) & 63) | ((val1 >> 2) & 4032) | ((val2 << 4) & 258048)] << 8;
+									output |= indexLookup63[((val0 >> 4) & 63) | ((val1 << 2) & 4032) | ((val2 << 8) & 258048)] << 4;
+									output |= indexLookup63[(val0 & 63) | (val1 & 63) << 6 | (val2 & 63) << 12];
 
-									// check for left column now set
-									if (output & 32768) {
-										neighbours |= bottomLeftSet;
+									// check if any cells are set
+									if (output) {
+										// update row and column occupied flags
+										colOccupied |= output;
+										rowOccupied |= rowIndex;
+
+										// update population
+										population += __builtin_popcount(output);
+
+										// check for left column now set
+										if (output & 32768) {
+											neighbours |= bottomLeftSet;
+										}
+
+										// bottom row set
+										neighbours |= bottomSet;
 									}
-
-									// check for right column now set
-									if (output & 1) {
-										neighbours |= bottomRightSet;
-									}
-
-									// bottom row set
-									neighbours |= bottomSet;
 								}
-							}
 
-							// save output 16bits
-							*nextRow = output;
-							nextRow += gridWidth;
+								// save output 16bits
+								changed |= output ^ *nextRow;
+								*nextRow = output;
+								nextRow += gridWidth;
 
-							// update statistics
-							if (output | origValue) {
-								births += __builtin_popcount(output & ~origValue);
-								deaths += __builtin_popcount(origValue & ~output);
-							}
+								// update statistics
+								if (output | origValue) {
+									births += __builtin_popcount(output & ~origValue);
+									deaths += __builtin_popcount(origValue & ~output);
+								}
 
-							// process middle rows of the tile
-							h++;
-							rowIndex >>= 1;
+								// process left edge tile middle rows
+								h++;
+								rowIndex >>= 1;
 
-							while (h < topY - 1) {
-								// get original value for next row
+								while (h < topY - 1) {
+									// get original value for next row
+									origValue = *gridRow2;
+									tileCells |= origValue;
+
+									// next row
+									gridRow2 += gridWidth;
+
+									// read three rows
+									val0 = val1;
+									val1 = val2;
+									val2 = ((*(gridRow2 - 1) & 1) << 17) | (*gridRow2 << 1);
+									output = val0 | val1 | val2;
+									if (output) {
+										// get first 4 bits
+										output = indexLookup63[(val0 >> 12) | (val1 >> 12) << 6 | (val2 & 258048)] << 12;
+
+										// add three sets of 4 bits
+										output |= indexLookup63[((val0 >> 8) & 63) | ((val1 >> 2) & 4032) | ((val2 << 4) & 258048)] << 8;
+										output |= indexLookup63[((val0 >> 4) & 63) | ((val1 << 2) & 4032) | ((val2 << 8) & 258048)] << 4;
+										output |= indexLookup63[(val0 & 63) | (val1 & 63) << 6 | (val2 & 63) << 12];
+
+										// check if any cells are set
+										if (output) {
+											// update row and column occupied flags
+											colOccupied |= output;
+											rowOccupied |= rowIndex;
+
+											// update population
+											population += __builtin_popcount(output);
+										}
+									}
+
+									// save output 16bits
+									changed |= output ^ *nextRow;
+									*nextRow = output;
+									nextRow += gridWidth;
+
+									// update statistics
+									if (output | origValue) {
+										births += __builtin_popcount(output & ~origValue);
+										deaths += __builtin_popcount(origValue & ~output);
+									}
+
+									// next row
+									h++;
+									rowIndex >>= 1;
+								}
+
+								// process left edge last row
 								origValue = *gridRow2;
 								tileCells |= origValue;
 
-								// next row
-								gridRow2 += gridWidth;
+								// deal with top row
+								if (h == height - 1) {
+									gridRow2 = blankRow16;
+								} else {
+									gridRow2 += gridWidth;
+								}
 
 								// read three rows
 								val0 = val1;
 								val1 = val2;
-								val2 = ((*(gridRow2 - 1) & 1) << 17) | (*gridRow2 << 1) | (*(gridRow2 + 1) >> 15);
+								val2 = ((*(gridRow2 - 1) & 1) << 17) | (*gridRow2 << 1);
 								output = val0 | val1 | val2;
 								if (output) {
 									// get first 4 bits
@@ -1786,10 +1766,68 @@ void nextGeneration(
 
 										// update population
 										population += __builtin_popcount(output);
+
+										// check for left column now set
+										if (output & 32768) {
+											neighbours |= topLeftSet;
+										}
+
+										// top row set
+										neighbours |= topSet;
 									}
 								}
 
 								// save output 16bits
+								changed |= output ^ *nextRow;
+								*nextRow = output;
+								nextRow += gridWidth;
+
+								// update statistics
+								if (output | origValue) {
+									births += __builtin_popcount(output & ~origValue);
+									deaths += __builtin_popcount(origValue & ~output);
+								}
+							} else {
+								// process normal tile
+								val0 = ((*(gridRow0 - 1) & 1) << 17) | (*gridRow0 << 1) | (*(gridRow0 + 1) >> 15);
+								val1 = ((*(gridRow1 - 1) & 1) << 17) | (origValue << 1) | (*(gridRow1 + 1) >> 15);
+								val2 = ((*(gridRow2 - 1) & 1) << 17) | (*gridRow2 << 1) | (*(gridRow2 + 1) >> 15);
+								output = val0 | val1 | val2;
+								if (output) {
+									// get first 4 bits
+									output = indexLookup63[(val0 >> 12) | (val1 >> 12) << 6 | (val2 & 258048)] << 12;
+
+									// add three sets of 4 bits
+									output |= indexLookup63[((val0 >> 8) & 63) | ((val1 >> 2) & 4032) | ((val2 << 4) & 258048)] << 8;
+									output |= indexLookup63[((val0 >> 4) & 63) | ((val1 << 2) & 4032) | ((val2 << 8) & 258048)] << 4;
+									output |= indexLookup63[(val0 & 63) | (val1 & 63) << 6 | (val2 & 63) << 12];
+
+									// check if any cells are set
+									if (output) {
+										// update row and column occupied flags
+										colOccupied |= output;
+										rowOccupied |= rowIndex;
+
+										// update population
+										population += __builtin_popcount(output);
+
+										// check for left column now set
+										if (output & 32768) {
+											neighbours |= bottomLeftSet;
+										}
+
+										// check for right column now set
+										if (output & 1) {
+											neighbours |= bottomRightSet;
+										}
+
+										// bottom row set
+										neighbours |= bottomSet;
+									}
+								}
+
+								// save output 16bits
+								changed |= output ^ *nextRow;
 								*nextRow = output;
 								nextRow += gridWidth;
 
@@ -1799,68 +1837,149 @@ void nextGeneration(
 									deaths += __builtin_popcount(origValue & ~output);
 								}
 
-								// next row
+								// process middle rows of the tile
 								h++;
 								rowIndex >>= 1;
-							}
 
-							// get original value
-							origValue = *gridRow2;
-							tileCells |= origValue;
+								while (h < topY - 1) {
+									// get original value for next row
+									origValue = *gridRow2;
+									tileCells |= origValue;
 
-							// deal with top row
-							if (h == height - 1) {
-								gridRow2 = blankRow16;
-							} else {
-								gridRow2 += gridWidth;
-							}
+									// next row
+									gridRow2 += gridWidth;
 
-							// read three rows
-							val0 = val1;
-							val1 = val2;
-							val2 = ((*(gridRow2 - 1) & 1) << 17) | (*gridRow2 << 1) | (*(gridRow2 + 1) >> 15);
-							output = val0 | val1 | val2;
-							if (output) {
-								// get first 4 bits
-								output = indexLookup63[(val0 >> 12) | (val1 >> 12) << 6 | (val2 & 258048)] << 12;
+									// read three rows
+									val0 = val1;
+									val1 = val2;
+									val2 = ((*(gridRow2 - 1) & 1) << 17) | (*gridRow2 << 1) | (*(gridRow2 + 1) >> 15);
+									output = val0 | val1 | val2;
+									if (output) {
+										// get first 4 bits
+										output = indexLookup63[(val0 >> 12) | (val1 >> 12) << 6 | (val2 & 258048)] << 12;
 
-								// get next 4 bits
-								output |= indexLookup63[((val0 >> 8) & 63) | ((val1 >> 2) & 4032) | ((val2 << 4) & 258048)] << 8;
-								output |= indexLookup63[((val0 >> 4) & 63) | ((val1 << 2) & 4032) | ((val2 << 8) & 258048)] << 4;
-								output |= indexLookup63[(val0 & 63) | (val1 & 63) << 6 | (val2 & 63) << 12];
+										// get next 4 bits
+										output |= indexLookup63[((val0 >> 8) & 63) | ((val1 >> 2) & 4032) | ((val2 << 4) & 258048)] << 8;
+										output |= indexLookup63[((val0 >> 4) & 63) | ((val1 << 2) & 4032) | ((val2 << 8) & 258048)] << 4;
+										output |= indexLookup63[(val0 & 63) | (val1 & 63) << 6 | (val2 & 63) << 12];
 
-								// check if any cells are set
+										// check if any cells are set
+										if (output) {
+											// update row and column occupied flags
+											colOccupied |= output;
+											rowOccupied |= rowIndex;
+
+											// update population
+											population += __builtin_popcount(output);
+										}
+									}
+
+									// save output 16bits
+									changed |= output ^ *nextRow;
+									*nextRow = output;
+									nextRow += gridWidth;
+
+									// update statistics
+									if (output | origValue) {
+										births += __builtin_popcount(output & ~origValue);
+										deaths += __builtin_popcount(origValue & ~output);
+									}
+
+									// next row
+									h++;
+									rowIndex >>= 1;
+								}
+
+								// get original value
+								origValue = *gridRow2;
+								tileCells |= origValue;
+
+								// deal with top row
+								if (h == height - 1) {
+									gridRow2 = blankRow16;
+								} else {
+									gridRow2 += gridWidth;
+								}
+
+								// read three rows
+								val0 = val1;
+								val1 = val2;
+								val2 = ((*(gridRow2 - 1) & 1) << 17) | (*gridRow2 << 1) | (*(gridRow2 + 1) >> 15);
+								output = val0 | val1 | val2;
 								if (output) {
-									// update row and column occupied flag
-									colOccupied |= output;
-									rowOccupied |= rowIndex;
+									// get first 4 bits
+									output = indexLookup63[(val0 >> 12) | (val1 >> 12) << 6 | (val2 & 258048)] << 12;
 
-									// update population
-									population += __builtin_popcount(output);
+									// get next 4 bits
+									output |= indexLookup63[((val0 >> 8) & 63) | ((val1 >> 2) & 4032) | ((val2 << 4) & 258048)] << 8;
+									output |= indexLookup63[((val0 >> 4) & 63) | ((val1 << 2) & 4032) | ((val2 << 8) & 258048)] << 4;
+									output |= indexLookup63[(val0 & 63) | (val1 & 63) << 6 | (val2 & 63) << 12];
 
-									// check for left column now set
-									if (output & 32768) {
-										neighbours |= topLeftSet;
+									// check if any cells are set
+									if (output) {
+										// update row and column occupied flag
+										colOccupied |= output;
+										rowOccupied |= rowIndex;
+
+										// update population
+										population += __builtin_popcount(output);
+
+										// check for left column now set
+										if (output & 32768) {
+											neighbours |= topLeftSet;
+										}
+
+										// check for right column now set
+										if (output & 1) {
+											neighbours |= topRightSet;
+										}
+
+										// top row set
+										neighbours |= topSet;
 									}
+								}
 
-									// check for right column now set
-									if (output & 1) {
-										neighbours |= topRightSet;
-									}
+								// save output 16bits
+								changed |= output ^ *nextRow;
+								*nextRow = output;
+								nextRow += gridWidth;
 
-									// top row set
-									neighbours |= topSet;
+								// update statistics
+								if (output | origValue) {
+									births += __builtin_popcount(output & ~origValue);
+									deaths += __builtin_popcount(origValue & ~output);
 								}
 							}
+						}
 
-							// save output 16bits
-							*nextRow = output;
-							nextRow += gridWidth;
+						if (skipOn) {
+							// save the bookkeeping for when the tile is skipped
+							tileEntry[0] = population - popBefore;
+							tileEntry[1] = colOccupied | (rowOccupied << 16);
+							tileEntry[2] = neighbours | ((tileCells != 0) << 16);
+							tileEntry[3] = (births - birthsBefore) | ((deaths - deathsBefore) << 16);
 
-							// update statistics
-							if (output | origValue) {
-								births += __builtin_popcount(output & ~origValue);
-								deaths += __builtin_popcount(origValue & ~output);
+							// processed this generation, and whether it was processed or skipped in the previous one
+							const uint32_t prevFlag = SKIP_PROCESSED | ((skipCur[skipTile] & SKIP_PROCESSED) ? SKIP_PREV : 0);
+
+							if (changed) {
+								// mark this tile, and each neighbouring tile whose neighbourhood includes a changed cell, to be processed
+								// next generation (bit 15 is the left column, bit 0 the right; the first row is the bottom one)
+								const uint32_t firstRowChg = nextGrid[bottomY * gridWidth + leftX] ^ oldFirstRow;
+								const uint32_t lastRowChg = nextGrid[(topY - 1) * gridWidth + leftX] ^ oldLastRow;
+								const uint32_t hasLeft = (skipX > 0), hasRight = (skipX < tileCols - 1);
+								const uint32_t hasBelow = (th > 0), hasAbove = (th < tileRows - 1);
+								skipNext[skipTile] |= prevFlag | SKIP_DIRTY;
+								if ((changed & 32768) && hasLeft) skipNext[skipTile - 1] |= SKIP_DIRTY;
+								if ((changed & 1) && hasRight) skipNext[skipTile + 1] |= SKIP_DIRTY;
+								if (firstRowChg && hasBelow) skipNext[skipTile - tileCols] |= SKIP_DIRTY;
+								if (lastRowChg && hasAbove) skipNext[skipTile + tileCols] |= SKIP_DIRTY;
+								if ((firstRowChg & 32768) && hasBelow && hasLeft) skipNext[skipTile - tileCols - 1] |= SKIP_DIRTY;
+								if ((firstRowChg & 1) && hasBelow && hasRight) skipNext[skipTile - tileCols + 1] |= SKIP_DIRTY;
+								if ((lastRowChg & 32768) && hasAbove && hasLeft) skipNext[skipTile + tileCols - 1] |= SKIP_DIRTY;
+								if ((lastRowChg & 1) && hasAbove && hasRight) skipNext[skipTile + tileCols + 1] |= SKIP_DIRTY;
+							} else {
+								skipNext[skipTile] |= prevFlag;
 							}
 						}
 					}
@@ -1879,7 +1998,7 @@ void nextGeneration(
 					}
 
 					// save the column occupied cells
-					columnOccupied16[leftX] |= colOccupied;
+					groupCol[15 - b] = colOccupied;
 
 					// check if the source or output were alive
 					if (colOccupied || tileCells) {
@@ -1895,7 +2014,7 @@ void nextGeneration(
 								} else {
 									// set in previous set if not at left edge
 									if ((tw > 0) && (leftX > 0)) {
-										nextTileRow[tw - 1] |= 1;
+										groupSpill |= 1;
 									}
 								}
 							}
@@ -1907,7 +2026,7 @@ void nextGeneration(
 								} else {
 									// set carry over to go into next set if not at right edge
 									if ((tw < tileCols16 - 1) && (leftX < width16 - 1)) {
-										nextTileRow[tw + 1] |= (1 << 15);
+										groupSpill |= 2;
 									}
 								}
 							}
@@ -1930,7 +2049,7 @@ void nextGeneration(
 									belowNextTiles |= (1 << (b + 1));
 								} else {
 									if ((tw > 0) && (leftX > 0)) {
-										belowNextTileRow[tw - 1] |= 1;
+										groupSpill |= 4;
 									}
 								}
 							}
@@ -1941,7 +2060,7 @@ void nextGeneration(
 									belowNextTiles |= (1 << (b - 1));
 								} else {
 									if ((tw < tileCols16 - 1) && (leftX < width16 - 1)) {
-										belowNextTileRow[tw + 1] |= (1 << 15);
+										groupSpill |= 8;
 									}
 								}
 							}
@@ -1952,7 +2071,7 @@ void nextGeneration(
 									aboveNextTiles |= (1 << (b + 1));
 								} else {
 									if ((tw > 0) && (leftX > 0)) {
-										aboveNextTileRow[tw - 1] |= 1;
+										groupSpill |= 16;
 									}
 								}
 							}
@@ -1963,7 +2082,7 @@ void nextGeneration(
 									aboveNextTiles |= (1 << (b - 1));
 								} else {
 									if ((tw < tileCols16 - 1) && (leftX < width16 - 1)) {
-										aboveNextTileRow[tw + 1] |= (1 << 15);
+										groupSpill |= 32;
 									}
 								}
 							}
@@ -1971,7 +2090,7 @@ void nextGeneration(
 					}
 
 					// save the row occupied falgs
-					rowOccupied16[th] |= rowOccupied;
+					groupRow |= rowOccupied;
 				}
 
 				// save the tile groups
@@ -1981,6 +2100,36 @@ void nextGeneration(
 				}
 				if (th < tileRows - 1) {
 					aboveNextTileRow[tw] |= aboveNextTiles;
+				}
+
+				// apply the occupancy and the tiles set in the neighbouring groups
+				rowOccupied16[th] |= groupRow;
+				for (uint32_t k = 0; k < 16; k++) {
+					columnOccupied16[(tw << 4) + k] |= groupCol[k];
+				}
+				if (groupSpill) {
+					if (groupSpill & 1) nextTileRow[tw - 1] |= 1;
+					if (groupSpill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+
+				// cache the group's effects for when every tile in it is skipped
+				if (skipOn) {
+					groupEntry[0] = 1;
+					groupEntry[1] = groupTiles;
+					groupEntry[2] = population - groupPopBefore;
+					groupEntry[3] = groupRow;
+					groupEntry[4] = nextTiles;
+					groupEntry[5] = belowNextTiles;
+					groupEntry[6] = aboveNextTiles;
+					groupEntry[7] = groupSpill;
+					groupEntry[8] = (births - groupBirthsBefore) | ((deaths - groupDeathsBefore) << 16);
+					for (uint32_t k = 0; k < 8; k++) {
+						groupEntry[9 + k] = groupCol[2 * k] | ((uint32_t)groupCol[2 * k + 1] << 16);
+					}
 				}
 			}
 
@@ -2012,6 +2161,11 @@ void nextGeneration(
 	// clear the blank tile row since it may have been written to at top and bottom
 	memset(blankTileRow, 0, blankTileWidth * sizeof(*blankTileRow));
 
+	// the next call continues from this generation
+	if (skipOn) {
+		skipState[0] = counter + 1;
+	}
+
 	// return data to JS
 	*shared++ = population;
 	*shared++ = births;
@@ -2020,6 +2174,102 @@ void nextGeneration(
 	// update bounding box
 	shared = updateBoundingBox(columnOccupied16, columnOccupiedWidth, rowOccupied16, rowOccupiedWidth, width, height, shared);
 }
+
+EMSCRIPTEN_KEEPALIVE
+// update the life grid region using tiles
+// the tile skip is used when skipState is not 0 and no alternate rule is specified; it pauses itself for SKIP_LIFE_PAUSE
+// generations when fewer than 1 in SKIP_LIFE_MIN_CLEAN processed tiles could be skipped, since then tracking costs more than
+// it saves (busy patterns), and then tries again
+void nextGeneration(
+
+	uint16_t *const grid16,
+	uint16_t *const nextGrid16,
+	const uint32_t gridWidth,
+	uint16_t *const tileGrid16,
+	uint16_t *const nextTileGrid16,
+	const uint32_t tileGridWidth,
+	uint8_t *const indexLookup631,
+	uint8_t *const indexLookup632,
+	const uint32_t altSpecified,
+	uint16_t *const columnOccupied16,
+	const uint32_t columnOccupiedWidth,
+	uint16_t *const rowOccupied16,
+	const uint32_t rowOccupiedWidth,
+	const uint32_t width,
+	const uint32_t height,
+	const uint32_t tileX,
+	const uint32_t ySize,
+	const uint32_t tileRows,
+	const uint32_t tileCols,
+	uint16_t *const blankTileRow,
+	const uint32_t blankTileWidth,
+	uint16_t *const blankRow16,
+	const int32_t bWidth,
+	const int32_t bHeight,
+	const int32_t boundedGridType,
+	const uint32_t counter,
+	const uint32_t bottomRightSet,
+	const uint32_t bottomSet,
+	const uint32_t topRightSet,
+	const uint32_t topSet,
+	const uint32_t bottomLeftSet,
+	const uint32_t topLeftSet,
+	const uint32_t leftSet,
+	const uint32_t rightSet,
+	const uint32_t tileGridWholeBytes,
+	uint32_t *shared,
+	uint8_t *const skipDirty,
+	uint32_t *const skipState
+) {
+	if (skipState == 0 || altSpecified) {
+		nextGenerationBody(grid16, nextGrid16, gridWidth, tileGrid16, nextTileGrid16, tileGridWidth, indexLookup631, indexLookup632, altSpecified, columnOccupied16, columnOccupiedWidth, rowOccupied16, rowOccupiedWidth, width, height, tileX, ySize, tileRows, tileCols, blankTileRow, blankTileWidth, blankRow16, bWidth, bHeight, boundedGridType, counter, bottomRightSet, bottomSet, topRightSet, topSet, bottomLeftSet, topLeftSet, leftSet, rightSet, tileGridWholeBytes, shared, skipDirty, skipState, 0);
+		return;
+	}
+
+	// skip state from the previous generation (any mismatch means the grid or rule changed)
+	const uint32_t numTiles = tileRows * tileCols;
+	const uint32_t valid = skipState[0] == counter && skipState[1] == (uint32_t)indexLookup631 && skipState[4] == width
+		&& skipState[5] == height && skipState[6] == SKIP_KERNEL_LIFE;
+	const uint32_t mode = valid ? skipState[7] : 0;
+	const uint32_t pause = mode >> 16;
+	uint32_t tracked = mode & 0xffff;
+
+	if (pause) {
+		// paused: run without tracking, and start again from scratch when the pause ends
+		nextGenerationBody(grid16, nextGrid16, gridWidth, tileGrid16, nextTileGrid16, tileGridWidth, indexLookup631, indexLookup632, altSpecified, columnOccupied16, columnOccupiedWidth, rowOccupied16, rowOccupiedWidth, width, height, tileX, ySize, tileRows, tileCols, blankTileRow, blankTileWidth, blankRow16, bWidth, bHeight, boundedGridType, counter, bottomRightSet, bottomSet, topRightSet, topSet, bottomLeftSet, topLeftSet, leftSet, rightSet, tileGridWholeBytes, shared, skipDirty, skipState, 0);
+		skipState[0] = (pause > 1) ? counter + 1 : 0xffffffff;
+		skipState[7] = (pause - 1) << 16;
+		return;
+	}
+
+	// track (the body processes every tile if the state is not valid)
+	nextGenerationBody(grid16, nextGrid16, gridWidth, tileGrid16, nextTileGrid16, tileGridWidth, indexLookup631, indexLookup632, altSpecified, columnOccupied16, columnOccupiedWidth, rowOccupied16, rowOccupiedWidth, width, height, tileX, ySize, tileRows, tileCols, blankTileRow, blankTileWidth, blankRow16, bWidth, bHeight, boundedGridType, counter, bottomRightSet, bottomSet, topRightSet, topSet, bottomLeftSet, topLeftSet, leftSet, rightSet, tileGridWholeBytes, shared, skipDirty, skipState, 1);
+	if (!valid) {
+		tracked = 0;
+	}
+	if (tracked < 0xffff) {
+		tracked++;
+	}
+
+	// once tracking has settled (two generations are needed to compare with), check how many tiles can be skipped next
+	if (tracked >= 3) {
+		const uint8_t *const skipNext = skipDirty + (((counter & 1) ^ 1) * numTiles);
+		const v128_t processedVec = wasm_u8x16_splat(SKIP_PROCESSED);
+		const v128_t cleanVec = wasm_u8x16_splat(SKIP_PROCESSED | SKIP_PREV);
+		uint32_t processed = 0, clean = 0;
+		for (uint32_t i = 0; i < numTiles; i += 16) {
+			const v128_t v = wasm_v128_load(skipNext + i);
+			processed += __builtin_popcount(wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_and(v, processedVec), wasm_u8x16_splat(0))));
+			clean += __builtin_popcount(wasm_i8x16_bitmask(wasm_i8x16_eq(v, cleanVec)));
+		}
+		if (clean * SKIP_LIFE_MIN_CLEAN < processed) {
+			skipState[7] = SKIP_LIFE_PAUSE << 16;
+			return;
+		}
+	}
+	skipState[7] = tracked;
+}
+
 
 
 EMSCRIPTEN_KEEPALIVE
@@ -2052,7 +2302,11 @@ void nextGenerationSuperMoore(
 	uint32_t population,
 	uint32_t births,
 	uint32_t deaths,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const memoIn,
+	uint8_t *const memoOut,
+	uint32_t *const memoState,
+	uint16_t *const memoBits
 ) {
 	uint32_t c, e, value;
 	uint32_t ccol, rcol;
@@ -2084,6 +2338,36 @@ void nextGenerationSuperMoore(
 		tileGrid = nextTileGrid16;
 		colourGrid = colourGrid8;
 		outputGrid = nextColourGrid8;
+	}
+
+	// unchanged neighbourhood reuse
+	// memoIn and memoOut are private copies (same layout as the colour grid) of the colour input and output of each tile the last
+	// time it was processed, and memoBits holds the 16 bit Life row each segment received and what it was changed to
+	// memoState holds a header followed by two words per tile: a stamp, and the number of segments reused last generation
+	// shifted left one with bit 0 set if the copies need updating
+	// a segment's previous output is only reused if its colour neighbourhood (rows above and below and the cells either side,
+	// including the corners) and its incoming Life row are identical to last time
+	// tiles on the edge of the grid always use the full computation (the original reads past the neighbourhood there)
+	// header: [0] expected counter, [1] kernel, [2] memoBits, [4] width, [5] height
+	const uint32_t memoEnabled = (memoState != 0);
+	const uint32_t memoTileRows = height >> 4;
+	const uint32_t numTiles = memoTileRows * tileCols;
+	uint32_t *const memoTile = memoState + 8;
+	const uint32_t memoWant = counter + 1;
+	const uint32_t memoStaleBit = 0x80000000;
+	const uint32_t memoSegsPerRow = width >> 4;
+	const v128_t memoZeroVec = wasm_u8x16_splat(0);
+	const v128_t memoReverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+
+	if (memoEnabled) {
+		// invalidate everything if this is not the generation after the last one processed or the grid changed
+		if (memoState[0] != counter || memoState[1] != 31 || memoState[2] != (uint32_t)memoBits || memoState[4] != width || memoState[5] != height) {
+			memset(memoTile, 0, numTiles * 2 * sizeof(*memoTile));
+			memoState[1] = 31;
+			memoState[2] = (uint32_t)memoBits;
+			memoState[4] = width;
+			memoState[5] = height;
+		}
 	}
 
 	memset(columnOccupied16, 0, columnOccupiedWidth * sizeof(*columnOccupied16));
@@ -2120,6 +2404,43 @@ void nextGenerationSuperMoore(
 				uint32_t rowIndex = 32768;
 				uint32_t typeMask = 0;
 
+				// check whether this tile and its neighbours have valid copies from the previous generation
+				// a neighbour without a valid copy was not processed in the previous generation so was empty
+				// a neighbour processed last generation without updating its copies is marked stale so the tile can't be checked
+				const uint32_t memoCr = leftX << 4;
+				const uint32_t tileIndex = th * tileCols + leftX;
+				const uint32_t hasWest = (leftX > 0);
+				const uint32_t hasEast = (memoCr + 16 < width);
+				const uint32_t hasBelow = (th > 0);
+				const uint32_t hasAbove = (th < memoTileRows - 1);
+				const uint32_t memoInterior = hasWest && hasEast && hasBelow && hasAbove;
+				uint32_t memoOK = 0, belowOK = 0, aboveOK = 0, leftOK = 0, rightOK = 0, belowLeftOK = 0, belowRightOK = 0, aboveLeftOK = 0, aboveRightOK = 0;
+				if (memoEnabled && memoInterior) {
+					const uint32_t memoStale = memoWant | memoStaleBit;
+					const uint32_t belowStamp = memoTile[(tileIndex - tileCols) << 1];
+					const uint32_t aboveStamp = memoTile[(tileIndex + tileCols) << 1];
+					const uint32_t leftStamp = memoTile[(tileIndex - 1) << 1];
+					const uint32_t rightStamp = memoTile[(tileIndex + 1) << 1];
+					const uint32_t belowLeftStamp = memoTile[(tileIndex - tileCols - 1) << 1];
+					const uint32_t belowRightStamp = memoTile[(tileIndex - tileCols + 1) << 1];
+					const uint32_t aboveLeftStamp = memoTile[(tileIndex + tileCols - 1) << 1];
+					const uint32_t aboveRightStamp = memoTile[(tileIndex + tileCols + 1) << 1];
+
+					// only look for reuse in tiles that had some last generation, re-checking busy tiles every 8 generations
+					memoOK = memoTile[tileIndex << 1] == memoWant && ((memoTile[(tileIndex << 1) + 1] >> 1) || (counter & 7) == 0)
+						&& belowStamp != memoStale && aboveStamp != memoStale && leftStamp != memoStale && rightStamp != memoStale
+						&& belowLeftStamp != memoStale && belowRightStamp != memoStale && aboveLeftStamp != memoStale && aboveRightStamp != memoStale;
+					belowOK = memoOK && belowStamp == memoWant;
+					aboveOK = memoOK && aboveStamp == memoWant;
+					leftOK = memoOK && leftStamp == memoWant;
+					rightOK = memoOK && rightStamp == memoWant;
+					belowLeftOK = memoOK && belowLeftStamp == memoWant;
+					belowRightOK = memoOK && belowRightStamp == memoWant;
+					aboveLeftOK = memoOK && aboveLeftStamp == memoWant;
+					aboveRightOK = memoOK && aboveRightStamp == memoWant;
+				}
+				uint32_t memoHits = 0;
+
 				for (uint32_t h = bottomY; h < topY; h++) {
 					uint32_t cr = (leftX << 4);
 
@@ -2130,148 +2451,241 @@ void nextGenerationSuperMoore(
 
 					uint8_t *restrict destRow = outputGrid + h * colourGridWidth + cr;
 
-					uint32_t lcol = 0;
-					if (cr == 0) {
-						c = 0;
-						ccol = 0;
-					} else {
-						c = *(colourGridRow - 1);
-						ccol = (1 << *(aboveRow - 1)) | (1 << c) | (1 << *(belowRow - 1));
-					}
-					e = *colourGridRow;
-					rcol = (1 << e) | (1 << *belowRow) | (1 << *aboveRow);
+					// check whether this segment can be reused or skipped
+					// done is 1 if the previous output was reused, 2 if the segment was empty, 0 if it must be computed
+					uint32_t memoDone = 0;
+					uint8_t *const memoDestRow = destRow;
+					const uint32_t memoBitIn = *gridRow;
+					const uint32_t memoSeg = h * memoSegsPerRow + leftX;
+					const uint32_t memoRow = h - bottomY;
 
-					uint32_t nextCell = *gridRow;
+					if (memoInterior) {
+						const uint8_t *mRow1 = colourGrid + h * colourGridWidth + memoCr;
+						const uint8_t *mRow0 = mRow1 - colourGridWidth;
+						const uint8_t *mRow2 = mRow1 + colourGridWidth;
+						const v128_t origCellsVec = wasm_v128_load(mRow1);
+						const v128_t aboveCellsVec = wasm_v128_load(mRow0);
+						const v128_t belowCellsVec = wasm_v128_load(mRow2);
+						const uint32_t westCell = mRow1[-1], eastCell = mRow1[16];
+						const uint32_t aboveWestCell = mRow0[-1], aboveEastCell = mRow0[16];
+						const uint32_t belowWestCell = mRow2[-1], belowEastCell = mRow2[16];
 
-					// keep track of modifications purely in this scalar register
-					uint32_t modifiedCell = nextCell;
+						if (memoOK && memoBits[memoSeg << 1] == memoBitIn) {
+							const uint8_t *memoInRow = memoIn + h * colourGridWidth + memoCr;
+							const uint32_t r = memoRow;
+							const v128_t prevAboveVec = (r > 0 || belowOK) ? wasm_v128_load(memoInRow - colourGridWidth) : memoZeroVec;
+							const v128_t prevBelowVec = (r < 15 || aboveOK) ? wasm_v128_load(memoInRow + colourGridWidth) : memoZeroVec;
+							const v128_t prevCellsVec = wasm_v128_load(memoInRow);
+							const uint32_t prevWest = leftOK ? memoInRow[-1] : 0;
+							const uint32_t prevEast = rightOK ? memoInRow[16] : 0;
+							const uint32_t prevAboveWest = ((r > 0) ? leftOK : belowLeftOK) ? memoInRow[-(int32_t)colourGridWidth - 1] : 0;
+							const uint32_t prevAboveEast = ((r > 0) ? rightOK : belowRightOK) ? memoInRow[-(int32_t)colourGridWidth + 16] : 0;
+							const uint32_t prevBelowWest = ((r < 15) ? leftOK : aboveLeftOK) ? memoInRow[colourGridWidth - 1] : 0;
+							const uint32_t prevBelowEast = ((r < 15) ? rightOK : aboveRightOK) ? memoInRow[colourGridWidth + 16] : 0;
 
-					uint32_t colIndex = 1 << 15;
-					while (colIndex > 0) {
-						colourGridRow++;
-						belowRow++;
-						aboveRow++;
+							const v128_t sameVec = wasm_v128_and(wasm_v128_and(wasm_i8x16_eq(aboveCellsVec, prevAboveVec), wasm_i8x16_eq(origCellsVec, prevCellsVec)), wasm_i8x16_eq(belowCellsVec, prevBelowVec));
+							if (wasm_i8x16_all_true(sameVec) && westCell == prevWest && eastCell == prevEast
+								&& aboveWestCell == prevAboveWest && aboveEastCell == prevAboveEast && belowWestCell == prevBelowWest && belowEastCell == prevBelowEast) {
+								// neighbourhood and Life row unchanged so the result is the same as last time
+								const v128_t outVec = wasm_v128_load(memoOut + h * colourGridWidth + memoCr);
+								wasm_v128_store(memoDestRow, outVec);
 
-						c = e;
-						e = *colourGridRow;
-						lcol = ccol;
-						ccol = rcol;
-						rcol = (1 << e) | (1 << *belowRow) | (1 << *aboveRow);
-						value = c;
-
-						typeMask = lcol | ccol | rcol;
-						bool process = true;
-
-						if (typeMask & (1 << 6)) {
-							process = false;
-							switch (c) {
-								case 1:  value = 2; break;
-								case 3:
-								case 5:  value = 4; break;
-								case 7:
-								case 8:  value = 0; break;
-								case 9:  value = 10; break;
-								case 11: value = 12; break;
-								default:
-									if (c >= 13) value = 0;
-									else process = true;
-									break;
-							}
-
-							// clear cell locally if necessary
-							if (!process && (c & 1)) {
-								if (modifiedCell & colIndex) {
-									modifiedCell &= ~colIndex;
-									deaths++;
-									population--;
+								// replay any cells the Life row had cleared: odd states were deaths, state 6 removed births
+								const uint32_t memoBitOut = memoBits[(memoSeg << 1) + 1];
+								if (memoBitOut != memoBitIn) {
+									*gridRow = memoBitOut;
+									const uint32_t cleared = memoBitIn & ~memoBitOut;
+									const uint32_t oddCells = wasm_i8x16_bitmask(wasm_i8x16_swizzle(wasm_i8x16_shl(origCellsVec, 7), memoReverseVec));
+									deaths += __builtin_popcount(cleared & oddCells);
+									births -= __builtin_popcount(cleared & ~oddCells);
+									population -= __builtin_popcount(cleared);
 								}
+
+								// update occupancy (bit 15 is the leftmost cell)
+								const uint32_t occupied = wasm_i8x16_bitmask(wasm_i8x16_swizzle(wasm_u8x16_gt(outVec, memoZeroVec), memoReverseVec));
+								if (occupied) {
+									colOccupied |= occupied;
+									rowOccupied |= rowIndex;
+									const uint32_t aliveCells = wasm_i8x16_bitmask(wasm_i8x16_swizzle(wasm_i8x16_shl(outVec, 7), memoReverseVec));
+									if (aliveCells) {
+										colAliveOccupied |= aliveCells;
+										rowAliveOccupied |= rowIndex;
+									}
+								}
+
+								memoDone = 1;
+								memoHits++;
 							}
 						}
 
-						if (process) {
-							// use the active memory state (modifiedCell) for logical checks
-							if (modifiedCell & colIndex) {
-								if ((c & 1) == 0) {
-									switch (c) {
-										case 4:
-											value = 3;
-											break;
-										case 6:
-											modifiedCell &= ~colIndex;
-											births--;
-											population--;
-											break;
-										case 8:
-											value = 7;
-											break;
-										default:
-											value = 1;
-											calc = typeMask & alive9to25;
+						// an empty neighbourhood with no Life cells stays empty
+						if (!memoDone && memoBitIn == 0 && !(westCell | eastCell | aboveWestCell | aboveEastCell | belowWestCell | belowEastCell)
+							&& !wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec))) {
+							wasm_v128_store(memoDestRow, memoZeroVec);
+							memoDone = 2;
+						}
+					}
 
-											if (((typeMask & alive1or3or5or7) == 0) && (__builtin_popcount(calc) == 1)) {
-												value = 31 - __builtin_clz(calc);
-											} else {
-												calc = typeMask & alive13or15or17or19or21or23or25;
-												if ((typeMask & (1 << 3)) && ((typeMask & alive1or5or7or9or11) == 0) && (__builtin_popcount(calc) == 1)) {
+					if (!memoDone) {
+
+						uint32_t lcol = 0;
+						if (cr == 0) {
+							c = 0;
+							ccol = 0;
+						} else {
+							c = *(colourGridRow - 1);
+							ccol = (1 << *(aboveRow - 1)) | (1 << c) | (1 << *(belowRow - 1));
+						}
+						e = *colourGridRow;
+						rcol = (1 << e) | (1 << *belowRow) | (1 << *aboveRow);
+
+						uint32_t nextCell = *gridRow;
+
+						// keep track of modifications purely in this scalar register
+						uint32_t modifiedCell = nextCell;
+
+						uint32_t colIndex = 1 << 15;
+						while (colIndex > 0) {
+							colourGridRow++;
+							belowRow++;
+							aboveRow++;
+
+							c = e;
+							e = *colourGridRow;
+							lcol = ccol;
+							ccol = rcol;
+							rcol = (1 << e) | (1 << *belowRow) | (1 << *aboveRow);
+							value = c;
+
+							typeMask = lcol | ccol | rcol;
+							bool process = true;
+
+							if (typeMask & (1 << 6)) {
+								process = false;
+								switch (c) {
+									case 1:  value = 2; break;
+									case 3:
+									case 5:  value = 4; break;
+									case 7:
+									case 8:  value = 0; break;
+									case 9:  value = 10; break;
+									case 11: value = 12; break;
+									default:
+										if (c >= 13) value = 0;
+										else process = true;
+										break;
+								}
+
+								// clear cell locally if necessary
+								if (!process && (c & 1)) {
+									if (modifiedCell & colIndex) {
+										modifiedCell &= ~colIndex;
+										deaths++;
+										population--;
+									}
+								}
+							}
+
+							if (process) {
+								// use the active memory state (modifiedCell) for logical checks
+								if (modifiedCell & colIndex) {
+									if ((c & 1) == 0) {
+										switch (c) {
+											case 4:
+												value = 3;
+												break;
+											case 6:
+												modifiedCell &= ~colIndex;
+												births--;
+												population--;
+												break;
+											case 8:
+												value = 7;
+												break;
+											default:
+												value = 1;
+												calc = typeMask & alive9to25;
+
+												if (((typeMask & alive1or3or5or7) == 0) && (__builtin_popcount(calc) == 1)) {
 													value = 31 - __builtin_clz(calc);
 												} else {
-													calc = typeMask & alive9or11;
-													if ((typeMask & (1 << 7)) && ((typeMask & alive1or3or5or13or15or17or19or21or23or25) == 0) && (__builtin_popcount(calc) == 1)) {
+													calc = typeMask & alive13or15or17or19or21or23or25;
+													if ((typeMask & (1 << 3)) && ((typeMask & alive1or5or7or9or11) == 0) && (__builtin_popcount(calc) == 1)) {
 														value = 31 - __builtin_clz(calc);
 													} else {
-														calc = typeMask & alive7or13or15or17or19or21or23or25;
-														if (calc && ((typeMask & alive1or3or5or9or11) == 0)) {
-															value = 13;
+														calc = typeMask & alive9or11;
+														if ((typeMask & (1 << 7)) && ((typeMask & alive1or3or5or13or15or17or19or21or23or25) == 0) && (__builtin_popcount(calc) == 1)) {
+															value = 31 - __builtin_clz(calc);
+														} else {
+															calc = typeMask & alive7or13or15or17or19or21or23or25;
+															if (calc && ((typeMask & alive1or3or5or9or11) == 0)) {
+																value = 13;
+															}
 														}
 													}
 												}
-											}
-											break;
-									}
-								}
-							} else {
-								if (c & 1) {
-									if (c <= 11) {
-										value = (c == 5) ? 4 : (c + 1);
-									} else {
-										value = 0;
+												break;
+										}
 									}
 								} else {
-									if (c >= 14) {
-										switch (c) {
-											case 14: value = 0; break;
-											case 16: if (typeMask & aliveWith14) value = 14; break;
-											case 18: if (typeMask & (1 << 22)) value = 22; break;
-											case 20: if (typeMask & (1 << 18)) value = 18; break;
-											case 22: if (typeMask & (1 << 20)) value = 20; break;
-											case 24: if (typeMask & aliveWith14or18) value = 18; break;
+									if (c & 1) {
+										if (c <= 11) {
+											value = (c == 5) ? 4 : (c + 1);
+										} else {
+											value = 0;
+										}
+									} else {
+										if (c >= 14) {
+											switch (c) {
+												case 14: value = 0; break;
+												case 16: if (typeMask & aliveWith14) value = 14; break;
+												case 18: if (typeMask & (1 << 22)) value = 22; break;
+												case 20: if (typeMask & (1 << 18)) value = 18; break;
+												case 22: if (typeMask & (1 << 20)) value = 20; break;
+												case 24: if (typeMask & aliveWith14or18) value = 18; break;
+											}
 										}
 									}
 								}
 							}
-						}
 
-						*destRow++ = value;
+							*destRow++ = value;
 
-						if (value > 0) {
-							colOccupied |= colIndex;
-							rowOccupied |= rowIndex;
+							if (value > 0) {
+								colOccupied |= colIndex;
+								rowOccupied |= rowIndex;
 
-							if (value & 1) {
-								colAliveOccupied |= colIndex;
-								rowAliveOccupied |= rowIndex;
+								if (value & 1) {
+									colAliveOccupied |= colIndex;
+									rowAliveOccupied |= rowIndex;
+								}
 							}
+
+							colIndex >>= 1;
 						}
 
-						colIndex >>= 1;
+						// commit modifications to RAM only if bits changed
+						if (modifiedCell != nextCell) {
+							*gridRow = modifiedCell;
+						}
+
 					}
 
-					// commit modifications to RAM only if bits changed
-					if (modifiedCell != nextCell) {
-						*gridRow = modifiedCell;
+					// record the output and Life row for this segment
+					if (memoEnabled && memoDone != 1) {
+						wasm_v128_store(memoOut + h * colourGridWidth + memoCr, wasm_v128_load(memoDestRow));
+						memoBits[memoSeg << 1] = memoBitIn;
+						memoBits[(memoSeg << 1) + 1] = *gridRow;
 					}
 
 					rowIndex >>= 1;
+				}
+
+				// save the number of segments reused and flag whether this tile's copies need updating at the end of the generation
+				// (they can't be updated now since neighbouring tiles still need the previous generation's copies)
+				// edge tiles are never checked but always keep their copies up to date for their neighbours
+				if (memoEnabled) {
+					memoTile[(tileIndex << 1) + 1] = memoInterior ? ((memoHits << 1) | (memoHits != 16)) : ((16 << 1) | 1);
 				}
 
 				columnOccupied16[leftX] |= colOccupied;
@@ -2287,6 +2701,48 @@ void nextGenerationSuperMoore(
 
 		bottomY += ySize;
 		topY += ySize;
+	}
+
+	// update the private copies for the tiles processed this generation
+	if (memoEnabled) {
+		const uint32_t memoStamp = counter + 2;
+
+		for (uint32_t th = 0; th < memoTileRows; th++) {
+			const uint16_t *processedRow = colourTileGrid + th * tileGridWidth;
+
+			for (uint32_t tw = 0; tw < tileCols16; tw++) {
+				uint32_t tiles = processedRow[tw];
+
+				while (tiles) {
+					const uint32_t bit = 31 - __builtin_clz(tiles);
+					tiles &= ~(1 << bit);
+
+					const uint32_t tileX16 = (tw << 4) + (15 - bit);
+					const uint32_t tileIndex = th * tileCols + tileX16;
+					const uint32_t flags = memoTile[(tileIndex << 1) + 1];
+					uint32_t stamp = memoStamp;
+
+					// tiles with no reuse only update their copies on the generation before they are re-checked
+					if ((flags >> 1) == 0 && (counter & 7) != 7) {
+						stamp |= memoStaleBit;
+					} else if (flags & 1) {
+						const uint32_t offset = (th << 4) * colourGridWidth + (tileX16 << 4);
+						const uint8_t *src = colourGrid + offset;
+						uint8_t *mIn = memoIn + offset;
+
+						for (uint32_t y = 0; y < 16; y++) {
+							wasm_v128_store(mIn, wasm_v128_load(src));
+							src += colourGridWidth;
+							mIn += colourGridWidth;
+						}
+					}
+
+					memoTile[tileIndex << 1] = stamp;
+				}
+			}
+		}
+
+		memoState[0] = counter + 1;
 	}
 
 	*shared++ = population;
@@ -2328,7 +2784,11 @@ void nextGenerationSuperHex(
 	uint32_t population,
 	uint32_t births,
 	uint32_t deaths,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const memoIn,
+	uint8_t *const memoOut,
+	uint32_t *const memoState,
+	uint16_t *const memoBits
 ) {
 	uint32_t nw, n, w, c, e, se, s;
 	int32_t calc;
@@ -2363,6 +2823,36 @@ void nextGenerationSuperHex(
 		tileGrid = nextTileGrid16;
 		colourGrid = colourGrid8;
 		outputGrid = nextColourGrid8;
+	}
+
+	// unchanged neighbourhood reuse
+	// memoIn and memoOut are private copies (same layout as the colour grid) of the colour input and output of each tile the last
+	// time it was processed, and memoBits holds the 16 bit Life row each segment received and what it was changed to
+	// memoState holds a header followed by two words per tile: a stamp, and the number of segments reused last generation
+	// shifted left one with bit 0 set if the copies need updating
+	// a segment's previous output is only reused if its colour neighbourhood (rows above and below and the cells either side,
+	// including the corners) and its incoming Life row are identical to last time
+	// tiles on the edge of the grid always use the full computation (the original reads past the neighbourhood there)
+	// header: [0] expected counter, [1] kernel, [2] memoBits, [4] width, [5] height
+	const uint32_t memoEnabled = (memoState != 0);
+	const uint32_t memoTileRows = height >> 4;
+	const uint32_t numTiles = memoTileRows * tileCols;
+	uint32_t *const memoTile = memoState + 8;
+	const uint32_t memoWant = counter + 1;
+	const uint32_t memoStaleBit = 0x80000000;
+	const uint32_t memoSegsPerRow = width >> 4;
+	const v128_t memoZeroVec = wasm_u8x16_splat(0);
+	const v128_t memoReverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+
+	if (memoEnabled) {
+		// invalidate everything if this is not the generation after the last one processed or the grid changed
+		if (memoState[0] != counter || memoState[1] != 33 || memoState[2] != (uint32_t)memoBits || memoState[4] != width || memoState[5] != height) {
+			memset(memoTile, 0, numTiles * 2 * sizeof(*memoTile));
+			memoState[1] = 33;
+			memoState[2] = (uint32_t)memoBits;
+			memoState[4] = width;
+			memoState[5] = height;
+		}
 	}
 
 	// clear column occupied flags
@@ -2413,6 +2903,43 @@ void nextGenerationSuperHex(
 				// clear type mask
 				uint32_t typeMask = 0;
 
+				// check whether this tile and its neighbours have valid copies from the previous generation
+				// a neighbour without a valid copy was not processed in the previous generation so was empty
+				// a neighbour processed last generation without updating its copies is marked stale so the tile can't be checked
+				const uint32_t memoCr = leftX << 4;
+				const uint32_t tileIndex = th * tileCols + leftX;
+				const uint32_t hasWest = (leftX > 0);
+				const uint32_t hasEast = (memoCr + 16 < width);
+				const uint32_t hasBelow = (th > 0);
+				const uint32_t hasAbove = (th < memoTileRows - 1);
+				const uint32_t memoInterior = hasWest && hasEast && hasBelow && hasAbove;
+				uint32_t memoOK = 0, belowOK = 0, aboveOK = 0, leftOK = 0, rightOK = 0, belowLeftOK = 0, belowRightOK = 0, aboveLeftOK = 0, aboveRightOK = 0;
+				if (memoEnabled && memoInterior) {
+					const uint32_t memoStale = memoWant | memoStaleBit;
+					const uint32_t belowStamp = memoTile[(tileIndex - tileCols) << 1];
+					const uint32_t aboveStamp = memoTile[(tileIndex + tileCols) << 1];
+					const uint32_t leftStamp = memoTile[(tileIndex - 1) << 1];
+					const uint32_t rightStamp = memoTile[(tileIndex + 1) << 1];
+					const uint32_t belowLeftStamp = memoTile[(tileIndex - tileCols - 1) << 1];
+					const uint32_t belowRightStamp = memoTile[(tileIndex - tileCols + 1) << 1];
+					const uint32_t aboveLeftStamp = memoTile[(tileIndex + tileCols - 1) << 1];
+					const uint32_t aboveRightStamp = memoTile[(tileIndex + tileCols + 1) << 1];
+
+					// only look for reuse in tiles that had some last generation, re-checking busy tiles every 8 generations
+					memoOK = memoTile[tileIndex << 1] == memoWant && ((memoTile[(tileIndex << 1) + 1] >> 1) || (counter & 7) == 0)
+						&& belowStamp != memoStale && aboveStamp != memoStale && leftStamp != memoStale && rightStamp != memoStale
+						&& belowLeftStamp != memoStale && belowRightStamp != memoStale && aboveLeftStamp != memoStale && aboveRightStamp != memoStale;
+					belowOK = memoOK && belowStamp == memoWant;
+					aboveOK = memoOK && aboveStamp == memoWant;
+					leftOK = memoOK && leftStamp == memoWant;
+					rightOK = memoOK && rightStamp == memoWant;
+					belowLeftOK = memoOK && belowLeftStamp == memoWant;
+					belowRightOK = memoOK && belowRightStamp == memoWant;
+					aboveLeftOK = memoOK && aboveLeftStamp == memoWant;
+					aboveRightOK = memoOK && aboveRightStamp == memoWant;
+				}
+				uint32_t memoHits = 0;
+
 				// process each row
 				for (uint32_t h = bottomY; h < topY; h++) {
 					// get correct starting colour index
@@ -2435,199 +2962,292 @@ void nextGenerationSuperHex(
 					// destination to write bit cells
 					uint8_t *destRow = outputGrid + h * colourGridWidth + cr;
 
-					// get initial neighbours
-					if (cr == 0) {
-						c = 0;
-						n = 0;
-					} else {
-						c = *(colourGridRow - 1);
-						n = *(aboveRow - 1);
-					}
-					se = *belowRow;
-					e = *colourGridRow;
+					// check whether this segment can be reused or skipped
+					// done is 1 if the previous output was reused, 2 if the segment was empty, 0 if it must be computed
+					uint32_t memoDone = 0;
+					uint8_t *const memoDestRow = destRow;
+					const uint32_t memoBitIn = *gridRow;
+					const uint32_t memoSeg = h * memoSegsPerRow + leftX;
+					const uint32_t memoRow = h - bottomY;
 
-					// process each 16bit chunk (16 cells) along the row
-					uint32_t nextCell = *gridRow;
+					if (memoInterior) {
+						const uint8_t *mRow1 = colourGrid + h * colourGridWidth + memoCr;
+						const uint8_t *mRow0 = mRow1 - colourGridWidth;
+						const uint8_t *mRow2 = mRow1 + colourGridWidth;
+						const v128_t origCellsVec = wasm_v128_load(mRow1);
+						const v128_t aboveCellsVec = wasm_v128_load(mRow0);
+						const v128_t belowCellsVec = wasm_v128_load(mRow2);
+						const uint32_t westCell = mRow1[-1], eastCell = mRow1[16];
+						const uint32_t aboveWestCell = mRow0[-1], aboveEastCell = mRow0[16];
+						const uint32_t belowWestCell = mRow2[-1], belowEastCell = mRow2[16];
 
-					// process each cell in the chunk
-					uint32_t colIndex = 1 << 15;
-					while (colIndex > 0) {
-						// shift neighbourhood left
-						nw = n;
-						n = *aboveRow;
-						w = c;
-						c = e;
-						e = *(colourGridRow + 1);
-						s = se;
-						se = *(belowRow + 1);
-						uint32_t value = c;
+						if (memoOK && memoBits[memoSeg << 1] == memoBitIn) {
+							const uint8_t *memoInRow = memoIn + h * colourGridWidth + memoCr;
+							const uint32_t r = memoRow;
+							const v128_t prevAboveVec = (r > 0 || belowOK) ? wasm_v128_load(memoInRow - colourGridWidth) : memoZeroVec;
+							const v128_t prevBelowVec = (r < 15 || aboveOK) ? wasm_v128_load(memoInRow + colourGridWidth) : memoZeroVec;
+							const v128_t prevCellsVec = wasm_v128_load(memoInRow);
+							const uint32_t prevWest = leftOK ? memoInRow[-1] : 0;
+							const uint32_t prevEast = rightOK ? memoInRow[16] : 0;
+							const uint32_t prevAboveWest = ((r > 0) ? leftOK : belowLeftOK) ? memoInRow[-(int32_t)colourGridWidth - 1] : 0;
+							const uint32_t prevAboveEast = ((r > 0) ? rightOK : belowRightOK) ? memoInRow[-(int32_t)colourGridWidth + 16] : 0;
+							const uint32_t prevBelowWest = ((r < 15) ? leftOK : aboveLeftOK) ? memoInRow[colourGridWidth - 1] : 0;
+							const uint32_t prevBelowEast = ((r < 15) ? rightOK : aboveRightOK) ? memoInRow[colourGridWidth + 16] : 0;
 
-						// typemask has a bit set per state in the neighbouring cells
-						typeMask = (1 << nw) | (1 << n) | (1 << e) | (1 << w) | (1 << s) | (1 << se);
+							const v128_t sameVec = wasm_v128_and(wasm_v128_and(wasm_i8x16_eq(aboveCellsVec, prevAboveVec), wasm_i8x16_eq(origCellsVec, prevCellsVec)), wasm_i8x16_eq(belowCellsVec, prevBelowVec));
+							if (wasm_i8x16_all_true(sameVec) && westCell == prevWest && eastCell == prevEast
+								&& aboveWestCell == prevAboveWest && aboveEastCell == prevAboveEast && belowWestCell == prevBelowWest && belowEastCell == prevBelowEast) {
+								// neighbourhood and Life row unchanged so the result is the same as last time
+								const v128_t outVec = wasm_v128_load(memoOut + h * colourGridWidth + memoCr);
+								wasm_v128_store(memoDestRow, outVec);
 
-						// handle state 6
-						bool process = true;
-
-						if (typeMask & (1 << 6)) {
-							process = false;
-
-							if (c == 1) {
-								value = 2;
-							} else if (c == 3 || c == 5) {
-								value = 4;
-							} else if (c == 7 || c == 8 || c >= 13) {
-								value = 0;
-							} else if (c == 9) {
-								value = 10;
-							} else if (c == 11) {
-								value = 12;
-							} else {
-								process = true;
-							}
-
-							// clear cell in bit grid
-							if (!process && (c & 1)) {
-								if (nextCell & colIndex) {
-									*gridRow &= ~colIndex;
-									deaths++;
-									population--;
+								// replay any cells the Life row had cleared: odd states were deaths, state 6 removed births
+								const uint32_t memoBitOut = memoBits[(memoSeg << 1) + 1];
+								if (memoBitOut != memoBitIn) {
+									*gridRow = memoBitOut;
+									const uint32_t cleared = memoBitIn & ~memoBitOut;
+									const uint32_t oddCells = wasm_i8x16_bitmask(wasm_i8x16_swizzle(wasm_i8x16_shl(origCellsVec, 7), memoReverseVec));
+									deaths += __builtin_popcount(cleared & oddCells);
+									births -= __builtin_popcount(cleared & ~oddCells);
+									population -= __builtin_popcount(cleared);
 								}
+
+								// update occupancy (bit 15 is the leftmost cell)
+								const uint32_t occupied = wasm_i8x16_bitmask(wasm_i8x16_swizzle(wasm_u8x16_gt(outVec, memoZeroVec), memoReverseVec));
+								if (occupied) {
+									colOccupied |= occupied;
+									rowOccupied |= rowIndex;
+									const uint32_t aliveCells = wasm_i8x16_bitmask(wasm_i8x16_swizzle(wasm_i8x16_shl(outVec, 7), memoReverseVec));
+									if (aliveCells) {
+										colAliveOccupied |= aliveCells;
+										rowAliveOccupied |= rowIndex;
+									}
+								}
+
+								memoDone = 1;
+								memoHits++;
 							}
 						}
 
-						// check whether state still needs processing
-						if (process) {
-							// get cell state from bit grid
-							if (nextCell & colIndex) {
-								// cell alive
-								// was cell alive in this generation
-								if ((c & 1) == 0) {
-									// cell was dead so has been born now
-									switch (c) {
-										case 4:
-											value = 3;
-											break;
+						// an empty neighbourhood with no Life cells stays empty
+						if (!memoDone && memoBitIn == 0 && !(westCell | eastCell | aboveWestCell | aboveEastCell | belowWestCell | belowEastCell)
+							&& !wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec))) {
+							wasm_v128_store(memoDestRow, memoZeroVec);
+							memoDone = 2;
+						}
+					}
 
-										case 6:
-											// clear cell in bit grid
-											*gridRow &= ~colIndex;
-											births--;
-											population--;
-											break;
+					if (!memoDone) {
 
-										case 8:
-											value = 7;
-											break;
+						// get initial neighbours
+						if (cr == 0) {
+							c = 0;
+							n = 0;
+						} else {
+							c = *(colourGridRow - 1);
+							n = *(aboveRow - 1);
+						}
+						se = *belowRow;
+						e = *colourGridRow;
 
-										default:
-											value = 1;
-											calc = typeMask & alive9to25;
+						// process each 16bit chunk (16 cells) along the row
+						uint32_t nextCell = *gridRow;
 
-											if (((typeMask & alive1or3or5or7) == 0) && (__builtin_popcount(calc) == 1)) {
-												// the bit index gives the cell state
-												value = 31 - __builtin_clz(calc);
-											} else {
-												calc = typeMask & alive13or15or17or19or21or23or25;
-												if ((typeMask & (1 << 3)) && ((typeMask & alive1or5or7or9or11) == 0) && (__builtin_popcount(calc) == 1)) {
+						// process each cell in the chunk
+						uint32_t colIndex = 1 << 15;
+						while (colIndex > 0) {
+							// shift neighbourhood left
+							nw = n;
+							n = *aboveRow;
+							w = c;
+							c = e;
+							e = *(colourGridRow + 1);
+							s = se;
+							se = *(belowRow + 1);
+							uint32_t value = c;
+
+							// typemask has a bit set per state in the neighbouring cells
+							typeMask = (1 << nw) | (1 << n) | (1 << e) | (1 << w) | (1 << s) | (1 << se);
+
+							// handle state 6
+							bool process = true;
+
+							if (typeMask & (1 << 6)) {
+								process = false;
+
+								if (c == 1) {
+									value = 2;
+								} else if (c == 3 || c == 5) {
+									value = 4;
+								} else if (c == 7 || c == 8 || c >= 13) {
+									value = 0;
+								} else if (c == 9) {
+									value = 10;
+								} else if (c == 11) {
+									value = 12;
+								} else {
+									process = true;
+								}
+
+								// clear cell in bit grid
+								if (!process && (c & 1)) {
+									if (nextCell & colIndex) {
+										*gridRow &= ~colIndex;
+										deaths++;
+										population--;
+									}
+								}
+							}
+
+							// check whether state still needs processing
+							if (process) {
+								// get cell state from bit grid
+								if (nextCell & colIndex) {
+									// cell alive
+									// was cell alive in this generation
+									if ((c & 1) == 0) {
+										// cell was dead so has been born now
+										switch (c) {
+											case 4:
+												value = 3;
+												break;
+
+											case 6:
+												// clear cell in bit grid
+												*gridRow &= ~colIndex;
+												births--;
+												population--;
+												break;
+
+											case 8:
+												value = 7;
+												break;
+
+											default:
+												value = 1;
+												calc = typeMask & alive9to25;
+
+												if (((typeMask & alive1or3or5or7) == 0) && (__builtin_popcount(calc) == 1)) {
+													// the bit index gives the cell state
 													value = 31 - __builtin_clz(calc);
 												} else {
-													calc = typeMask & alive9or11;
-													if ((typeMask & (1 << 7)) && ((typeMask & alive1or3or5or13or15or17or19or21or23or25) == 0) && (__builtin_popcount(calc) == 1)) {
+													calc = typeMask & alive13or15or17or19or21or23or25;
+													if ((typeMask & (1 << 3)) && ((typeMask & alive1or5or7or9or11) == 0) && (__builtin_popcount(calc) == 1)) {
 														value = 31 - __builtin_clz(calc);
 													} else {
-														calc = typeMask & alive7or13or15or17or19or21or23or25;
-														if (calc && ((typeMask & alive1or3or5or9or11) == 0)) {
-															value = 13;
+														calc = typeMask & alive9or11;
+														if ((typeMask & (1 << 7)) && ((typeMask & alive1or3or5or13or15or17or19or21or23or25) == 0) && (__builtin_popcount(calc) == 1)) {
+															value = 31 - __builtin_clz(calc);
+														} else {
+															calc = typeMask & alive7or13or15or17or19or21or23or25;
+															if (calc && ((typeMask & alive1or3or5or9or11) == 0)) {
+																value = 13;
+															}
 														}
 													}
 												}
-											}
-											break;
-									}
-								}
-							} else {
-								// cell dead
-								// was cell alive in this generation
-								if (c & 1) {
-									// cell was alive so has died
-									if (c <= 11) {
-										if (c == 5) {
-											value = 4;
-										} else {
-											value = c + 1;
+												break;
 										}
-									} else {
-										value = 0;
 									}
 								} else {
-									// cell is still dead
-									if (c >= 14) {
-										switch (c) {
-											case 14:
-												value = 0;
-												break;
+									// cell dead
+									// was cell alive in this generation
+									if (c & 1) {
+										// cell was alive so has died
+										if (c <= 11) {
+											if (c == 5) {
+												value = 4;
+											} else {
+												value = c + 1;
+											}
+										} else {
+											value = 0;
+										}
+									} else {
+										// cell is still dead
+										if (c >= 14) {
+											switch (c) {
+												case 14:
+													value = 0;
+													break;
 
-											case 16:
-												if (typeMask & aliveWith14) {
-													value = 14;
-												}
-												break;
+												case 16:
+													if (typeMask & aliveWith14) {
+														value = 14;
+													}
+													break;
 
-											case 18:
-												if (typeMask & (1 << 22)) {
-													value = 22;
-												}
-												break;
+												case 18:
+													if (typeMask & (1 << 22)) {
+														value = 22;
+													}
+													break;
 
-											case 20:
-												if (typeMask & (1 << 18)) {
-													value = 18;
-												}
-												break;
+												case 20:
+													if (typeMask & (1 << 18)) {
+														value = 18;
+													}
+													break;
 
-											case 22:
-												if (typeMask & (1 << 20)) {
-													value = 20;
-												}
-												break;
+												case 22:
+													if (typeMask & (1 << 20)) {
+														value = 20;
+													}
+													break;
 
-											case 24:
-												if (typeMask & aliveWith14or18) {
-													value = 18;
-												}
-												break;
+												case 24:
+													if (typeMask & aliveWith14or18) {
+														value = 18;
+													}
+													break;
+											}
 										}
 									}
 								}
 							}
-						}
 
-						// output new cell state
-						*destRow = value;
-						destRow++;
+							// output new cell state
+							*destRow = value;
+							destRow++;
 
-						if (value > 0) {
-							colOccupied |= colIndex;
-							rowOccupied |= rowIndex;
+							if (value > 0) {
+								colOccupied |= colIndex;
+								rowOccupied |= rowIndex;
 
-							// update alive tracker
-							if (value & 1) {
-								colAliveOccupied |= colIndex;
-								rowAliveOccupied |= rowIndex;
+								// update alive tracker
+								if (value & 1) {
+									colAliveOccupied |= colIndex;
+									rowAliveOccupied |= rowIndex;
+								}
 							}
+
+							// next bit cell
+							colIndex >>= 1;
+
+							// get next column
+							colourGridRow++;
+							belowRow++;
+							aboveRow++;
 						}
 
-						// next bit cell
-						colIndex >>= 1;
-
-						// get next column
-						colourGridRow++;
-						belowRow++;
-						aboveRow++;
+						// next row
 					}
 
-					// next row
+					// record the output and Life row for this segment
+					if (memoEnabled && memoDone != 1) {
+						wasm_v128_store(memoOut + h * colourGridWidth + memoCr, wasm_v128_load(memoDestRow));
+						memoBits[memoSeg << 1] = memoBitIn;
+						memoBits[(memoSeg << 1) + 1] = *gridRow;
+					}
+
 					rowIndex >>= 1;
+				}
+
+				// save the number of segments reused and flag whether this tile's copies need updating at the end of the generation
+				// (they can't be updated now since neighbouring tiles still need the previous generation's copies)
+				// edge tiles are never checked but always keep their copies up to date for their neighbours
+				if (memoEnabled) {
+					memoTile[(tileIndex << 1) + 1] = memoInterior ? ((memoHits << 1) | (memoHits != 16)) : ((16 << 1) | 1);
 				}
 
 				columnOccupied16[leftX] |= colOccupied;
@@ -2650,6 +3270,48 @@ void nextGenerationSuperHex(
 	}
 
 	// return data to JS
+	// update the private copies for the tiles processed this generation
+	if (memoEnabled) {
+		const uint32_t memoStamp = counter + 2;
+
+		for (uint32_t th = 0; th < memoTileRows; th++) {
+			const uint16_t *processedRow = colourTileGrid + th * tileGridWidth;
+
+			for (uint32_t tw = 0; tw < tileCols16; tw++) {
+				uint32_t tiles = processedRow[tw];
+
+				while (tiles) {
+					const uint32_t bit = 31 - __builtin_clz(tiles);
+					tiles &= ~(1 << bit);
+
+					const uint32_t tileX16 = (tw << 4) + (15 - bit);
+					const uint32_t tileIndex = th * tileCols + tileX16;
+					const uint32_t flags = memoTile[(tileIndex << 1) + 1];
+					uint32_t stamp = memoStamp;
+
+					// tiles with no reuse only update their copies on the generation before they are re-checked
+					if ((flags >> 1) == 0 && (counter & 7) != 7) {
+						stamp |= memoStaleBit;
+					} else if (flags & 1) {
+						const uint32_t offset = (th << 4) * colourGridWidth + (tileX16 << 4);
+						const uint8_t *src = colourGrid + offset;
+						uint8_t *mIn = memoIn + offset;
+
+						for (uint32_t y = 0; y < 16; y++) {
+							wasm_v128_store(mIn, wasm_v128_load(src));
+							src += colourGridWidth;
+							mIn += colourGridWidth;
+						}
+					}
+
+					memoTile[tileIndex << 1] = stamp;
+				}
+			}
+		}
+
+		memoState[0] = counter + 1;
+	}
+
 	*shared++ = population;
 	*shared++ = births;
 	*shared++ = deaths;
@@ -2690,7 +3352,11 @@ void nextGenerationSuperVN(
 	uint32_t population,
 	uint32_t births,
 	uint32_t deaths,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const memoIn,
+	uint8_t *const memoOut,
+	uint32_t *const memoState,
+	uint16_t *const memoBits
 ) {
 	uint32_t  n, w, c, e, s;
 	int32_t calc;
@@ -2725,6 +3391,36 @@ void nextGenerationSuperVN(
 		tileGrid = nextTileGrid16;
 		colourGrid = colourGrid8;
 		outputGrid = nextColourGrid8;
+	}
+
+	// unchanged neighbourhood reuse
+	// memoIn and memoOut are private copies (same layout as the colour grid) of the colour input and output of each tile the last
+	// time it was processed, and memoBits holds the 16 bit Life row each segment received and what it was changed to
+	// memoState holds a header followed by two words per tile: a stamp, and the number of segments reused last generation
+	// shifted left one with bit 0 set if the copies need updating
+	// a segment's previous output is only reused if its colour neighbourhood (rows above and below and the cells either side,
+	// including the corners) and its incoming Life row are identical to last time
+	// tiles on the edge of the grid always use the full computation (the original reads past the neighbourhood there)
+	// header: [0] expected counter, [1] kernel, [2] memoBits, [4] width, [5] height
+	const uint32_t memoEnabled = (memoState != 0);
+	const uint32_t memoTileRows = height >> 4;
+	const uint32_t numTiles = memoTileRows * tileCols;
+	uint32_t *const memoTile = memoState + 8;
+	const uint32_t memoWant = counter + 1;
+	const uint32_t memoStaleBit = 0x80000000;
+	const uint32_t memoSegsPerRow = width >> 4;
+	const v128_t memoZeroVec = wasm_u8x16_splat(0);
+	const v128_t memoReverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+
+	if (memoEnabled) {
+		// invalidate everything if this is not the generation after the last one processed or the grid changed
+		if (memoState[0] != counter || memoState[1] != 32 || memoState[2] != (uint32_t)memoBits || memoState[4] != width || memoState[5] != height) {
+			memset(memoTile, 0, numTiles * 2 * sizeof(*memoTile));
+			memoState[1] = 32;
+			memoState[2] = (uint32_t)memoBits;
+			memoState[4] = width;
+			memoState[5] = height;
+		}
 	}
 
 	// clear column occupied flags
@@ -2775,6 +3471,43 @@ void nextGenerationSuperVN(
 				// clear type mask
 				uint32_t typeMask = 0;
 
+				// check whether this tile and its neighbours have valid copies from the previous generation
+				// a neighbour without a valid copy was not processed in the previous generation so was empty
+				// a neighbour processed last generation without updating its copies is marked stale so the tile can't be checked
+				const uint32_t memoCr = leftX << 4;
+				const uint32_t tileIndex = th * tileCols + leftX;
+				const uint32_t hasWest = (leftX > 0);
+				const uint32_t hasEast = (memoCr + 16 < width);
+				const uint32_t hasBelow = (th > 0);
+				const uint32_t hasAbove = (th < memoTileRows - 1);
+				const uint32_t memoInterior = hasWest && hasEast && hasBelow && hasAbove;
+				uint32_t memoOK = 0, belowOK = 0, aboveOK = 0, leftOK = 0, rightOK = 0, belowLeftOK = 0, belowRightOK = 0, aboveLeftOK = 0, aboveRightOK = 0;
+				if (memoEnabled && memoInterior) {
+					const uint32_t memoStale = memoWant | memoStaleBit;
+					const uint32_t belowStamp = memoTile[(tileIndex - tileCols) << 1];
+					const uint32_t aboveStamp = memoTile[(tileIndex + tileCols) << 1];
+					const uint32_t leftStamp = memoTile[(tileIndex - 1) << 1];
+					const uint32_t rightStamp = memoTile[(tileIndex + 1) << 1];
+					const uint32_t belowLeftStamp = memoTile[(tileIndex - tileCols - 1) << 1];
+					const uint32_t belowRightStamp = memoTile[(tileIndex - tileCols + 1) << 1];
+					const uint32_t aboveLeftStamp = memoTile[(tileIndex + tileCols - 1) << 1];
+					const uint32_t aboveRightStamp = memoTile[(tileIndex + tileCols + 1) << 1];
+
+					// only look for reuse in tiles that had some last generation, re-checking busy tiles every 8 generations
+					memoOK = memoTile[tileIndex << 1] == memoWant && ((memoTile[(tileIndex << 1) + 1] >> 1) || (counter & 7) == 0)
+						&& belowStamp != memoStale && aboveStamp != memoStale && leftStamp != memoStale && rightStamp != memoStale
+						&& belowLeftStamp != memoStale && belowRightStamp != memoStale && aboveLeftStamp != memoStale && aboveRightStamp != memoStale;
+					belowOK = memoOK && belowStamp == memoWant;
+					aboveOK = memoOK && aboveStamp == memoWant;
+					leftOK = memoOK && leftStamp == memoWant;
+					rightOK = memoOK && rightStamp == memoWant;
+					belowLeftOK = memoOK && belowLeftStamp == memoWant;
+					belowRightOK = memoOK && belowRightStamp == memoWant;
+					aboveLeftOK = memoOK && aboveLeftStamp == memoWant;
+					aboveRightOK = memoOK && aboveRightStamp == memoWant;
+				}
+				uint32_t memoHits = 0;
+
 				// process each row
 				for (uint32_t h = bottomY; h < topY; h++) {
 					// get correct starting colour index
@@ -2797,193 +3530,286 @@ void nextGenerationSuperVN(
 					// destination to write bit cells
 					uint8_t *destRow = outputGrid + h * colourGridWidth + cr;
 
-					// get initial neighbours
-					if (cr == 0) {
-						c = 0;
-					} else {
-						c = *(colourGridRow - 1);
-					}
-					e = *colourGridRow;
+					// check whether this segment can be reused or skipped
+					// done is 1 if the previous output was reused, 2 if the segment was empty, 0 if it must be computed
+					uint32_t memoDone = 0;
+					uint8_t *const memoDestRow = destRow;
+					const uint32_t memoBitIn = *gridRow;
+					const uint32_t memoSeg = h * memoSegsPerRow + leftX;
+					const uint32_t memoRow = h - bottomY;
 
-					// process each 16bit chunk (16 cells) along the row
-					uint32_t nextCell = *gridRow;
+					if (memoInterior) {
+						const uint8_t *mRow1 = colourGrid + h * colourGridWidth + memoCr;
+						const uint8_t *mRow0 = mRow1 - colourGridWidth;
+						const uint8_t *mRow2 = mRow1 + colourGridWidth;
+						const v128_t origCellsVec = wasm_v128_load(mRow1);
+						const v128_t aboveCellsVec = wasm_v128_load(mRow0);
+						const v128_t belowCellsVec = wasm_v128_load(mRow2);
+						const uint32_t westCell = mRow1[-1], eastCell = mRow1[16];
+						const uint32_t aboveWestCell = mRow0[-1], aboveEastCell = mRow0[16];
+						const uint32_t belowWestCell = mRow2[-1], belowEastCell = mRow2[16];
 
-					// process each cell in the chunk
-					uint32_t colIndex = 1 << 15;
-					while (colIndex > 0) {
-						// shift neighbourhood left
-						n = *aboveRow;
-						w = c;
-						c = e;
-						e = *(colourGridRow + 1);
-						s = *belowRow;
-						uint32_t value = c;
+						if (memoOK && memoBits[memoSeg << 1] == memoBitIn) {
+							const uint8_t *memoInRow = memoIn + h * colourGridWidth + memoCr;
+							const uint32_t r = memoRow;
+							const v128_t prevAboveVec = (r > 0 || belowOK) ? wasm_v128_load(memoInRow - colourGridWidth) : memoZeroVec;
+							const v128_t prevBelowVec = (r < 15 || aboveOK) ? wasm_v128_load(memoInRow + colourGridWidth) : memoZeroVec;
+							const v128_t prevCellsVec = wasm_v128_load(memoInRow);
+							const uint32_t prevWest = leftOK ? memoInRow[-1] : 0;
+							const uint32_t prevEast = rightOK ? memoInRow[16] : 0;
+							const uint32_t prevAboveWest = ((r > 0) ? leftOK : belowLeftOK) ? memoInRow[-(int32_t)colourGridWidth - 1] : 0;
+							const uint32_t prevAboveEast = ((r > 0) ? rightOK : belowRightOK) ? memoInRow[-(int32_t)colourGridWidth + 16] : 0;
+							const uint32_t prevBelowWest = ((r < 15) ? leftOK : aboveLeftOK) ? memoInRow[colourGridWidth - 1] : 0;
+							const uint32_t prevBelowEast = ((r < 15) ? rightOK : aboveRightOK) ? memoInRow[colourGridWidth + 16] : 0;
 
-						// get next column
-						colourGridRow++;
-						belowRow++;
-						aboveRow++;
+							const v128_t sameVec = wasm_v128_and(wasm_v128_and(wasm_i8x16_eq(aboveCellsVec, prevAboveVec), wasm_i8x16_eq(origCellsVec, prevCellsVec)), wasm_i8x16_eq(belowCellsVec, prevBelowVec));
+							if (wasm_i8x16_all_true(sameVec) && westCell == prevWest && eastCell == prevEast
+								&& aboveWestCell == prevAboveWest && aboveEastCell == prevAboveEast && belowWestCell == prevBelowWest && belowEastCell == prevBelowEast) {
+								// neighbourhood and Life row unchanged so the result is the same as last time
+								const v128_t outVec = wasm_v128_load(memoOut + h * colourGridWidth + memoCr);
+								wasm_v128_store(memoDestRow, outVec);
 
-						// typemask has a bit set per state in the neighbouring cells
-						typeMask = (1 << n) | (1 << e) | (1 << w) | (1 << s);
-
-						// handle state 6
-						bool process = true;
-						if (typeMask & (1 << 6)) {
-							process = false;
-
-							if (c == 1) {
-								value = 2;
-							} else if (c == 3 || c == 5) {
-								value = 4;
-							} else if (c == 7 || c == 8 || c >= 13) {
-								value = 0;
-							} else if (c == 9) {
-								value = 10;
-							} else if (c == 11) {
-								value = 12;
-							} else {
-								process = true;
-							}
-
-							// clear cell in bit grid
-							if (!process && (c & 1)) {
-								if (nextCell & colIndex) {
-									*gridRow &= ~colIndex;
-									deaths++;
-									population--;
+								// replay any cells the Life row had cleared: odd states were deaths, state 6 removed births
+								const uint32_t memoBitOut = memoBits[(memoSeg << 1) + 1];
+								if (memoBitOut != memoBitIn) {
+									*gridRow = memoBitOut;
+									const uint32_t cleared = memoBitIn & ~memoBitOut;
+									const uint32_t oddCells = wasm_i8x16_bitmask(wasm_i8x16_swizzle(wasm_i8x16_shl(origCellsVec, 7), memoReverseVec));
+									deaths += __builtin_popcount(cleared & oddCells);
+									births -= __builtin_popcount(cleared & ~oddCells);
+									population -= __builtin_popcount(cleared);
 								}
+
+								// update occupancy (bit 15 is the leftmost cell)
+								const uint32_t occupied = wasm_i8x16_bitmask(wasm_i8x16_swizzle(wasm_u8x16_gt(outVec, memoZeroVec), memoReverseVec));
+								if (occupied) {
+									colOccupied |= occupied;
+									rowOccupied |= rowIndex;
+									const uint32_t aliveCells = wasm_i8x16_bitmask(wasm_i8x16_swizzle(wasm_i8x16_shl(outVec, 7), memoReverseVec));
+									if (aliveCells) {
+										colAliveOccupied |= aliveCells;
+										rowAliveOccupied |= rowIndex;
+									}
+								}
+
+								memoDone = 1;
+								memoHits++;
 							}
 						}
 
-						// check whether state still needs processing
-						if (process) {
-							// get cell state from bit grid
-							if (nextCell & colIndex) {
-								// cell alive
-								// was cell alive in this generation
-								if ((c & 1) == 0) {
-									// cell was dead so has been born now
-									switch (c) {
-										case 4:
-											value = 3;
-											break;
+						// an empty neighbourhood with no Life cells stays empty
+						if (!memoDone && memoBitIn == 0 && !(westCell | eastCell | aboveWestCell | aboveEastCell | belowWestCell | belowEastCell)
+							&& !wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec))) {
+							wasm_v128_store(memoDestRow, memoZeroVec);
+							memoDone = 2;
+						}
+					}
 
-										case 6:
-											// clear cell in bit grid
-											*gridRow &= ~colIndex;
-											births--;
-											population--;
-											break;
+					if (!memoDone) {
 
-										case 8:
-											value = 7;
-											break;
+						// get initial neighbours
+						if (cr == 0) {
+							c = 0;
+						} else {
+							c = *(colourGridRow - 1);
+						}
+						e = *colourGridRow;
 
-										default:
-											value = 1;
-											calc = typeMask & alive9to25;
+						// process each 16bit chunk (16 cells) along the row
+						uint32_t nextCell = *gridRow;
 
-											if (((typeMask & alive1or3or5or7) == 0) && (__builtin_popcount(calc) == 1)) {
-												// the bit index gives the cell state
-												value = 31 - __builtin_clz(calc);
-											} else {
-												calc = typeMask & alive13or15or17or19or21or23or25;
-												if ((typeMask & (1 << 3)) && ((typeMask & alive1or5or7or9or11) == 0) && (__builtin_popcount(calc) == 1)) {
+						// process each cell in the chunk
+						uint32_t colIndex = 1 << 15;
+						while (colIndex > 0) {
+							// shift neighbourhood left
+							n = *aboveRow;
+							w = c;
+							c = e;
+							e = *(colourGridRow + 1);
+							s = *belowRow;
+							uint32_t value = c;
+
+							// get next column
+							colourGridRow++;
+							belowRow++;
+							aboveRow++;
+
+							// typemask has a bit set per state in the neighbouring cells
+							typeMask = (1 << n) | (1 << e) | (1 << w) | (1 << s);
+
+							// handle state 6
+							bool process = true;
+							if (typeMask & (1 << 6)) {
+								process = false;
+
+								if (c == 1) {
+									value = 2;
+								} else if (c == 3 || c == 5) {
+									value = 4;
+								} else if (c == 7 || c == 8 || c >= 13) {
+									value = 0;
+								} else if (c == 9) {
+									value = 10;
+								} else if (c == 11) {
+									value = 12;
+								} else {
+									process = true;
+								}
+
+								// clear cell in bit grid
+								if (!process && (c & 1)) {
+									if (nextCell & colIndex) {
+										*gridRow &= ~colIndex;
+										deaths++;
+										population--;
+									}
+								}
+							}
+
+							// check whether state still needs processing
+							if (process) {
+								// get cell state from bit grid
+								if (nextCell & colIndex) {
+									// cell alive
+									// was cell alive in this generation
+									if ((c & 1) == 0) {
+										// cell was dead so has been born now
+										switch (c) {
+											case 4:
+												value = 3;
+												break;
+
+											case 6:
+												// clear cell in bit grid
+												*gridRow &= ~colIndex;
+												births--;
+												population--;
+												break;
+
+											case 8:
+												value = 7;
+												break;
+
+											default:
+												value = 1;
+												calc = typeMask & alive9to25;
+
+												if (((typeMask & alive1or3or5or7) == 0) && (__builtin_popcount(calc) == 1)) {
+													// the bit index gives the cell state
 													value = 31 - __builtin_clz(calc);
 												} else {
-													calc = typeMask & alive9or11;
-													if ((typeMask & (1 << 7)) && ((typeMask & alive1or3or5or13or15or17or19or21or23or25) == 0) && (__builtin_popcount(calc) == 1)) {
+													calc = typeMask & alive13or15or17or19or21or23or25;
+													if ((typeMask & (1 << 3)) && ((typeMask & alive1or5or7or9or11) == 0) && (__builtin_popcount(calc) == 1)) {
 														value = 31 - __builtin_clz(calc);
 													} else {
-														calc = typeMask & alive7or13or15or17or19or21or23or25;
-														if (calc && ((typeMask & alive1or3or5or9or11) == 0)) {
-															value = 13;
+														calc = typeMask & alive9or11;
+														if ((typeMask & (1 << 7)) && ((typeMask & alive1or3or5or13or15or17or19or21or23or25) == 0) && (__builtin_popcount(calc) == 1)) {
+															value = 31 - __builtin_clz(calc);
+														} else {
+															calc = typeMask & alive7or13or15or17or19or21or23or25;
+															if (calc && ((typeMask & alive1or3or5or9or11) == 0)) {
+																value = 13;
+															}
 														}
 													}
 												}
-											}
-											break;
-									}
-								}
-							} else {
-								// cell dead
-								// was cell alive in this generation
-								if (c & 1) {
-									// cell was alive so has died
-									if (c <= 11) {
-										if (c == 5) {
-											value = 4;
-										} else {
-											value = c + 1;
+												break;
 										}
-									} else {
-										value = 0;
 									}
 								} else {
-									// cell is still dead
-									if (c >= 14) {
-										switch (c) {
-											case 14:
-												value = 0;
-												break;
+									// cell dead
+									// was cell alive in this generation
+									if (c & 1) {
+										// cell was alive so has died
+										if (c <= 11) {
+											if (c == 5) {
+												value = 4;
+											} else {
+												value = c + 1;
+											}
+										} else {
+											value = 0;
+										}
+									} else {
+										// cell is still dead
+										if (c >= 14) {
+											switch (c) {
+												case 14:
+													value = 0;
+													break;
 
-											case 16:
-												if (typeMask & aliveWith14) {
-													value = 14;
-												}
-												break;
+												case 16:
+													if (typeMask & aliveWith14) {
+														value = 14;
+													}
+													break;
 
-											case 18:
-												if (typeMask & (1 << 22)) {
-													value = 22;
-												}
-												break;
+												case 18:
+													if (typeMask & (1 << 22)) {
+														value = 22;
+													}
+													break;
 
-											case 20:
-												if (typeMask & (1 << 18)) {
-													value = 18;
-												}
-												break;
+												case 20:
+													if (typeMask & (1 << 18)) {
+														value = 18;
+													}
+													break;
 
-											case 22:
-												if (typeMask & (1 << 20)) {
-													value = 20;
-												}
-												break;
+												case 22:
+													if (typeMask & (1 << 20)) {
+														value = 20;
+													}
+													break;
 
-											case 24:
-												if (typeMask & aliveWith14or18) {
-													value = 18;
-												}
-												break;
+												case 24:
+													if (typeMask & aliveWith14or18) {
+														value = 18;
+													}
+													break;
+											}
 										}
 									}
 								}
 							}
-						}
 
-						// output new cell state
-						*destRow = value;
-						destRow++;
+							// output new cell state
+							*destRow = value;
+							destRow++;
 
-						if (value > 0) {
-							colOccupied |= colIndex;
-							rowOccupied |= rowIndex;
+							if (value > 0) {
+								colOccupied |= colIndex;
+								rowOccupied |= rowIndex;
 
-							// update alive tracker
-							if (value & 1) {
-								colAliveOccupied |= colIndex;
-								rowAliveOccupied |= rowIndex;
+								// update alive tracker
+								if (value & 1) {
+									colAliveOccupied |= colIndex;
+									rowAliveOccupied |= rowIndex;
+								}
 							}
+
+							// next bit cell
+							colIndex >>= 1;
 						}
 
-						// next bit cell
-						colIndex >>= 1;
+						// next row
 					}
 
-					// next row
+					// record the output and Life row for this segment
+					if (memoEnabled && memoDone != 1) {
+						wasm_v128_store(memoOut + h * colourGridWidth + memoCr, wasm_v128_load(memoDestRow));
+						memoBits[memoSeg << 1] = memoBitIn;
+						memoBits[(memoSeg << 1) + 1] = *gridRow;
+					}
+
 					rowIndex >>= 1;
+				}
+
+				// save the number of segments reused and flag whether this tile's copies need updating at the end of the generation
+				// (they can't be updated now since neighbouring tiles still need the previous generation's copies)
+				// edge tiles are never checked but always keep their copies up to date for their neighbours
+				if (memoEnabled) {
+					memoTile[(tileIndex << 1) + 1] = memoInterior ? ((memoHits << 1) | (memoHits != 16)) : ((16 << 1) | 1);
 				}
 
 				columnOccupied16[leftX] |= colOccupied;
@@ -3006,6 +3832,48 @@ void nextGenerationSuperVN(
 	}
 
 	// return data to JS
+	// update the private copies for the tiles processed this generation
+	if (memoEnabled) {
+		const uint32_t memoStamp = counter + 2;
+
+		for (uint32_t th = 0; th < memoTileRows; th++) {
+			const uint16_t *processedRow = colourTileGrid + th * tileGridWidth;
+
+			for (uint32_t tw = 0; tw < tileCols16; tw++) {
+				uint32_t tiles = processedRow[tw];
+
+				while (tiles) {
+					const uint32_t bit = 31 - __builtin_clz(tiles);
+					tiles &= ~(1 << bit);
+
+					const uint32_t tileX16 = (tw << 4) + (15 - bit);
+					const uint32_t tileIndex = th * tileCols + tileX16;
+					const uint32_t flags = memoTile[(tileIndex << 1) + 1];
+					uint32_t stamp = memoStamp;
+
+					// tiles with no reuse only update their copies on the generation before they are re-checked
+					if ((flags >> 1) == 0 && (counter & 7) != 7) {
+						stamp |= memoStaleBit;
+					} else if (flags & 1) {
+						const uint32_t offset = (th << 4) * colourGridWidth + (tileX16 << 4);
+						const uint8_t *src = colourGrid + offset;
+						uint8_t *mIn = memoIn + offset;
+
+						for (uint32_t y = 0; y < 16; y++) {
+							wasm_v128_store(mIn, wasm_v128_load(src));
+							src += colourGridWidth;
+							mIn += colourGridWidth;
+						}
+					}
+
+					memoTile[tileIndex << 1] = stamp;
+				}
+			}
+		}
+
+		memoState[0] = counter + 1;
+	}
+
 	*shared++ = population;
 	*shared++ = births;
 	*shared++ = deaths;
@@ -3069,6 +3937,48 @@ void clearTilesThatDied(
 }
 
 
+// compute the next state of one cell for the Investigator rule with Moore neighbourhood
+static inline uint32_t investigatorCellMoore(const uint8_t *const ruleArray, const uint8_t *const nextStateInvestigator, const uint32_t c, const uint32_t nw, const uint32_t n, const uint32_t ne, const uint32_t w, const uint32_t e, const uint32_t sw, const uint32_t s, const uint32_t se) {
+	const uint32_t deadForcer = (1 << 2) | (1 << 3) | (1 << 6) | (1 << 7) | (1 << 14) | (1 << 16);
+	const uint32_t birthForcer = (1 << 8) | (1 << 9) | (1 << 12) | (1 << 13) | (1 << 14);
+	const uint32_t requireState1 = (1 << 15) | (1 << 16);
+	const uint32_t treatIfDead = (1 << 1) | (1 << 2) | (1 << 4) | (1 << 6) | (1 << 8) | (1 << 10) | (1 << 12) | (1 << 15) |  (1 << 16) | (1 << 17) | (1 << 19);
+	const uint32_t treatIfAlive = treatIfDead ^ ((1 << 17) | (1 << 18) | (1 << 19) | (1 << 20));
+
+	// check for higher states
+	if (c >= 2) {
+		return nextStateInvestigator[c];
+	}
+
+	// typemask has a bit set per state in the neighbouring cells
+	const uint32_t typeMask = (1 << nw) | (1 << n) | (1 << ne) | (1 << w) | (1 << e) | (1 << sw) | (1 << s) | (1 << se);
+
+	// check for all cells dead
+	if (typeMask == 1 && c == 0) {
+		return 0;
+	}
+
+	if (typeMask & (c ? deadForcer : birthForcer)) {
+		return 1 - c;
+	}
+
+	if (!c && (typeMask & requireState1) && !(typeMask & 2)) {
+		return 0;
+	}
+
+	const uint32_t treat = c ? treatIfAlive : treatIfDead;
+	return ruleArray[
+				(((treat >> sw) & 1) << 8) |
+				(((treat >> s) & 1) << 7) |
+				(((treat >> se) & 1) << 6) |
+				(((treat >> w) & 1) << 5) |
+				(c << 4) |
+				(((treat >> e) & 1) << 3) |
+				(((treat >> nw) & 1) << 2) |
+				(((treat >> n) & 1) << 1) |
+				((treat >> ne) & 1)];
+}
+
 EMSCRIPTEN_KEEPALIVE
 // compute Investigator rule next generation for Moore neighbourhood
 void nextGenerationInvestigatorMoore(
@@ -3106,11 +4016,11 @@ void nextGenerationInvestigatorMoore(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const memoIn,
+	uint8_t *const memoOut,
+	uint32_t *const memoState
 ) {
-	uint32_t typeMask;
-	uint32_t nw, w, sw, n, c, s, ne, e, se;
-
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
 
@@ -3121,20 +4031,60 @@ void nextGenerationInvestigatorMoore(
 	const uint32_t tileCols16 = tileCols >> 4;
 
 	// constants
-	const uint32_t deadForcer = (1 << 2) | (1 << 3) | (1 << 6) | (1 << 7) | (1 << 14) | (1 << 16);
-	const uint32_t birthForcer = (1 << 8) | (1 << 9) | (1 << 12) | (1 << 13) | (1 << 14);
-	const uint32_t requireState1 = (1 << 15) | (1 << 16);
-	const uint32_t treatIfDead = (1 << 1) | (1 << 2) | (1 << 4) | (1 << 6) | (1 << 8) | (1 << 10) | (1 << 12) | (1 << 15) |  (1 << 16) | (1 << 17) | (1 << 19);
-	const uint32_t treatIfAlive = treatIfDead ^ ((1 << 17) | (1 << 18) | (1 << 19) | (1 << 20));
 	const v128_t zeroVec = wasm_u8x16_splat(0);
 	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+
+	// next state of a cell whose Moore neighbourhood is entirely state 0
+	// if this is 0 then any 16 cell row segment with no non-zero cells in or around it can be skipped
+	const uint32_t zeroState = 0;
+	const uint32_t skipEmpty = (zeroState == 0);
+
+
+	// unchanged neighbourhood reuse
+	// memoIn and memoOut are private copies (same layout as the colour grid) of the input and output of each tile
+	// the last time it was processed, memoState holds a header followed by two words per tile: a stamp, and the number
+	// of segments reused last generation shifted left one with bit 0 set if the copies need updating
+	// a tile's copies are only used if it was processed in the immediately previous generation, and a 16 cell
+	// segment's previous output is only reused if its whole Moore neighbourhood is byte identical to last time
+	// header: [0] expected counter, [1] ruleArray8, [2] nextStateInvestigator, [3] neighbourhood, [4] width, [5] height, [6] rule hash, [7] state table hash
+	const uint32_t memoEnabled = (memoState != 0) && !altSpecified;
+
+	// fingerprint the rule array and higher state table so a rule change in place invalidates the saved state
+	uint32_t memoRuleHash = 0, memoNextHash = 0;
+	if (memoEnabled) {
+		v128_t h = wasm_u8x16_splat(0);
+		for (uint32_t i = 0; i < 512; i += 16) {
+			h = wasm_i32x4_add(wasm_i32x4_mul(h, wasm_i32x4_splat(0x01000193)), wasm_v128_load(ruleArray8 + i));
+		}
+		memoRuleHash = wasm_i32x4_extract_lane(h, 0) ^ (wasm_i32x4_extract_lane(h, 1) * 3) ^ (wasm_i32x4_extract_lane(h, 2) * 5) ^ (wasm_i32x4_extract_lane(h, 3) * 7);
+		h = wasm_i32x4_add(wasm_i32x4_mul(wasm_v128_load(nextStateInvestigator), wasm_i32x4_splat(0x01000193)), wasm_v128_load(nextStateInvestigator + 16));
+		memoNextHash = wasm_i32x4_extract_lane(h, 0) ^ (wasm_i32x4_extract_lane(h, 1) * 3) ^ (wasm_i32x4_extract_lane(h, 2) * 5) ^ (wasm_i32x4_extract_lane(h, 3) * 7);
+	}
+	const uint32_t numTiles = tileRows * tileCols;
+	uint32_t *const memoTile = memoState + 8;
+	const uint32_t memoWant = counter + 1;
+	const uint32_t memoStaleBit = 0x80000000;
+
+	if (memoEnabled) {
+		// invalidate everything if this is not the generation after the last one processed, or the rule or grid changed
+		if (memoState[0] != counter || memoState[1] != (uint32_t)ruleArray8 || memoState[2] != (uint32_t)nextStateInvestigator || memoState[3] != 12 || memoState[6] != memoRuleHash || memoState[7] != memoNextHash || memoState[4] != width || memoState[5] != height) {
+			memset(memoTile, 0, numTiles * 2 * sizeof(*memoTile));
+			memoState[1] = (uint32_t)ruleArray8;
+			memoState[2] = (uint32_t)nextStateInvestigator;
+			memoState[3] = 12;
+			memoState[6] = memoRuleHash;
+			memoState[7] = memoNextHash;
+			memoState[4] = width;
+			memoState[5] = height;
+		}
+	}
 
 	// grid
 	uint8_t *grid = nextColourGrid;
 	uint8_t *nextGrid = colourGrid;
 	uint16_t *tileGrid = nextTileGrid16;
 	uint16_t *nextTileGrid = tileGrid16;
-	uint8_t* ruleArray = ruleArray8;
+	uint8_t *ruleArray = ruleArray8;
 
 	// select the correct grid
 	if (counter & 1) {
@@ -3164,7 +4114,6 @@ void nextGenerationInvestigatorMoore(
 	for (uint32_t th = 0; th < tileRows; th++) {
 		// set initial tile column
 		uint32_t leftX = 0;
-		uint32_t rightX = leftX + xSize;
 
 		// get the colour tile rows
 		uint16_t *tileRow = tileGrid + th * tileGridWidth;
@@ -3213,189 +4162,165 @@ void nextGenerationInvestigatorMoore(
 						uint32_t neighbours = 0;
 
 						// process the bottom row of the tile
-						uint32_t y = bottomY;
 						uint32_t rowIndex = 32768;
 
+						// whether the cell to the right of the tile is inside the grid
+						const uint32_t hasEast = (leftX + 16 < width);
+
+						// check whether this tile and its neighbours have valid copies from the previous generation
+						// a neighbour without a valid copy was not processed in the previous generation so was empty
+						const uint32_t tileIndex = th * tileCols + (leftX >> 4);
+						// only look for reuse in tiles that had some last generation, re-checking busy tiles every 8 generations
+						// a neighbour processed last generation without updating its copies is marked stale so the tile can't be checked
+						// the Moore neighbourhood also needs the four diagonal tiles for the corner cells
+						const uint32_t hasWest = (leftX > 0);
+						const uint32_t hasBelow = (th > 0);
+						const uint32_t hasAbove = (th < tileRows - 1);
+						const uint32_t belowStamp = hasBelow ? memoTile[(tileIndex - tileCols) << 1] : 0;
+						const uint32_t aboveStamp = hasAbove ? memoTile[(tileIndex + tileCols) << 1] : 0;
+						const uint32_t leftStamp = hasWest ? memoTile[(tileIndex - 1) << 1] : 0;
+						const uint32_t rightStamp = hasEast ? memoTile[(tileIndex + 1) << 1] : 0;
+						const uint32_t belowLeftStamp = (hasBelow && hasWest) ? memoTile[(tileIndex - tileCols - 1) << 1] : 0;
+						const uint32_t belowRightStamp = (hasBelow && hasEast) ? memoTile[(tileIndex - tileCols + 1) << 1] : 0;
+						const uint32_t aboveLeftStamp = (hasAbove && hasWest) ? memoTile[(tileIndex + tileCols - 1) << 1] : 0;
+						const uint32_t aboveRightStamp = (hasAbove && hasEast) ? memoTile[(tileIndex + tileCols + 1) << 1] : 0;
+						const uint32_t memoStale = memoWant | memoStaleBit;
+						const uint32_t memoOK = memoEnabled && memoTile[tileIndex << 1] == memoWant && ((memoTile[(tileIndex << 1) + 1] >> 1) || (counter & 7) == 0)
+							&& belowStamp != memoStale && aboveStamp != memoStale && leftStamp != memoStale && rightStamp != memoStale
+							&& belowLeftStamp != memoStale && belowRightStamp != memoStale && aboveLeftStamp != memoStale && aboveRightStamp != memoStale;
+						const uint32_t belowOK = memoOK && belowStamp == memoWant;
+						const uint32_t aboveOK = memoOK && aboveStamp == memoWant;
+						const uint32_t leftOK = memoOK && leftStamp == memoWant;
+						const uint32_t rightOK = memoOK && rightStamp == memoWant;
+						const uint32_t belowLeftOK = memoOK && belowLeftStamp == memoWant;
+						const uint32_t belowRightOK = memoOK && belowRightStamp == memoWant;
+						const uint32_t aboveLeftOK = memoOK && aboveLeftStamp == memoWant;
+						const uint32_t aboveRightOK = memoOK && aboveRightStamp == memoWant;
+						uint32_t memoHits = 0;
+						const uint8_t *memoInRow = memoIn + bottomY * colourGridWidth + leftX;
+						const uint8_t *memoOutRow = memoOut + bottomY * colourGridWidth + leftX;
+
 						// process each row of the tile
-						uint8_t *gridRow1 = grid + bottomY * colourGridWidth;
-						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth;
+						const uint8_t *gridRow1 = grid + bottomY * colourGridWidth + leftX;
+						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth + leftX;
 
-						while (y < topY) {
-							uint8_t *gridRow0 = blankColourRow;
-							uint8_t *gridRow2 = blankColourRow;
+						// blank row aligned with this tile so the corner cells can be read at the grid edges
+						const uint8_t *blankRow = blankColourRow + leftX;
 
-							// deal with bottom row of the grid
-							if (y > 0) {
-								gridRow0 = gridRow1 - colourGridWidth;
+						for (uint32_t y = bottomY, r = 0; y < topY; y++, r++) {
+							// get the rows above and below handling the grid edges
+							const uint8_t *gridRow0 = (y > 0) ? gridRow1 - colourGridWidth : blankRow;
+							const uint8_t *gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankRow;
+
+							// get the 16 cells in this row and the rows above and below
+							const v128_t origCellsVec = wasm_v128_load(gridRow1);
+							const v128_t aboveCellsVec = wasm_v128_load(gridRow0);
+							const v128_t belowCellsVec = wasm_v128_load(gridRow2);
+
+							// get the cells either side of the three rows
+							const uint32_t westCell = hasWest ? gridRow1[-1] : 0;
+							const uint32_t eastCell = hasEast ? gridRow1[16] : 0;
+							const uint32_t aboveWestCell = hasWest ? gridRow0[-1] : 0;
+							const uint32_t aboveEastCell = hasEast ? gridRow0[16] : 0;
+							const uint32_t belowWestCell = hasWest ? gridRow2[-1] : 0;
+							const uint32_t belowEastCell = hasEast ? gridRow2[16] : 0;
+							const uint32_t edgeCells = westCell | eastCell | aboveWestCell | aboveEastCell | belowWestCell | belowEastCell;
+
+							// check whether the neighbourhood is unchanged since the previous generation
+							uint32_t memoHit = 0;
+							if (memoOK) {
+								const v128_t prevAboveVec = (r > 0 || belowOK) ? wasm_v128_load(memoInRow - colourGridWidth) : zeroVec;
+								const v128_t prevBelowVec = (r < 15 || aboveOK) ? wasm_v128_load(memoInRow + colourGridWidth) : zeroVec;
+								const v128_t prevCellsVec = wasm_v128_load(memoInRow);
+								const uint32_t prevWest = leftOK ? memoInRow[-1] : 0;
+								const uint32_t prevEast = rightOK ? memoInRow[16] : 0;
+								const uint32_t prevAboveWest = ((r > 0) ? leftOK : belowLeftOK) ? memoInRow[-(int32_t)colourGridWidth - 1] : 0;
+								const uint32_t prevAboveEast = ((r > 0) ? rightOK : belowRightOK) ? memoInRow[-(int32_t)colourGridWidth + 16] : 0;
+								const uint32_t prevBelowWest = ((r < 15) ? leftOK : aboveLeftOK) ? memoInRow[colourGridWidth - 1] : 0;
+								const uint32_t prevBelowEast = ((r < 15) ? rightOK : aboveRightOK) ? memoInRow[colourGridWidth + 16] : 0;
+
+								const v128_t sameVec = wasm_v128_and(wasm_v128_and(wasm_i8x16_eq(aboveCellsVec, prevAboveVec), wasm_i8x16_eq(origCellsVec, prevCellsVec)), wasm_i8x16_eq(belowCellsVec, prevBelowVec));
+								memoHit = wasm_i8x16_all_true(sameVec) && westCell == prevWest && eastCell == prevEast
+									&& aboveWestCell == prevAboveWest && aboveEastCell == prevAboveEast && belowWestCell == prevBelowWest && belowEastCell == prevBelowEast;
 							}
-							// deal with top row of the grid
-							if (y < height - 1) {
-								gridRow2 = gridRow1 + colourGridWidth;
-							}
 
-							// process each column in the row
-							uint32_t x = leftX;
-
-							// get original 16 cells
-							v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
-
-							// get initial neighbours
-							if (x == 0) {
-								n = 0;
-								c = 0;
-								s = 0;
+							if (!memoHit && skipEmpty && !(edgeCells || wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec)))) {
+								// every cell's neighbourhood is all zero so every next state is zero
+								// there are no births, deaths or population and no occupancy to record
+								wasm_v128_store(nextRow, zeroVec);
 							} else {
-								n = *(gridRow0 + x - 1);
-								c = *(gridRow1 + x - 1);
-								s = *(gridRow2 + x - 1);
-							}
-							ne = *(gridRow0 + x);
-							e = *(gridRow1 + x);
-							se = *(gridRow2 + x);
+								v128_t newCellsVec;
 
-							while (x < rightX - 1) {
-								// shift neighbourhood left
-								nw = n;
-								w = c;
-								sw = s;
-								n = ne;
-								c = e;
-								s = se;
-								ne = *(gridRow0 + x + 1);
-								e = *(gridRow1 + x + 1);
-								se = *(gridRow2 + x + 1);
-
-								// check for higher states
-								uint32_t state;
-
-								if (c >= 2) {
-									state = nextStateInvestigator[c];
+								if (memoHit) {
+									// neighbourhood unchanged so the next states are the same as last time
+									newCellsVec = wasm_v128_load(memoOutRow);
+									wasm_v128_store(nextRow, newCellsVec);
+									memoHits++;
 								} else {
-									// typemask has a bit set per state in the neighbouring cells
-									typeMask = (1 << nw) | (1 << n) | (1 << ne) | (1 << w) | (1 << e) | (1 << sw) | (1 << s) | (1 << se);
+									// compute the next state for each of the 16 cells
+									uint32_t nw = aboveWestCell, n = gridRow0[0];
+									uint32_t w = westCell, c = gridRow1[0];
+									uint32_t sw = belowWestCell, s = gridRow2[0];
 
-									// check for all cells dead
-									if (typeMask == 1 && c == 0) {
-										state = 0;
-									} else {
-										if (typeMask & (c ? deadForcer : birthForcer)) {
-											state = 1 - c;
-										} else {
-											if (!c && (typeMask & requireState1) && !(typeMask & 2)) {
-												state = 0;
-											} else {
-												uint32_t treat = c ? treatIfAlive : treatIfDead;
-												state = ruleArray[
-														(((treat >> sw) & 1) << 8) |
-														(((treat >> s) & 1) << 7) |
-														(((treat >> se) & 1) << 6) |
-														(((treat >> w) & 1) << 5) |
-														(c << 4) |
-														(((treat >> e) & 1) << 3) |
-														(((treat >> nw) & 1) << 2) |
-														(((treat >> n) & 1) << 1) |
-														((treat >> ne) & 1)];
-											}
-										}
+									for (uint32_t i = 0; i < 16; i++) {
+										const uint32_t ne = (i < 15) ? gridRow0[i + 1] : aboveEastCell;
+										const uint32_t e = (i < 15) ? gridRow1[i + 1] : eastCell;
+										const uint32_t se = (i < 15) ? gridRow2[i + 1] : belowEastCell;
+										nextRow[i] = investigatorCellMoore(ruleArray, nextStateInvestigator, c, nw, n, ne, w, e, sw, s, se);
+
+										// shift neighbourhood left
+										nw = n;
+										n = ne;
+										w = c;
+										c = e;
+										sw = s;
+										s = se;
 									}
+
+									// load new row
+									newCellsVec = wasm_v128_load(nextRow);
 								}
 
-								// check if state is alive
-								*(nextRow + x) = state;
+								// get original alive cells
+								v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+								uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
 
-								// next column
-								x++;
-							}
+								// get new alive cells
+								v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+								uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
 
-							// handle right edge
-							nw = n;
-							w = c;
-							sw = s;
-							n = ne;
-							c = e;
-							s = se;
-							if (x == width - 1) {
-								ne = 0;
-								e = 0;
-								se = 0;
-							} else {
-								ne = *(gridRow0 + x + 1);
-								e = *(gridRow1 + x + 1);
-								se = *(gridRow2 + x + 1);
-							}
+								// update births and deaths
+								births += __builtin_popcount(newAlive & ~origAlive);
+								deaths += __builtin_popcount(origAlive & ~newAlive);
 
-							// check for higher states
-							uint32_t state = 0;
-							if (c >= 2) {
-								state = nextStateInvestigator[c];
-							} else {
-								// typemask has a bit set per state in the neighbouring cells
-								typeMask = (1 << nw) | (1 << n) | (1 << ne) | (1 << w) | (1 << e) | (1 << sw) | (1 << s) | (1 << se);
+								// get new alive cells in correct order
+								newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+								newAlive = wasm_i8x16_bitmask(newAliveVec);
 
-								// check for all cells dead
-								if (typeMask == 1 && c == 0) {
-									state = 0;
-								} else {
-									if (typeMask & (c ? deadForcer : birthForcer)) {
-										state = 1 - c;
-									} else {
-										if (!c && (typeMask & requireState1) && !(typeMask & 2)) {
-											state = 0;
-										} else {
-											uint32_t treat = c ? treatIfAlive : treatIfDead;
-											state = ruleArray[
-													(((treat >> sw) & 1) << 8) |
-													(((treat >> s) & 1) << 7) |
-													(((treat >> se) & 1) << 6) |
-													(((treat >> w) & 1) << 5) |
-													(c << 4) |
-													(((treat >> e) & 1) << 3) |
-													(((treat >> nw) & 1) << 2) |
-													(((treat >> n) & 1) << 1) |
-													((treat >> ne) & 1)];
-										}
-									}
+								// update population
+								population += __builtin_popcount(newAlive);
+
+								// check if any cell was alive in the source
+								anyAlive |= origAlive;
+
+								if (newAlive) {
+									colOccupied |= newAlive;
+									rowOccupied |= rowIndex;
 								}
-							}
-
-							// check if state is alive
-							*(nextRow + x) = state;
-
-							// load new row
-							v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
-
-							// get original alive cells
-							v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
-							uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
-
-							// get new alive cells
-							v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
-							uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update births and deaths
-							births += __builtin_popcount(newAlive & ~origAlive);
-							deaths += __builtin_popcount(origAlive & ~newAlive);
-
-							// get new alive cells in correct order
-							newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
-							newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update population
-							population += __builtin_popcount(newAlive);
-
-							// check if any cell was alive in the source
-							anyAlive |= origAlive;
-
-							if (newAlive) {
-								colOccupied |= newAlive;
-								rowOccupied |= rowIndex;
 							}
 
 							// next row
-							y++;
 							rowIndex >>= 1;
 							gridRow1 += colourGridWidth;
 							nextRow += colourGridWidth;
+							memoInRow += colourGridWidth;
+							memoOutRow += colourGridWidth;
+						}
+
+						// save the number of segments reused and flag whether this tile's copies need updating at the end of the generation
+						// (they can't be updated now since neighbouring tiles still need the previous generation's copies)
+						if (memoEnabled) {
+							memoTile[(tileIndex << 1) + 1] = (memoHits << 1) | (memoHits != 16);
 						}
 
 						// update the column and row occupied cells
@@ -3530,7 +4455,6 @@ void nextGenerationInvestigatorMoore(
 
 					// next tile columns
 					leftX += xSize;
-					rightX += xSize;
 				}
 
 				// save the tile groups
@@ -3544,7 +4468,6 @@ void nextGenerationInvestigatorMoore(
 			} else {
 				// skip tile set
 				leftX += xSize << 4;
-				rightX += xSize << 4;
 			}
 
 			// update tiles where all cells died
@@ -3558,6 +4481,61 @@ void nextGenerationInvestigatorMoore(
 
 	// clear the blank tile row since it may have been written to at top and bottom
 	memset(blankTileRow, 0, blankTileRowWidth * sizeof(*blankTileRow));
+
+	// update the private copies for the tiles processed this generation
+	// this must happen before the source tiles that died are cleared
+	if (memoEnabled) {
+		const uint32_t memoStamp = counter + 2;
+		uint32_t memoBottomY = 0;
+
+		for (uint32_t th = 0; th < tileRows; th++) {
+			const uint16_t *tileRow = tileGrid + th * tileGridWidth;
+
+			for (uint32_t tw = 0; tw < tileCols16; tw++) {
+				uint32_t tiles = tileRow[tw];
+
+				while (tiles) {
+					const uint32_t bit = 31 - __builtin_clz(tiles);
+					tiles &= ~(1 << bit);
+
+					const uint32_t leftX = ((tw << 4) + (15 - bit)) * xSize;
+					const uint32_t tileIndex = th * tileCols + (leftX >> 4);
+
+					// copy the input and output if any segment was not reused
+					// tiles with no reuse only update their copies on the generation before they are re-checked
+					const uint32_t flags = memoTile[(tileIndex << 1) + 1];
+					uint32_t stamp = memoStamp;
+
+					if ((flags >> 1) == 0 && (counter & 7) != 7) {
+						// mark the copies stale
+						stamp |= memoStaleBit;
+					} else if (flags & 1) {
+						const uint32_t offset = memoBottomY * colourGridWidth + leftX;
+						const uint8_t *src = grid + offset;
+						const uint8_t *dest = nextGrid + offset;
+						uint8_t *mIn = memoIn + offset;
+						uint8_t *mOut = memoOut + offset;
+
+						for (uint32_t y = 0; y < ySize; y++) {
+							wasm_v128_store(mIn, wasm_v128_load(src));
+							wasm_v128_store(mOut, wasm_v128_load(dest));
+							src += colourGridWidth;
+							dest += colourGridWidth;
+							mIn += colourGridWidth;
+							mOut += colourGridWidth;
+						}
+					}
+
+					// mark the copies as valid (or stale) for the next generation
+					memoTile[tileIndex << 1] = stamp;
+				}
+			}
+
+			memoBottomY += ySize;
+		}
+
+		memoState[0] = counter + 1;
+	}
 
 	// clear tiles in source that died
 	clearTilesThatDied(grid, colourGridWidth, diedGrid, tileRows, tileGridWidth, xSize, ySize, tileCols16);
@@ -3577,8 +4555,48 @@ void nextGenerationInvestigatorMoore(
 }
 
 
+// compute the next state of one cell for the Investigator rule with hexagonal neighbourhood
+static inline uint32_t investigatorCellHex(const uint8_t *const ruleArray, const uint8_t *const nextStateInvestigator, const uint32_t c, const uint32_t nw, const uint32_t n, const uint32_t w, const uint32_t e, const uint32_t s, const uint32_t se) {
+	const uint32_t deadForcer = (1 << 2) | (1 << 3) | (1 << 6) | (1 << 7) | (1 << 14) | (1 << 16);
+	const uint32_t birthForcer = (1 << 8) | (1 << 9) | (1 << 12) | (1 << 13) | (1 << 14);
+	const uint32_t requireState1 = (1 << 15) | (1 << 16);
+	const uint32_t treatIfDead = (1 << 1) | (1 << 2) | (1 << 4) | (1 << 6) | (1 << 8) | (1 << 10) | (1 << 12) | (1 << 15) |  (1 << 16) | (1 << 17) | (1 << 19);
+	const uint32_t treatIfAlive = treatIfDead ^ ((1 << 17) | (1 << 18) | (1 << 19) | (1 << 20));
+
+	// check for higher states
+	if (c >= 2) {
+		return nextStateInvestigator[c];
+	}
+
+	// typemask has a bit set per state in the neighbouring cells
+	const uint32_t typeMask = (1 << nw) | (1 << n) | (1 << w) | (1 << e) | (1 << s) | (1 << se);
+
+	// check for all cells dead
+	if (typeMask == 1 && c == 0) {
+		return 0;
+	}
+
+	if (typeMask & (c ? deadForcer : birthForcer)) {
+		return 1 - c;
+	}
+
+	if (!c && (typeMask & requireState1) && !(typeMask & 2)) {
+		return 0;
+	}
+
+	const uint32_t treat = c ? treatIfAlive : treatIfDead;
+	return ruleArray[
+				(((treat >> s) & 1) << 7) |
+				(((treat >> se) & 1) << 6) |
+				(((treat >> w) & 1) << 5) |
+				(c << 4) |
+				(((treat >> e) & 1) << 3) |
+				(((treat >> nw) & 1) << 2) |
+				(((treat >> n) & 1) << 1)];
+}
+
 EMSCRIPTEN_KEEPALIVE
-// compute Investigator rule next generation for Hexagonal neighbourhood
+// compute Investigator rule next generation for hexagonal neighbourhood
 void nextGenerationInvestigatorHex(
 	uint8_t *const colourGrid,
 	uint8_t *const nextColourGrid,
@@ -3614,11 +4632,11 @@ void nextGenerationInvestigatorHex(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const memoIn,
+	uint8_t *const memoOut,
+	uint32_t *const memoState
 ) {
-	uint32_t typeMask;
-	uint32_t nw, w, n, c, s, e, se;
-
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
 
@@ -3628,22 +4646,61 @@ void nextGenerationInvestigatorHex(
 	// tile columns in 16 bit values
 	const uint32_t tileCols16 = tileCols >> 4;
 
-	// flags if cells are alive
-	uint32_t oldCellWasAlive = 0;
-
 	// constants
-	const uint32_t deadForcer = (1 << 2) | (1 << 3) | (1 << 6) | (1 << 7) | (1 << 14) | (1 << 16);
-	const uint32_t birthForcer = (1 << 8) | (1 << 9) | (1 << 12) | (1 << 13) | (1 << 14);
-	const uint32_t requireState1 = (1 << 15) | (1 << 16);
-	const uint32_t treatIfDead = (1 << 1) | (1 << 2) | (1 << 4) | (1 << 6) | (1 << 8) | (1 << 10) | (1 << 12) | (1 << 15) |  (1 << 16) | (1 << 17) | (1 << 19);
-	const uint32_t treatIfAlive = treatIfDead ^ ((1 << 17) | (1 << 18) | (1 << 19) | (1 << 20));
+	const v128_t zeroVec = wasm_u8x16_splat(0);
+	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+
+	// next state of a cell whose hexagonal neighbourhood is entirely state 0
+	// if this is 0 then any 16 cell row segment with no non-zero cells in or around it can be skipped
+	const uint32_t zeroState = 0;
+	const uint32_t skipEmpty = (zeroState == 0);
+
+
+	// unchanged neighbourhood reuse
+	// memoIn and memoOut are private copies (same layout as the colour grid) of the input and output of each tile
+	// the last time it was processed, memoState holds a header followed by two words per tile: a stamp, and the number
+	// of segments reused last generation shifted left one with bit 0 set if the copies need updating
+	// a tile's copies are only used if it was processed in the immediately previous generation, and a 16 cell
+	// segment's previous output is only reused if its whole Moore neighbourhood (a superset of the hexagonal one) is byte identical to last time
+	// header: [0] expected counter, [1] ruleArray8, [2] nextStateInvestigator, [3] neighbourhood, [4] width, [5] height, [6] rule hash, [7] state table hash
+	const uint32_t memoEnabled = (memoState != 0) && !altSpecified;
+
+	// fingerprint the rule array and higher state table so a rule change in place invalidates the saved state
+	uint32_t memoRuleHash = 0, memoNextHash = 0;
+	if (memoEnabled) {
+		v128_t h = wasm_u8x16_splat(0);
+		for (uint32_t i = 0; i < 256; i += 16) {
+			h = wasm_i32x4_add(wasm_i32x4_mul(h, wasm_i32x4_splat(0x01000193)), wasm_v128_load(ruleArray8 + i));
+		}
+		memoRuleHash = wasm_i32x4_extract_lane(h, 0) ^ (wasm_i32x4_extract_lane(h, 1) * 3) ^ (wasm_i32x4_extract_lane(h, 2) * 5) ^ (wasm_i32x4_extract_lane(h, 3) * 7);
+		h = wasm_i32x4_add(wasm_i32x4_mul(wasm_v128_load(nextStateInvestigator), wasm_i32x4_splat(0x01000193)), wasm_v128_load(nextStateInvestigator + 16));
+		memoNextHash = wasm_i32x4_extract_lane(h, 0) ^ (wasm_i32x4_extract_lane(h, 1) * 3) ^ (wasm_i32x4_extract_lane(h, 2) * 5) ^ (wasm_i32x4_extract_lane(h, 3) * 7);
+	}
+	const uint32_t numTiles = tileRows * tileCols;
+	uint32_t *const memoTile = memoState + 8;
+	const uint32_t memoWant = counter + 1;
+	const uint32_t memoStaleBit = 0x80000000;
+
+	if (memoEnabled) {
+		// invalidate everything if this is not the generation after the last one processed, or the rule or grid changed
+		if (memoState[0] != counter || memoState[1] != (uint32_t)ruleArray8 || memoState[2] != (uint32_t)nextStateInvestigator || memoState[3] != 13 || memoState[6] != memoRuleHash || memoState[7] != memoNextHash || memoState[4] != width || memoState[5] != height) {
+			memset(memoTile, 0, numTiles * 2 * sizeof(*memoTile));
+			memoState[1] = (uint32_t)ruleArray8;
+			memoState[2] = (uint32_t)nextStateInvestigator;
+			memoState[3] = 13;
+			memoState[6] = memoRuleHash;
+			memoState[7] = memoNextHash;
+			memoState[4] = width;
+			memoState[5] = height;
+		}
+	}
 
 	// grid
 	uint8_t *grid = nextColourGrid;
 	uint8_t *nextGrid = colourGrid;
 	uint16_t *tileGrid = nextTileGrid16;
 	uint16_t *nextTileGrid = tileGrid16;
-	uint8_t* ruleArray = ruleArray8;
+	uint8_t *ruleArray = ruleArray8;
 
 	// select the correct grid
 	if (counter & 1) {
@@ -3673,7 +4730,6 @@ void nextGenerationInvestigatorHex(
 	for (uint32_t th = 0; th < tileRows; th++) {
 		// set initial tile column
 		uint32_t leftX = 0;
-		uint32_t rightX = leftX + xSize;
 
 		// get the colour tile rows
 		uint16_t *tileRow = tileGrid + th * tileGridWidth;
@@ -3722,186 +4778,165 @@ void nextGenerationInvestigatorHex(
 						uint32_t neighbours = 0;
 
 						// process the bottom row of the tile
-						uint32_t y = bottomY;
 						uint32_t rowIndex = 32768;
 
+						// whether the cell to the right of the tile is inside the grid
+						const uint32_t hasEast = (leftX + 16 < width);
+
+						// check whether this tile and its neighbours have valid copies from the previous generation
+						// a neighbour without a valid copy was not processed in the previous generation so was empty
+						const uint32_t tileIndex = th * tileCols + (leftX >> 4);
+						// only look for reuse in tiles that had some last generation, re-checking busy tiles every 8 generations
+						// a neighbour processed last generation without updating its copies is marked stale so the tile can't be checked
+						// the Moore neighbourhood also needs the four diagonal tiles for the corner cells
+						const uint32_t hasWest = (leftX > 0);
+						const uint32_t hasBelow = (th > 0);
+						const uint32_t hasAbove = (th < tileRows - 1);
+						const uint32_t belowStamp = hasBelow ? memoTile[(tileIndex - tileCols) << 1] : 0;
+						const uint32_t aboveStamp = hasAbove ? memoTile[(tileIndex + tileCols) << 1] : 0;
+						const uint32_t leftStamp = hasWest ? memoTile[(tileIndex - 1) << 1] : 0;
+						const uint32_t rightStamp = hasEast ? memoTile[(tileIndex + 1) << 1] : 0;
+						const uint32_t belowLeftStamp = (hasBelow && hasWest) ? memoTile[(tileIndex - tileCols - 1) << 1] : 0;
+						const uint32_t belowRightStamp = (hasBelow && hasEast) ? memoTile[(tileIndex - tileCols + 1) << 1] : 0;
+						const uint32_t aboveLeftStamp = (hasAbove && hasWest) ? memoTile[(tileIndex + tileCols - 1) << 1] : 0;
+						const uint32_t aboveRightStamp = (hasAbove && hasEast) ? memoTile[(tileIndex + tileCols + 1) << 1] : 0;
+						const uint32_t memoStale = memoWant | memoStaleBit;
+						const uint32_t memoOK = memoEnabled && memoTile[tileIndex << 1] == memoWant && ((memoTile[(tileIndex << 1) + 1] >> 1) || (counter & 7) == 0)
+							&& belowStamp != memoStale && aboveStamp != memoStale && leftStamp != memoStale && rightStamp != memoStale
+							&& belowLeftStamp != memoStale && belowRightStamp != memoStale && aboveLeftStamp != memoStale && aboveRightStamp != memoStale;
+						const uint32_t belowOK = memoOK && belowStamp == memoWant;
+						const uint32_t aboveOK = memoOK && aboveStamp == memoWant;
+						const uint32_t leftOK = memoOK && leftStamp == memoWant;
+						const uint32_t rightOK = memoOK && rightStamp == memoWant;
+						const uint32_t belowLeftOK = memoOK && belowLeftStamp == memoWant;
+						const uint32_t belowRightOK = memoOK && belowRightStamp == memoWant;
+						const uint32_t aboveLeftOK = memoOK && aboveLeftStamp == memoWant;
+						const uint32_t aboveRightOK = memoOK && aboveRightStamp == memoWant;
+						uint32_t memoHits = 0;
+						const uint8_t *memoInRow = memoIn + bottomY * colourGridWidth + leftX;
+						const uint8_t *memoOutRow = memoOut + bottomY * colourGridWidth + leftX;
+
 						// process each row of the tile
-						uint8_t *gridRow1 = grid + bottomY * colourGridWidth;
-						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth;
+						const uint8_t *gridRow1 = grid + bottomY * colourGridWidth + leftX;
+						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth + leftX;
 
-						while (y < topY) {
-							uint8_t *gridRow0 = blankColourRow;
-							uint8_t *gridRow2 = blankColourRow;
+						// blank row aligned with this tile so the corner cells can be read at the grid edges
+						const uint8_t *blankRow = blankColourRow + leftX;
 
-							// deal with bottom row of the grid
-							if (y > 0) {
-								gridRow0 = gridRow1 - colourGridWidth;
+						for (uint32_t y = bottomY, r = 0; y < topY; y++, r++) {
+							// get the rows above and below handling the grid edges
+							const uint8_t *gridRow0 = (y > 0) ? gridRow1 - colourGridWidth : blankRow;
+							const uint8_t *gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankRow;
+
+							// get the 16 cells in this row and the rows above and below
+							const v128_t origCellsVec = wasm_v128_load(gridRow1);
+							const v128_t aboveCellsVec = wasm_v128_load(gridRow0);
+							const v128_t belowCellsVec = wasm_v128_load(gridRow2);
+
+							// get the cells either side of the three rows
+							const uint32_t westCell = hasWest ? gridRow1[-1] : 0;
+							const uint32_t eastCell = hasEast ? gridRow1[16] : 0;
+							const uint32_t aboveWestCell = hasWest ? gridRow0[-1] : 0;
+							const uint32_t aboveEastCell = hasEast ? gridRow0[16] : 0;
+							const uint32_t belowWestCell = hasWest ? gridRow2[-1] : 0;
+							const uint32_t belowEastCell = hasEast ? gridRow2[16] : 0;
+							const uint32_t edgeCells = westCell | eastCell | aboveWestCell | aboveEastCell | belowWestCell | belowEastCell;
+
+							// check whether the neighbourhood is unchanged since the previous generation
+							uint32_t memoHit = 0;
+							if (memoOK) {
+								const v128_t prevAboveVec = (r > 0 || belowOK) ? wasm_v128_load(memoInRow - colourGridWidth) : zeroVec;
+								const v128_t prevBelowVec = (r < 15 || aboveOK) ? wasm_v128_load(memoInRow + colourGridWidth) : zeroVec;
+								const v128_t prevCellsVec = wasm_v128_load(memoInRow);
+								const uint32_t prevWest = leftOK ? memoInRow[-1] : 0;
+								const uint32_t prevEast = rightOK ? memoInRow[16] : 0;
+								const uint32_t prevAboveWest = ((r > 0) ? leftOK : belowLeftOK) ? memoInRow[-(int32_t)colourGridWidth - 1] : 0;
+								const uint32_t prevAboveEast = ((r > 0) ? rightOK : belowRightOK) ? memoInRow[-(int32_t)colourGridWidth + 16] : 0;
+								const uint32_t prevBelowWest = ((r < 15) ? leftOK : aboveLeftOK) ? memoInRow[colourGridWidth - 1] : 0;
+								const uint32_t prevBelowEast = ((r < 15) ? rightOK : aboveRightOK) ? memoInRow[colourGridWidth + 16] : 0;
+
+								const v128_t sameVec = wasm_v128_and(wasm_v128_and(wasm_i8x16_eq(aboveCellsVec, prevAboveVec), wasm_i8x16_eq(origCellsVec, prevCellsVec)), wasm_i8x16_eq(belowCellsVec, prevBelowVec));
+								memoHit = wasm_i8x16_all_true(sameVec) && westCell == prevWest && eastCell == prevEast
+									&& aboveWestCell == prevAboveWest && aboveEastCell == prevAboveEast && belowWestCell == prevBelowWest && belowEastCell == prevBelowEast;
 							}
-							// deal with top row of the grid
-							if (y < height - 1) {
-								gridRow2 = gridRow1 + colourGridWidth;
-							}
 
-							// column index
-							uint32_t colIndex = 32768;
-
-							// process each column in the row
-							uint32_t x = leftX;
-
-							// get initial neighbours
-							if (x == 0) {
-								c = 0;
-								n = 0;
+							if (!memoHit && skipEmpty && !(edgeCells || wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec)))) {
+								// every cell's neighbourhood is all zero so every next state is zero
+								// there are no births, deaths or population and no occupancy to record
+								wasm_v128_store(nextRow, zeroVec);
 							} else {
-								c = *(gridRow1 + x - 1);
-								n = *(gridRow0 + x - 1);
-							}
-							se = *(gridRow2 + x);
-							e = *(gridRow1 + x);
+								v128_t newCellsVec;
 
-							while (x < rightX - 1) {
-								// shift neighbourhood left
-								nw = n;
-								n = *(gridRow0 + x);
-								w = c;
-								c = e;
-								e = *(gridRow1 + x + 1);
-								s = se;
-								se = *(gridRow2 + x + 1);
-
-								// check for higher states
-								uint32_t state;
-
-								if (c >= 2) {
-									state = nextStateInvestigator[c];
+								if (memoHit) {
+									// neighbourhood unchanged so the next states are the same as last time
+									newCellsVec = wasm_v128_load(memoOutRow);
+									wasm_v128_store(nextRow, newCellsVec);
+									memoHits++;
 								} else {
-									// typemask has a bit set per state in the neighbouring cells
-									typeMask = (1 << nw) | (1 << n) | (1 << w) | (1 << e) | (1 << s) | (1 << se);
+									// compute the next state for each of the 16 cells
+									// (ne is only used to shift into n since the hexagonal neighbourhood has no ne or sw)
+									uint32_t nw = aboveWestCell, n = gridRow0[0];
+									uint32_t w = westCell, c = gridRow1[0];
+									uint32_t s = gridRow2[0];
 
-									// check for all cells dead
-									if (typeMask == 1 && c == 0) {
-										state = 0;
-									} else {
-										if (typeMask & (c ? deadForcer : birthForcer)) {
-											state = 1 - c;
-										} else {
-											if (!c && (typeMask & requireState1) && !(typeMask & 2)) {
-												state = 0;
-											} else {
-												uint32_t treat = c ? treatIfAlive : treatIfDead;
-												state = ruleArray[
-														(((treat >> s) & 1) << 7) |
-														(((treat >> se) & 1) << 6) |
-														(((treat >> w) & 1) << 5) |
-														(c << 4) |
-														(((treat >> e) & 1) << 3) |
-														(((treat >> nw) & 1) << 2) |
-														(((treat >> n) & 1) << 1)];
-											}
-										}
+									for (uint32_t i = 0; i < 16; i++) {
+										const uint32_t ne = (i < 15) ? gridRow0[i + 1] : aboveEastCell;
+										const uint32_t e = (i < 15) ? gridRow1[i + 1] : eastCell;
+										const uint32_t se = (i < 15) ? gridRow2[i + 1] : belowEastCell;
+										nextRow[i] = investigatorCellHex(ruleArray, nextStateInvestigator, c, nw, n, w, e, s, se);
+
+										// shift neighbourhood left
+										nw = n;
+										n = ne;
+										w = c;
+										c = e;
+										s = se;
 									}
+
+									// load new row
+									newCellsVec = wasm_v128_load(nextRow);
 								}
 
-								// check if state is alive
-								*(nextRow + x) = state;
-								oldCellWasAlive = c ? 1 : 0;
-								if (state > 0) {
-									population++;
+								// get original alive cells
+								v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+								uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
 
-									// update births
-									births += 1 - oldCellWasAlive;
-								} else {
-									// update deaths
-									deaths += oldCellWasAlive;
-								}
+								// get new alive cells
+								v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+								uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
 
-								// update tile occupancy
-								if (state > 0) {
-									rowOccupied |= rowIndex;
-									colOccupied |= colIndex;
-								}
+								// update births and deaths
+								births += __builtin_popcount(newAlive & ~origAlive);
+								deaths += __builtin_popcount(origAlive & ~newAlive);
+
+								// get new alive cells in correct order
+								newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+								newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+								// update population
+								population += __builtin_popcount(newAlive);
 
 								// check if any cell was alive in the source
-								anyAlive |= c;
+								anyAlive |= origAlive;
 
-								// next column
-								colIndex >>= 1;
-								x++;
-							}
-
-							// handle right edge
-							nw = n;
-							n = *(gridRow0 + x);
-							w = c;
-							c = e;
-							s = se;
-							if (x == width - 1) {
-								e = 0;
-								se = 0;
-							} else {
-								e = *(gridRow1 + x + 1);
-								se = *(gridRow2 + x + 1);
-							}
-
-							// check for higher states
-							uint32_t state = 0;
-							if (c >= 2) {
-								state = nextStateInvestigator[c];
-							} else {
-								// typemask has a bit set per state in the neighbouring cells
-								typeMask = (1 << nw) | (1 << n) | (1 << w) | (1 << e) | (1 << s) | (1 << se);
-
-								// check for all cells dead
-								if (typeMask == 1 && c == 0) {
-									state = 0;
-								} else {
-									if (typeMask & (c ? deadForcer : birthForcer)) {
-										state = 1 - c;
-									} else {
-										if (!c && (typeMask & requireState1) && !(typeMask & 2)) {
-											state = 0;
-										} else {
-											uint32_t treat = c ? treatIfAlive : treatIfDead;
-											state = ruleArray[
-													(((treat >> s) & 1) << 7) |
-													(((treat >> se) & 1) << 6) |
-													(((treat >> w) & 1) << 5) |
-													(c << 4) |
-													(((treat >> e) & 1) << 3) |
-													(((treat >> nw) & 1) << 2) |
-													(((treat >> n) & 1) << 1)];
-										}
-									}
+								if (newAlive) {
+									colOccupied |= newAlive;
+									rowOccupied |= rowIndex;
 								}
 							}
 
-							// check if state is alive
-							*(nextRow + x) = state;
-							oldCellWasAlive = c ? 1 : 0;
-							if (state > 0) {
-								population++;
-
-								// update births
-								births += 1 - oldCellWasAlive;
-							} else {
-								// update death
-								deaths += oldCellWasAlive;
-							}
-
-							// update tile occupancy
-							if (state > 0) {
-								rowOccupied |= rowIndex;
-								colOccupied |= colIndex;
-							}
-
-							// check if any cell was alive in the source
-							anyAlive |= c;
-
 							// next row
-							y++;
 							rowIndex >>= 1;
 							gridRow1 += colourGridWidth;
 							nextRow += colourGridWidth;
+							memoInRow += colourGridWidth;
+							memoOutRow += colourGridWidth;
+						}
+
+						// save the number of segments reused and flag whether this tile's copies need updating at the end of the generation
+						// (they can't be updated now since neighbouring tiles still need the previous generation's copies)
+						if (memoEnabled) {
+							memoTile[(tileIndex << 1) + 1] = (memoHits << 1) | (memoHits != 16);
 						}
 
 						// update the column and row occupied cells
@@ -4036,7 +5071,6 @@ void nextGenerationInvestigatorHex(
 
 					// next tile columns
 					leftX += xSize;
-					rightX += xSize;
 				}
 
 				// save the tile groups
@@ -4050,7 +5084,6 @@ void nextGenerationInvestigatorHex(
 			} else {
 				// skip tile set
 				leftX += xSize << 4;
-				rightX += xSize << 4;
 			}
 
 			// update tiles where all cells died
@@ -4064,6 +5097,61 @@ void nextGenerationInvestigatorHex(
 
 	// clear the blank tile row since it may have been written to at top and bottom
 	memset(blankTileRow, 0, blankTileRowWidth * sizeof(*blankTileRow));
+
+	// update the private copies for the tiles processed this generation
+	// this must happen before the source tiles that died are cleared
+	if (memoEnabled) {
+		const uint32_t memoStamp = counter + 2;
+		uint32_t memoBottomY = 0;
+
+		for (uint32_t th = 0; th < tileRows; th++) {
+			const uint16_t *tileRow = tileGrid + th * tileGridWidth;
+
+			for (uint32_t tw = 0; tw < tileCols16; tw++) {
+				uint32_t tiles = tileRow[tw];
+
+				while (tiles) {
+					const uint32_t bit = 31 - __builtin_clz(tiles);
+					tiles &= ~(1 << bit);
+
+					const uint32_t leftX = ((tw << 4) + (15 - bit)) * xSize;
+					const uint32_t tileIndex = th * tileCols + (leftX >> 4);
+
+					// copy the input and output if any segment was not reused
+					// tiles with no reuse only update their copies on the generation before they are re-checked
+					const uint32_t flags = memoTile[(tileIndex << 1) + 1];
+					uint32_t stamp = memoStamp;
+
+					if ((flags >> 1) == 0 && (counter & 7) != 7) {
+						// mark the copies stale
+						stamp |= memoStaleBit;
+					} else if (flags & 1) {
+						const uint32_t offset = memoBottomY * colourGridWidth + leftX;
+						const uint8_t *src = grid + offset;
+						const uint8_t *dest = nextGrid + offset;
+						uint8_t *mIn = memoIn + offset;
+						uint8_t *mOut = memoOut + offset;
+
+						for (uint32_t y = 0; y < ySize; y++) {
+							wasm_v128_store(mIn, wasm_v128_load(src));
+							wasm_v128_store(mOut, wasm_v128_load(dest));
+							src += colourGridWidth;
+							dest += colourGridWidth;
+							mIn += colourGridWidth;
+							mOut += colourGridWidth;
+						}
+					}
+
+					// mark the copies as valid (or stale) for the next generation
+					memoTile[tileIndex << 1] = stamp;
+				}
+			}
+
+			memoBottomY += ySize;
+		}
+
+		memoState[0] = counter + 1;
+	}
 
 	// clear tiles in source that died
 	clearTilesThatDied(grid, colourGridWidth, diedGrid, tileRows, tileGridWidth, xSize, ySize, tileCols16);
@@ -4082,6 +5170,44 @@ void nextGenerationInvestigatorHex(
 	shared = updateBoundingBox(columnOccupied16, columnOccupiedWidth, rowOccupied16, rowOccupiedWidth, width, height, shared);
 }
 
+
+// compute the next state of one cell for the Investigator rule with von Neumann neighbourhood
+static inline uint32_t investigatorCellVN(const uint8_t *const ruleArray, const uint8_t *const nextStateInvestigator, const uint32_t c, const uint32_t n, const uint32_t w, const uint32_t e, const uint32_t s) {
+	const uint32_t deadForcer = (1 << 2) | (1 << 3) | (1 << 6) | (1 << 7) | (1 << 14) | (1 << 16);
+	const uint32_t birthForcer = (1 << 8) | (1 << 9) | (1 << 12) | (1 << 13) | (1 << 14);
+	const uint32_t requireState1 = (1 << 15) | (1 << 16);
+	const uint32_t treatIfDead = (1 << 1) | (1 << 2) | (1 << 4) | (1 << 6) | (1 << 8) | (1 << 10) | (1 << 12) | (1 << 15) |  (1 << 16) | (1 << 17) | (1 << 19);
+	const uint32_t treatIfAlive = treatIfDead ^ ((1 << 17) | (1 << 18) | (1 << 19) | (1 << 20));
+
+	// check for higher states
+	if (c >= 2) {
+		return nextStateInvestigator[c];
+	}
+
+	// typemask has a bit set per state in the neighbouring cells
+	const uint32_t typeMask = (1 << n) | (1 << w) | (1 << e) | (1 << s);
+
+	// check for all cells dead
+	if (typeMask == 1 && c == 0) {
+		return 0;
+	}
+
+	if (typeMask & (c ? deadForcer : birthForcer)) {
+		return 1 - c;
+	}
+
+	if (!c && (typeMask & requireState1) && !(typeMask & 2)) {
+		return 0;
+	}
+
+	const uint32_t treat = c ? treatIfAlive : treatIfDead;
+	return ruleArray[
+				(((treat >> s) & 1) << 7) |
+				(((treat >> w) & 1) << 5) |
+				(c << 4) |
+				(((treat >> e) & 1) << 3) |
+				(((treat >> n) & 1) << 1)];
+}
 
 EMSCRIPTEN_KEEPALIVE
 // compute Investigator rule next generation for von Neumann neighbourhood
@@ -4120,11 +5246,11 @@ void nextGenerationInvestigatorVN(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const memoIn,
+	uint8_t *const memoOut,
+	uint32_t *const memoState
 ) {
-	uint32_t typeMask;
-	uint32_t n, w, c, s, e;
-
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
 
@@ -4134,22 +5260,61 @@ void nextGenerationInvestigatorVN(
 	// tile columns in 16 bit values
 	const uint32_t tileCols16 = tileCols >> 4;
 
-	// flags if cells are alive
-	uint32_t oldCellWasAlive = 0;
-
 	// constants
-	const uint32_t deadForcer = (1 << 2) | (1 << 3) | (1 << 6) | (1 << 7) | (1 << 14) | (1 << 16);
-	const uint32_t birthForcer = (1 << 8) | (1 << 9) | (1 << 12) | (1 << 13) | (1 << 14);
-	const uint32_t requireState1 = (1 << 15) | (1 << 16);
-	const uint32_t treatIfDead = (1 << 1) | (1 << 2) | (1 << 4) | (1 << 6) | (1 << 8) | (1 << 10) | (1 << 12) | (1 << 15) |  (1 << 16) | (1 << 17) | (1 << 19);
-	const uint32_t treatIfAlive = treatIfDead ^ ((1 << 17) | (1 << 18) | (1 << 19) | (1 << 20));
+	const v128_t zeroVec = wasm_u8x16_splat(0);
+	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+
+	// next state of a cell whose von Neumann neighbourhood is entirely state 0
+	// if this is 0 then any 16 cell row segment with no non-zero cells in or around it can be skipped
+	const uint32_t zeroState = 0;
+	const uint32_t skipEmpty = (zeroState == 0);
+
+
+	// unchanged neighbourhood reuse
+	// memoIn and memoOut are private copies (same layout as the colour grid) of the input and output of each tile
+	// the last time it was processed, memoState holds a header followed by two words per tile: a stamp, and the number
+	// of segments reused last generation shifted left one with bit 0 set if the copies need updating
+	// a tile's copies are only used if it was processed in the immediately previous generation, and a 16 cell
+	// segment's previous output is only reused if its whole von Neumann neighbourhood is byte identical to last time
+	// header: [0] expected counter, [1] ruleArray8, [2] nextStateInvestigator, [3] neighbourhood, [4] width, [5] height, [6] rule hash, [7] state table hash
+	const uint32_t memoEnabled = (memoState != 0) && !altSpecified;
+
+	// fingerprint the rule array and higher state table so a rule change in place invalidates the saved state
+	uint32_t memoRuleHash = 0, memoNextHash = 0;
+	if (memoEnabled) {
+		v128_t h = wasm_u8x16_splat(0);
+		for (uint32_t i = 0; i < 256; i += 16) {
+			h = wasm_i32x4_add(wasm_i32x4_mul(h, wasm_i32x4_splat(0x01000193)), wasm_v128_load(ruleArray8 + i));
+		}
+		memoRuleHash = wasm_i32x4_extract_lane(h, 0) ^ (wasm_i32x4_extract_lane(h, 1) * 3) ^ (wasm_i32x4_extract_lane(h, 2) * 5) ^ (wasm_i32x4_extract_lane(h, 3) * 7);
+		h = wasm_i32x4_add(wasm_i32x4_mul(wasm_v128_load(nextStateInvestigator), wasm_i32x4_splat(0x01000193)), wasm_v128_load(nextStateInvestigator + 16));
+		memoNextHash = wasm_i32x4_extract_lane(h, 0) ^ (wasm_i32x4_extract_lane(h, 1) * 3) ^ (wasm_i32x4_extract_lane(h, 2) * 5) ^ (wasm_i32x4_extract_lane(h, 3) * 7);
+	}
+	const uint32_t numTiles = tileRows * tileCols;
+	uint32_t *const memoTile = memoState + 8;
+	const uint32_t memoWant = counter + 1;
+	const uint32_t memoStaleBit = 0x80000000;
+
+	if (memoEnabled) {
+		// invalidate everything if this is not the generation after the last one processed, or the rule or grid changed
+		if (memoState[0] != counter || memoState[1] != (uint32_t)ruleArray8 || memoState[2] != (uint32_t)nextStateInvestigator || memoState[3] != 11 || memoState[6] != memoRuleHash || memoState[7] != memoNextHash || memoState[4] != width || memoState[5] != height) {
+			memset(memoTile, 0, numTiles * 2 * sizeof(*memoTile));
+			memoState[1] = (uint32_t)ruleArray8;
+			memoState[2] = (uint32_t)nextStateInvestigator;
+			memoState[3] = 11;
+			memoState[6] = memoRuleHash;
+			memoState[7] = memoNextHash;
+			memoState[4] = width;
+			memoState[5] = height;
+		}
+	}
 
 	// grid
 	uint8_t *grid = nextColourGrid;
 	uint8_t *nextGrid = colourGrid;
 	uint16_t *tileGrid = nextTileGrid16;
 	uint16_t *nextTileGrid = tileGrid16;
-	uint8_t* ruleArray = ruleArray8;
+	uint8_t *ruleArray = ruleArray8;
 
 	// select the correct grid
 	if (counter & 1) {
@@ -4179,7 +5344,6 @@ void nextGenerationInvestigatorVN(
 	for (uint32_t th = 0; th < tileRows; th++) {
 		// set initial tile column
 		uint32_t leftX = 0;
-		uint32_t rightX = leftX + xSize;
 
 		// get the colour tile rows
 		uint16_t *tileRow = tileGrid + th * tileGridWidth;
@@ -4228,174 +5392,130 @@ void nextGenerationInvestigatorVN(
 						uint32_t neighbours = 0;
 
 						// process the bottom row of the tile
-						uint32_t y = bottomY;
 						uint32_t rowIndex = 32768;
 
+						// whether the cell to the right of the tile is inside the grid
+						const uint32_t hasEast = (leftX + 16 < width);
+
+						// check whether this tile and its neighbours have valid copies from the previous generation
+						// a neighbour without a valid copy was not processed in the previous generation so was empty
+						const uint32_t tileIndex = th * tileCols + (leftX >> 4);
+						// only look for reuse in tiles that had some last generation, re-checking busy tiles every 8 generations
+						// a neighbour processed last generation without updating its copies is marked stale so the tile can't be checked
+						const uint32_t belowStamp = (th > 0) ? memoTile[(tileIndex - tileCols) << 1] : 0;
+						const uint32_t aboveStamp = (th < tileRows - 1) ? memoTile[(tileIndex + tileCols) << 1] : 0;
+						const uint32_t leftStamp = (leftX > 0) ? memoTile[(tileIndex - 1) << 1] : 0;
+						const uint32_t rightStamp = hasEast ? memoTile[(tileIndex + 1) << 1] : 0;
+						const uint32_t memoStale = memoWant | memoStaleBit;
+						const uint32_t memoOK = memoEnabled && memoTile[tileIndex << 1] == memoWant && ((memoTile[(tileIndex << 1) + 1] >> 1) || (counter & 7) == 0)
+							&& belowStamp != memoStale && aboveStamp != memoStale && leftStamp != memoStale && rightStamp != memoStale;
+						const uint32_t belowOK = memoOK && belowStamp == memoWant;
+						const uint32_t aboveOK = memoOK && aboveStamp == memoWant;
+						const uint32_t leftOK = memoOK && leftStamp == memoWant;
+						const uint32_t rightOK = memoOK && rightStamp == memoWant;
+						uint32_t memoHits = 0;
+						const uint8_t *memoInRow = memoIn + bottomY * colourGridWidth + leftX;
+						const uint8_t *memoOutRow = memoOut + bottomY * colourGridWidth + leftX;
+
 						// process each row of the tile
-						uint8_t *gridRow1 = grid + bottomY * colourGridWidth;
-						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth;
+						const uint8_t *gridRow1 = grid + bottomY * colourGridWidth + leftX;
+						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth + leftX;
 
-						while (y < topY) {
-							uint8_t *gridRow0 = blankColourRow;
-							uint8_t *gridRow2 = blankColourRow;
+						for (uint32_t y = bottomY, r = 0; y < topY; y++, r++) {
+							// get the rows above and below handling the grid edges
+							const uint8_t *gridRow0 = (y > 0) ? gridRow1 - colourGridWidth : blankColourRow;
+							const uint8_t *gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankColourRow;
 
-							// deal with bottom row of the grid
-							if (y > 0) {
-								gridRow0 = gridRow1 - colourGridWidth;
+							// get the 16 cells in this row and the rows above and below
+							const v128_t origCellsVec = wasm_v128_load(gridRow1);
+							const v128_t aboveCellsVec = wasm_v128_load(gridRow0);
+							const v128_t belowCellsVec = wasm_v128_load(gridRow2);
+
+							// get the cells either side of the row
+							const uint32_t westCell = leftX ? gridRow1[-1] : 0;
+							const uint32_t eastCell = hasEast ? gridRow1[16] : 0;
+
+							// check whether the neighbourhood is unchanged since the previous generation
+							uint32_t memoHit = 0;
+							if (memoOK) {
+								const v128_t prevAboveVec = (r > 0 || belowOK) ? wasm_v128_load(memoInRow - colourGridWidth) : zeroVec;
+								const v128_t prevBelowVec = (r < 15 || aboveOK) ? wasm_v128_load(memoInRow + colourGridWidth) : zeroVec;
+								const v128_t prevCellsVec = wasm_v128_load(memoInRow);
+								const uint32_t prevWest = leftOK ? memoInRow[-1] : 0;
+								const uint32_t prevEast = rightOK ? memoInRow[16] : 0;
+
+								const v128_t sameVec = wasm_v128_and(wasm_v128_and(wasm_i8x16_eq(aboveCellsVec, prevAboveVec), wasm_i8x16_eq(origCellsVec, prevCellsVec)), wasm_i8x16_eq(belowCellsVec, prevBelowVec));
+								memoHit = wasm_i8x16_all_true(sameVec) && westCell == prevWest && eastCell == prevEast;
 							}
-							// deal with top row of the grid
-							if (y < height - 1) {
-								gridRow2 = gridRow1 + colourGridWidth;
-							}
 
-							// column index
-							uint32_t colIndex = 32768;
-
-							// process each column in the row
-							uint32_t x = leftX;
-
-							// get initial neighbours
-							if (x == 0) {
-								c = 0;
+							if (!memoHit && skipEmpty && !((westCell | eastCell) || wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec)))) {
+								// every cell's neighbourhood is all zero so every next state is zero
+								// there are no births, deaths or population and no occupancy to record
+								wasm_v128_store(nextRow, zeroVec);
 							} else {
-								c = *(gridRow1 + x - 1);
-							}
-							e = *(gridRow1 + x);
+								v128_t newCellsVec;
 
-							while (x < rightX - 1) {
-								// shift neighbourhood left
-								n = *(gridRow0 + x);
-								w = c;
-								c = e;
-								e = *(gridRow1 + x + 1);
-								s = *(gridRow2 + x);
-
-								// check for higher states
-								uint32_t state;
-
-								if (c >= 2) {
-									state = nextStateInvestigator[c];
+								if (memoHit) {
+									// neighbourhood unchanged so the next states are the same as last time
+									newCellsVec = wasm_v128_load(memoOutRow);
+									wasm_v128_store(nextRow, newCellsVec);
+									memoHits++;
 								} else {
-									// typemask has a bit set per state in the neighbouring cells
-									typeMask = (1 << n) | (1 << w) | (1 << e) | (1 << s);
+									// compute the next state for each of the 16 cells
+									uint32_t w = westCell;
+									uint32_t c = gridRow1[0];
 
-									// check for all cells dead
-									if (typeMask == 1 && c == 0) {
-										state = 0;
-									} else {
-										if (typeMask & (c ? deadForcer : birthForcer)) {
-											state = 1 - c;
-										} else {
-											if (!c && (typeMask & requireState1) && !(typeMask & 2)) {
-												state = 0;
-											} else {
-												uint32_t treat = c ? treatIfAlive : treatIfDead;
-												state = ruleArray[
-														(((treat >> s) & 1) << 7) |
-														(((treat >> w) & 1) << 5) |
-														(c << 4) |
-														(((treat >> e) & 1) << 3) |
-														(((treat >> n) & 1) << 1)];
-											}
-										}
+									for (uint32_t i = 0; i < 16; i++) {
+										const uint32_t e = (i < 15) ? gridRow1[i + 1] : eastCell;
+										nextRow[i] = investigatorCellVN(ruleArray, nextStateInvestigator, c, gridRow0[i], w, e, gridRow2[i]);
+										w = c;
+										c = e;
 									}
+
+									// load new row
+									newCellsVec = wasm_v128_load(nextRow);
 								}
 
-								// check if state is alive
-								*(nextRow + x) = state;
-								oldCellWasAlive = c ? 1 : 0;
-								if (state > 0) {
-									population++;
+								// get original alive cells
+								v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+								uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
 
-									// update births
-									births += 1 - oldCellWasAlive;
-								} else {
-									// update deaths
-									deaths += oldCellWasAlive;
-								}
+								// get new alive cells
+								v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+								uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
 
-								// update tile occupancy
-								if (state > 0) {
-									rowOccupied |= rowIndex;
-									colOccupied |= colIndex;
-								}
+								// update births and deaths
+								births += __builtin_popcount(newAlive & ~origAlive);
+								deaths += __builtin_popcount(origAlive & ~newAlive);
+
+								// get new alive cells in correct order
+								newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+								newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+								// update population
+								population += __builtin_popcount(newAlive);
 
 								// check if any cell was alive in the source
-								anyAlive |= c;
+								anyAlive |= origAlive;
 
-								// next column
-								colIndex >>= 1;
-								x++;
-							}
-
-							// handle right edge
-							n = *(gridRow0 + x);
-							w = c;
-							c = e;
-							if (x == width - 1) {
-								e = 0;
-							} else {
-								e = *(gridRow1 + x + 1);
-							}
-							s = *(gridRow2 + x);
-
-							// check for higher states
-							uint32_t state = 0;
-							if (c >= 2) {
-								state = nextStateInvestigator[c];
-							} else {
-								// typemask has a bit set per state in the neighbouring cells
-								typeMask = (1 << n) | (1 << w) | (1 << e) | (1 << s);
-
-								// check for all cells dead
-								if (typeMask == 1 && c == 0) {
-									state = 0;
-								} else {
-									if (typeMask & (c ? deadForcer : birthForcer)) {
-										state = 1 - c;
-									} else {
-										if (!c && (typeMask & requireState1) && !(typeMask & 2)) {
-											state = 0;
-										} else {
-											uint32_t treat = c ? treatIfAlive : treatIfDead;
-											state = ruleArray[
-													(((treat >> s) & 1) << 7) |
-													(((treat >> w) & 1) << 5) |
-													(c << 4) |
-													(((treat >> e) & 1) << 3) |
-													(((treat >> n) & 1) << 1)];
-										}
-									}
+								if (newAlive) {
+									colOccupied |= newAlive;
+									rowOccupied |= rowIndex;
 								}
 							}
 
-							// check if state is alive
-							*(nextRow + x) = state;
-							oldCellWasAlive = c ? 1 : 0;
-							if (state > 0) {
-								population++;
-
-								// update births
-								births += 1 - oldCellWasAlive;
-							} else {
-								// update death
-								deaths += oldCellWasAlive;
-							}
-
-							// update tile occupancy
-							if (state > 0) {
-								rowOccupied |= rowIndex;
-								colOccupied |= colIndex;
-							}
-
-							// check if any cell was alive in the source
-							anyAlive |= c;
-
 							// next row
-							y++;
 							rowIndex >>= 1;
 							gridRow1 += colourGridWidth;
 							nextRow += colourGridWidth;
+							memoInRow += colourGridWidth;
+							memoOutRow += colourGridWidth;
+						}
+
+						// save the number of segments reused and flag whether this tile's copies need updating at the end of the generation
+						// (they can't be updated now since neighbouring tiles still need the previous generation's copies)
+						if (memoEnabled) {
+							memoTile[(tileIndex << 1) + 1] = (memoHits << 1) | (memoHits != 16);
 						}
 
 						// update the column and row occupied cells
@@ -4530,7 +5650,6 @@ void nextGenerationInvestigatorVN(
 
 					// next tile columns
 					leftX += xSize;
-					rightX += xSize;
 				}
 
 				// save the tile groups
@@ -4544,7 +5663,6 @@ void nextGenerationInvestigatorVN(
 			} else {
 				// skip tile set
 				leftX += xSize << 4;
-				rightX += xSize << 4;
 			}
 
 			// update tiles where all cells died
@@ -4558,6 +5676,61 @@ void nextGenerationInvestigatorVN(
 
 	// clear the blank tile row since it may have been written to at top and bottom
 	memset(blankTileRow, 0, blankTileRowWidth * sizeof(*blankTileRow));
+
+	// update the private copies for the tiles processed this generation
+	// this must happen before the source tiles that died are cleared
+	if (memoEnabled) {
+		const uint32_t memoStamp = counter + 2;
+		uint32_t memoBottomY = 0;
+
+		for (uint32_t th = 0; th < tileRows; th++) {
+			const uint16_t *tileRow = tileGrid + th * tileGridWidth;
+
+			for (uint32_t tw = 0; tw < tileCols16; tw++) {
+				uint32_t tiles = tileRow[tw];
+
+				while (tiles) {
+					const uint32_t bit = 31 - __builtin_clz(tiles);
+					tiles &= ~(1 << bit);
+
+					const uint32_t leftX = ((tw << 4) + (15 - bit)) * xSize;
+					const uint32_t tileIndex = th * tileCols + (leftX >> 4);
+
+					// copy the input and output if any segment was not reused
+					// tiles with no reuse only update their copies on the generation before they are re-checked
+					const uint32_t flags = memoTile[(tileIndex << 1) + 1];
+					uint32_t stamp = memoStamp;
+
+					if ((flags >> 1) == 0 && (counter & 7) != 7) {
+						// mark the copies stale
+						stamp |= memoStaleBit;
+					} else if (flags & 1) {
+						const uint32_t offset = memoBottomY * colourGridWidth + leftX;
+						const uint8_t *src = grid + offset;
+						const uint8_t *dest = nextGrid + offset;
+						uint8_t *mIn = memoIn + offset;
+						uint8_t *mOut = memoOut + offset;
+
+						for (uint32_t y = 0; y < ySize; y++) {
+							wasm_v128_store(mIn, wasm_v128_load(src));
+							wasm_v128_store(mOut, wasm_v128_load(dest));
+							src += colourGridWidth;
+							dest += colourGridWidth;
+							mIn += colourGridWidth;
+							mOut += colourGridWidth;
+						}
+					}
+
+					// mark the copies as valid (or stale) for the next generation
+					memoTile[tileIndex << 1] = stamp;
+				}
+			}
+
+			memoBottomY += ySize;
+		}
+
+		memoState[0] = counter + 1;
+	}
 
 	// clear tiles in source that died
 	clearTilesThatDied(grid, colourGridWidth, diedGrid, tileRows, tileGridWidth, xSize, ySize, tileCols16);
@@ -4613,10 +5786,10 @@ void nextGenerationRuleTreeMoore(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const skipDirty,
+	uint32_t *const skipState
 ) {
-	uint8_t n, e, s, w, c, ne, nw, se, sw;
-
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
 
@@ -4629,6 +5802,48 @@ void nextGenerationRuleTreeMoore(
 	// constants
 	const v128_t zeroVec = wasm_u8x16_splat(0);
 	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+
+	// next state of a cell whose Moore neighbourhood is entirely state 0
+	// if this is 0 then any 16 cell row segment with no non-zero cells in or around it can be skipped
+	const uint32_t zeroState = b[a[a[a[a[a[a[a[a[base]]]]]]]]];
+	const uint32_t skipEmpty = (zeroState == 0);
+
+	// change-driven tile skip
+	// a cell's next state depends only on its Moore neighbourhood, so a tile that was processed (or skipped) in the
+	// previous generation, and in which neither its own cells nor any neighbouring cell inside its neighbourhood changed,
+	// cannot change in this generation; the destination buffer then already holds its cells (they are the same as the source)
+	// so nothing is written and its bookkeeping is replayed from a cache
+	// skipDirty: 2 * tileRows * tileCols bytes, two maps used alternately by counter parity; each byte has SKIP_PROCESSED set
+	// if the tile was processed or skipped in the generation that wrote the map and SKIP_DIRTY set if it or a neighbour changed
+	// skipState: SKIP_HEADER words, then SKIP_TILE_WORDS per tile, then SKIP_GROUP_WORDS per 16 tile group
+	// header: [0] expected counter, [1] [2] [3] rule identity, [4] width, [5] height, [6] kernel, [7] rule identity
+	// any change to the grid made outside the iterator must set skipState[0] = 0xffffffff (or mark the affected tiles dirty)
+	const uint32_t numTiles = tileRows * tileCols;
+	const uint8_t *const skipCur = skipDirty + (counter & 1) * numTiles;
+	uint8_t *const skipNext = skipDirty + ((counter & 1) ^ 1) * numTiles;
+	uint32_t *const tileCache = skipState + SKIP_HEADER;
+	uint32_t *const groupCache = tileCache + SKIP_TILE_WORDS * numTiles;
+
+	if (skipState[0] != counter || skipState[1] != (uint32_t)a || skipState[2] != (uint32_t)b || skipState[3] != base
+		|| skipState[4] != width || skipState[5] != height || skipState[6] != 1 || skipState[7] != 0) {
+		// not the generation after the last one processed, or the rule, iterator or grid changed: process every tile
+		memset((uint8_t *)skipCur, SKIP_DIRTY, numTiles);
+		memset(groupCache, 0, tileGridSize * SKIP_GROUP_WORDS * sizeof(*groupCache));
+		skipState[1] = (uint32_t)a;
+		skipState[2] = (uint32_t)b;
+		skipState[3] = base;
+		skipState[4] = width;
+		skipState[5] = height;
+		skipState[6] = 1;
+		skipState[7] = 0;
+	}
+	memset(skipNext, 0, numTiles);
+
+	// lane i of a 16 tile group is tile bit 15 - i
+	const v128_t laneByteVec = wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+	const v128_t laneBitVec = wasm_u8x16_make(128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1);
+	const v128_t processedVec = wasm_u8x16_splat(SKIP_PROCESSED);
+
 
 	// grid
 	uint8_t *grid = nextColourGrid;
@@ -4661,7 +5876,6 @@ void nextGenerationRuleTreeMoore(
 	for (uint32_t th = 0; th < tileRows; th++) {
 		// set initial tile column
 		uint32_t leftX = 0;
-		uint32_t rightX = leftX + xSize;
 
 		// get the colour tile rows
 		uint16_t *tileRow = tileGrid + th * tileGridWidth;
@@ -4686,12 +5900,57 @@ void nextGenerationRuleTreeMoore(
 			uint32_t tiles = *(tileRow + tw);
 			uint32_t diedTiles = 0;
 
+			// the group's tiles that were processed or skipped last generation with no change in or around them
+			const uint32_t groupTile = th * tileCols + (tw << 4);
+			const v128_t tileLaneVec = wasm_v128_any_true(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec)) ?
+				wasm_i8x16_ne(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec), zeroVec) : zeroVec;
+			const uint32_t groupClean = wasm_i8x16_all_true(wasm_v128_or(wasm_i8x16_eq(wasm_v128_load(skipCur + groupTile), processedVec), wasm_v128_not(tileLaneVec)));
+
+			// group cache: [0] valid, [1] tiles, [2] population, [3] rowOccupied, [4] nextTiles, [5] belowNextTiles,
+			// [6] aboveNextTiles, [7] spill flags, [8] diedTiles, [9..16] columnOccupied pairs (16 x 16 bits)
+			uint32_t *const groupEntry = groupCache + (th * tileGridWidth + tw) * SKIP_GROUP_WORDS;
+
 			// check if any are occupied
-			if (tiles) {
-				// get the destination
-				uint32_t nextTiles = *(nextTileRow + tw);
-				uint32_t belowNextTiles = *(belowNextTileRow + tw);
-				uint32_t aboveNextTiles = *(aboveNextTileRow + tw);
+			if (tiles && groupClean && groupEntry[0] && groupEntry[1] == tiles) {
+				// no tile in the group can change: replay the group's cached effects
+				population += groupEntry[2];
+				rowOccupied16[th] |= groupEntry[3];
+				for (uint32_t k = 0; k < 8; k++) {
+					columnOccupied16[(tw << 4) + 2 * k] |= groupEntry[9 + k] & 0xffff;
+					columnOccupied16[(tw << 4) + 2 * k + 1] |= groupEntry[9 + k] >> 16;
+				}
+				nextTileRow[tw] |= groupEntry[4];
+				if (th > 0) {
+					belowNextTileRow[tw] |= groupEntry[5];
+				}
+				if (th < tileRows - 1) {
+					aboveNextTileRow[tw] |= groupEntry[6];
+				}
+				const uint32_t spill = groupEntry[7];
+				if (spill) {
+					if (spill & 1) nextTileRow[tw - 1] |= 1;
+					if (spill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (spill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (spill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+				diedTiles = groupEntry[8];
+
+				// the group's tiles were skipped this generation
+				wasm_v128_store(skipNext + groupTile, wasm_v128_or(wasm_v128_load(skipNext + groupTile), wasm_v128_and(tileLaneVec, processedVec)));
+
+				// next tile columns
+				leftX += xSize << 4;
+			} else if (tiles) {
+				// the group's effects are collected locally, applied at the end and cached
+				uint32_t nextTiles = 0;
+				uint32_t belowNextTiles = 0;
+				uint32_t aboveNextTiles = 0;
+				uint32_t groupRow = 0;
+				uint32_t groupSpill = 0;
+				uint16_t groupCol[16] = {0};
+				const uint32_t groupPopBefore = population;
 
 				// compute next colour for each tile in the set
 				for (int32_t bit = 15; bit >= 0; bit--) {
@@ -4709,127 +5968,161 @@ void nextGenerationRuleTreeMoore(
 						// clear the edge flags
 						uint32_t neighbours = 0;
 
-						// process the bottom row of the tile
-						uint32_t y = bottomY;
-						uint32_t rowIndex = 32768;
+						// tile cache: [0] population, [1] colOccupied | rowOccupied << 16, [2] anyAlive
+						const uint32_t skipX = (tw << 4) + (15 - bit);
+						const uint32_t skipTile = th * tileCols + skipX;
+						uint32_t *const tileEntry = tileCache + SKIP_TILE_WORDS * skipTile;
 
-						// process each row of the tile
-						uint8_t *gridRow1 = grid + bottomY * colourGridWidth;
-						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth;
+						if (skipCur[skipTile] == SKIP_PROCESSED) {
+							// neither this tile nor its neighbours changed last generation so the tile cannot change, and the
+							// destination already holds its cells: replay the cached bookkeeping (there are no births or deaths)
+							population += tileEntry[0];
+							colOccupied = tileEntry[1] & 0xffff;
+							rowOccupied = tileEntry[1] >> 16;
+							anyAlive = tileEntry[2];
+							skipNext[skipTile] |= SKIP_PROCESSED;
+						} else {
+							// lanes in which any cell of this tile changed
+							v128_t changedVec = zeroVec;
+							const uint32_t popBefore = population;
 
-						while (y < topY) {
-							uint8_t *gridRow0 = blankColourRow;
-							uint8_t *gridRow2 = blankColourRow;
+							// process the bottom row of the tile
+							uint32_t rowIndex = 32768;
 
-							// deal with bottom row of the grid
-							if (y > 0) {
-								gridRow0 = gridRow1 - colourGridWidth;
+							// whether the cell to the right of the tile is inside the grid
+							const uint32_t hasEast = (leftX + 16 < width);
+
+							const uint32_t hasWest = (leftX > 0);
+
+							// process each row of the tile
+							const uint8_t *gridRow1 = grid + bottomY * colourGridWidth + leftX;
+							uint8_t *nextRow = nextGrid + bottomY * colourGridWidth + leftX;
+
+							// blank row aligned with this tile so the corner cells can be read at the grid edges
+							const uint8_t *blankRow = blankColourRow + leftX;
+
+							for (uint32_t y = bottomY; y < topY; y++) {
+								// get the rows above and below handling the grid edges
+								const uint8_t *gridRow0 = (y > 0) ? gridRow1 - colourGridWidth : blankRow;
+								const uint8_t *gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankRow;
+
+								// get the 16 cells in this row and the rows above and below
+								const v128_t origCellsVec = wasm_v128_load(gridRow1);
+								const v128_t aboveCellsVec = wasm_v128_load(gridRow0);
+								const v128_t belowCellsVec = wasm_v128_load(gridRow2);
+
+								// get the cells either side of the three rows
+								const uint32_t westCell = hasWest ? gridRow1[-1] : 0;
+								const uint32_t eastCell = hasEast ? gridRow1[16] : 0;
+								const uint32_t aboveWestCell = hasWest ? gridRow0[-1] : 0;
+								const uint32_t aboveEastCell = hasEast ? gridRow0[16] : 0;
+								const uint32_t belowWestCell = hasWest ? gridRow2[-1] : 0;
+								const uint32_t belowEastCell = hasEast ? gridRow2[16] : 0;
+								const uint32_t edgeCells = westCell | eastCell | aboveWestCell | aboveEastCell | belowWestCell | belowEastCell;
+
+								if (skipEmpty && !(edgeCells || wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec)))) {
+									// every cell's neighbourhood is all zero so every next state is zero
+									// there are no births, deaths or population and no occupancy to record
+									wasm_v128_store(nextRow, zeroVec);
+								} else {
+									v128_t newCellsVec;
+
+									// compute the next state for each of the 16 cells
+									// the loop is fully unrolled with no branches so the 16 independent tree walks can overlap
+									uint32_t nw = aboveWestCell, n = gridRow0[0];
+									uint32_t w = westCell, c = gridRow1[0];
+									uint32_t sw = belowWestCell, s = gridRow2[0];
+
+									#pragma clang loop unroll(full)
+									for (uint32_t i = 0; i < 16; i++) {
+										const uint32_t ne = (i < 15) ? gridRow0[i + 1] : aboveEastCell;
+										const uint32_t e = (i < 15) ? gridRow1[i + 1] : eastCell;
+										const uint32_t se = (i < 15) ? gridRow2[i + 1] : belowEastCell;
+										nextRow[i] = b[a[a[a[a[a[a[a[a[base + nw] + ne] + sw] + se] + n] + w] + e] + s] + c];
+
+										// shift neighbourhood left
+										nw = n;
+										n = ne;
+										w = c;
+										c = e;
+										sw = s;
+										s = se;
+									}
+
+									// load new row
+									newCellsVec = wasm_v128_load(nextRow);
+
+									// note which cells in this row changed
+									changedVec = wasm_v128_or(changedVec, wasm_i8x16_ne(newCellsVec, origCellsVec));
+
+									// get original alive cells
+									v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+									uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
+
+									// get new alive cells
+									v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+									uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update births and deaths
+									births += __builtin_popcount(newAlive & ~origAlive);
+									deaths += __builtin_popcount(origAlive & ~newAlive);
+
+									// get new alive cells in correct order
+									newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+									newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update population
+									population += __builtin_popcount(newAlive);
+
+									// check if any cell was alive in the source
+									anyAlive |= origAlive;
+
+									if (newAlive) {
+										colOccupied |= newAlive;
+										rowOccupied |= rowIndex;
+									}
+								}
+
+								// next row
+								rowIndex >>= 1;
+								gridRow1 += colourGridWidth;
+								nextRow += colourGridWidth;
 							}
-							// deal with top row of the grid
-							if (y < height - 1) {
-								gridRow2 = gridRow1 + colourGridWidth;
-							}
 
-							// process each column in the row
-							uint32_t x = leftX;
+							// save the bookkeeping for when the tile is skipped
+							tileEntry[0] = population - popBefore;
+							tileEntry[1] = colOccupied | (rowOccupied << 16);
+							tileEntry[2] = anyAlive;
 
-							// get original 16 cells
-							v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
+							const uint32_t changed = wasm_i8x16_bitmask(changedVec);
+							if (changed) {
+								// which cells in the first and last rows changed
+								const uint32_t tileOffset = bottomY * colourGridWidth + leftX;
+								const uint32_t lastOffset = tileOffset + (ySize - 1) * colourGridWidth;
+								const uint32_t firstRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + tileOffset), wasm_v128_load(grid + tileOffset)));
+								const uint32_t lastRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + lastOffset), wasm_v128_load(grid + lastOffset)));
 
-							// get initial neighbours
-							if (x == 0) {
-								n = 0;
-								c = 0;
-								s = 0;
+								// mark this tile, and each neighbouring tile whose neighbourhood includes a changed cell, to be processed
+								// next generation
+								skipNext[skipTile] |= SKIP_PROCESSED | SKIP_DIRTY;
+								const uint32_t hasLeft = (skipX > 0), hasRight = (skipX < tileCols - 1);
+								const uint32_t hasBelow = (th > 0), hasAbove = (th < tileRows - 1);
+								if ((changed & 1) && hasLeft) skipNext[skipTile - 1] |= SKIP_DIRTY;
+								if ((changed & 0x8000) && hasRight) skipNext[skipTile + 1] |= SKIP_DIRTY;
+								if (firstRowChg && hasBelow) skipNext[skipTile - tileCols] |= SKIP_DIRTY;
+								if (lastRowChg && hasAbove) skipNext[skipTile + tileCols] |= SKIP_DIRTY;
+								// Moore: the corner cells also affect the diagonal tiles
+								if ((firstRowChg & 1) && hasBelow && hasLeft) skipNext[skipTile - tileCols - 1] |= SKIP_DIRTY;
+								if ((firstRowChg & 0x8000) && hasBelow && hasRight) skipNext[skipTile - tileCols + 1] |= SKIP_DIRTY;
+								if ((lastRowChg & 1) && hasAbove && hasLeft) skipNext[skipTile + tileCols - 1] |= SKIP_DIRTY;
+								if ((lastRowChg & 0x8000) && hasAbove && hasRight) skipNext[skipTile + tileCols + 1] |= SKIP_DIRTY;
 							} else {
-								n = *(gridRow0 + x - 1);
-								c = *(gridRow1 + x - 1);
-								s = *(gridRow2 + x - 1);
+								skipNext[skipTile] |= SKIP_PROCESSED;
 							}
-							ne = *(gridRow0 + x);
-							e = *(gridRow1 + x);
-							se = *(gridRow2 + x);
-
-							while (x < rightX - 1) {
-								// shift neighbourhood left
-								nw = n;
-								n = ne;
-								ne = *(gridRow0 + x + 1);
-								w = c;
-								c = e;
-								e = *(gridRow1 + x + 1);
-								sw = s;
-								s = se;
-								se = *(gridRow2 + x + 1);
-
-								// check for higher states
-								uint8_t state = b[a[a[a[a[a[a[a[a[base + nw] + ne] + sw] + se] + n] + w] + e] + s] + c];
-								*(nextRow + x) = state;
-
-								// next column
-								x++;
-							}
-
-							// handle right edge
-							nw = n;
-							n = ne;
-							w = c;
-							c = e;
-							sw = s;
-							s = se;
-							if (x == width - 1) {
-								ne = 0;
-								e = 0;
-								se = 0;
-							} else {
-								ne = *(gridRow0 + x + 1);
-								e = *(gridRow1 + x + 1);
-								se = *(gridRow2 + x + 1);
-							}
-
-							// get the next state
-							uint8_t state = b[a[a[a[a[a[a[a[a[base + nw] + ne] + sw] + se] + n] + w] + e] + s] + c];
-							*(nextRow + x) = state;
-
-							// load new row
-							v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
-
-							// get original alive cells
-							v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
-							uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
-
-							// get new alive cells
-							v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
-							uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update births and deaths
-							births += __builtin_popcount(newAlive & ~origAlive);
-							deaths += __builtin_popcount(origAlive & ~newAlive);
-
-							// get new alive cells in correct order
-							newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
-							newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update population
-							population += __builtin_popcount(newAlive);
-
-							// check if any cell was alive in the source
-							anyAlive |= origAlive;
-
-							if (newAlive) {
-								colOccupied |= newAlive;
-								rowOccupied |= rowIndex;
-							}
-
-							// next row
-							y++;
-							rowIndex >>= 1;
-							gridRow1 += colourGridWidth;
-							nextRow += colourGridWidth;
 						}
 
 						// update the column and row occupied cells
-						columnOccupied16[leftX >> 4] |= colOccupied;
+						groupCol[15 - bit] = colOccupied;
 
 						// update tile grid if any cells are set
 						if (colOccupied) {
@@ -4874,7 +6167,7 @@ void nextGenerationRuleTreeMoore(
 									} else {
 										// set in previous set if not at left edge
 										if ((tw > 0) && (leftX > 0)) {
-											nextTileRow[tw - 1] |= 1;
+											groupSpill |= 1;
 										}
 									}
 								}
@@ -4886,7 +6179,7 @@ void nextGenerationRuleTreeMoore(
 									} else {
 										// set carry over to go into next set if not at right edge
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											nextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 2;
 										}
 									}
 								}
@@ -4909,7 +6202,7 @@ void nextGenerationRuleTreeMoore(
 										belowNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											belowNextTileRow[tw - 1] |= 1;
+											groupSpill |= 4;
 										}
 									}
 								}
@@ -4920,7 +6213,7 @@ void nextGenerationRuleTreeMoore(
 										belowNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											belowNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 8;
 										}
 									}
 								}
@@ -4931,7 +6224,7 @@ void nextGenerationRuleTreeMoore(
 										aboveNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											aboveNextTileRow[tw - 1] |= 1;
+											groupSpill |= 16;
 										}
 									}
 								}
@@ -4942,7 +6235,7 @@ void nextGenerationRuleTreeMoore(
 										aboveNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											aboveNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 32;
 										}
 									}
 								}
@@ -4955,12 +6248,11 @@ void nextGenerationRuleTreeMoore(
 						}
 
 						// save the row occupied falgs
-						rowOccupied16[th] |= rowOccupied;
+						groupRow |= rowOccupied;
 					}
 
 					// next tile columns
 					leftX += xSize;
-					rightX += xSize;
 				}
 
 				// save the tile groups
@@ -4971,10 +6263,37 @@ void nextGenerationRuleTreeMoore(
 				if (th < tileRows - 1) {
 					aboveNextTileRow[tw] |= aboveNextTiles;
 				}
+
+				// apply the occupancy and the tiles set in the neighbouring groups
+				rowOccupied16[th] |= groupRow;
+				for (uint32_t k = 0; k < 16; k++) {
+					columnOccupied16[(tw << 4) + k] |= groupCol[k];
+				}
+				if (groupSpill) {
+					if (groupSpill & 1) nextTileRow[tw - 1] |= 1;
+					if (groupSpill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+
+				// cache the group's effects for when every tile in it is skipped
+				groupEntry[0] = 1;
+				groupEntry[1] = tiles;
+				groupEntry[2] = population - groupPopBefore;
+				groupEntry[3] = groupRow;
+				groupEntry[4] = nextTiles;
+				groupEntry[5] = belowNextTiles;
+				groupEntry[6] = aboveNextTiles;
+				groupEntry[7] = groupSpill;
+				groupEntry[8] = diedTiles;
+				for (uint32_t k = 0; k < 8; k++) {
+					groupEntry[9 + k] = groupCol[2 * k] | ((uint32_t)groupCol[2 * k + 1] << 16);
+				}
 			} else {
 				// skip tile set
 				leftX += xSize << 4;
-				rightX += xSize << 4;
 			}
 
 			// update tiles where all cells died
@@ -4996,6 +6315,9 @@ void nextGenerationRuleTreeMoore(
 	for (uint32_t y = 0; y < tileGridSize; y++) {
 		colourTileHistoryGrid[y] |= tileGrid[y] | nextTileGrid[y];
 	}
+
+	// the next call continues from this generation
+	skipState[0] = counter + 1;
 
 	// return data to JS
 	*shared++ = population;
@@ -5041,7 +6363,9 @@ void nextGenerationRuleLoaderMooreLookup1(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const skipDirty,
+	uint32_t *const skipState
 ) {
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
@@ -5055,6 +6379,42 @@ void nextGenerationRuleLoaderMooreLookup1(
 	// constants
 	const v128_t zeroVec = wasm_u8x16_splat(0);
 	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+
+	// change-driven tile skip
+	// a cell's next state depends only on its Moore neighbourhood, so a tile that was processed (or skipped) in the
+	// previous generation, and in which neither its own cells nor any neighbouring cell inside its neighbourhood changed,
+	// cannot change in this generation; the destination buffer then already holds its cells (they are the same as the source)
+	// so nothing is written and its bookkeeping is replayed from a cache
+	// skipDirty: 2 * tileRows * tileCols bytes, two maps used alternately by counter parity; each byte has SKIP_PROCESSED set
+	// if the tile was processed or skipped in the generation that wrote the map and SKIP_DIRTY set if it or a neighbour changed
+	// skipState: SKIP_HEADER words, then SKIP_TILE_WORDS per tile, then SKIP_GROUP_WORDS per 16 tile group
+	// header: [0] expected counter, [1] [2] [3] rule identity, [4] width, [5] height, [6] kernel, [7] rule identity
+	// any change to the grid made outside the iterator must set skipState[0] = 0xffffffff (or mark the affected tiles dirty)
+	const uint32_t numTiles = tileRows * tileCols;
+	const uint8_t *const skipCur = skipDirty + (counter & 1) * numTiles;
+	uint8_t *const skipNext = skipDirty + ((counter & 1) ^ 1) * numTiles;
+	uint32_t *const tileCache = skipState + SKIP_HEADER;
+	uint32_t *const groupCache = tileCache + SKIP_TILE_WORDS * numTiles;
+
+	if (skipState[0] != counter || skipState[1] != (uint32_t)lookup || skipState[2] != 0 || skipState[3] != 0
+		|| skipState[4] != width || skipState[5] != height || skipState[6] != 7 || skipState[7] != 0) {
+		// not the generation after the last one processed, or the rule, iterator or grid changed: process every tile
+		memset((uint8_t *)skipCur, SKIP_DIRTY, numTiles);
+		memset(groupCache, 0, tileGridSize * SKIP_GROUP_WORDS * sizeof(*groupCache));
+		skipState[1] = (uint32_t)lookup;
+		skipState[2] = 0;
+		skipState[3] = 0;
+		skipState[4] = width;
+		skipState[5] = height;
+		skipState[6] = 7;
+		skipState[7] = 0;
+	}
+	memset(skipNext, 0, numTiles);
+
+	// lane i of a 16 tile group is tile bit 15 - i
+	const v128_t laneByteVec = wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+	const v128_t laneBitVec = wasm_u8x16_make(128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1);
+	const v128_t processedVec = wasm_u8x16_splat(SKIP_PROCESSED);
 
 	// switch buffers each generation
 	uint8_t *grid = nextColourGrid;
@@ -5111,12 +6471,57 @@ void nextGenerationRuleLoaderMooreLookup1(
 			uint32_t tiles = *(tileRow + tw);
 			uint32_t diedTiles = 0;
 
+			// the group's tiles that were processed or skipped last generation with no change in or around them
+			const uint32_t groupTile = th * tileCols + (tw << 4);
+			const v128_t tileLaneVec = wasm_v128_any_true(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec)) ?
+				wasm_i8x16_ne(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec), zeroVec) : zeroVec;
+			const uint32_t groupClean = wasm_i8x16_all_true(wasm_v128_or(wasm_i8x16_eq(wasm_v128_load(skipCur + groupTile), processedVec), wasm_v128_not(tileLaneVec)));
+
+			// group cache: [0] valid, [1] tiles, [2] population, [3] rowOccupied, [4] nextTiles, [5] belowNextTiles,
+			// [6] aboveNextTiles, [7] spill flags, [8] diedTiles, [9..16] columnOccupied pairs (16 x 16 bits)
+			uint32_t *const groupEntry = groupCache + (th * tileGridWidth + tw) * SKIP_GROUP_WORDS;
+
 			// check if any are occupied
-			if (tiles) {
-				// get the destination
-				uint32_t nextTiles = *(nextTileRow + tw);
-				uint32_t belowNextTiles = *(belowNextTileRow + tw);
-				uint32_t aboveNextTiles = *(aboveNextTileRow + tw);
+			if (tiles && groupClean && groupEntry[0] && groupEntry[1] == tiles) {
+				// no tile in the group can change: replay the group's cached effects
+				population += groupEntry[2];
+				rowOccupied16[th] |= groupEntry[3];
+				for (uint32_t k = 0; k < 8; k++) {
+					columnOccupied16[(tw << 4) + 2 * k] |= groupEntry[9 + k] & 0xffff;
+					columnOccupied16[(tw << 4) + 2 * k + 1] |= groupEntry[9 + k] >> 16;
+				}
+				nextTileRow[tw] |= groupEntry[4];
+				if (th > 0) {
+					belowNextTileRow[tw] |= groupEntry[5];
+				}
+				if (th < tileRows - 1) {
+					aboveNextTileRow[tw] |= groupEntry[6];
+				}
+				const uint32_t spill = groupEntry[7];
+				if (spill) {
+					if (spill & 1) nextTileRow[tw - 1] |= 1;
+					if (spill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (spill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (spill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+				diedTiles = groupEntry[8];
+
+				// the group's tiles were skipped this generation
+				wasm_v128_store(skipNext + groupTile, wasm_v128_or(wasm_v128_load(skipNext + groupTile), wasm_v128_and(tileLaneVec, processedVec)));
+
+				// next tile columns
+				leftX += xSize << 4;
+			} else if (tiles) {
+				// the group's effects are collected locally, applied at the end and cached
+				uint32_t nextTiles = 0;
+				uint32_t belowNextTiles = 0;
+				uint32_t aboveNextTiles = 0;
+				uint32_t groupRow = 0;
+				uint32_t groupSpill = 0;
+				uint16_t groupCol[16] = {0};
+				const uint32_t groupPopBefore = population;
 
 				// compute next colour for each tile in the set
 				for (int32_t bit = 15; bit >= 0; bit--) {
@@ -5134,173 +6539,226 @@ void nextGenerationRuleLoaderMooreLookup1(
 						// clear the edge flags
 						uint32_t neighbours = 0;
 
-						// process the bottom row of the tile
-						uint32_t y = bottomY;
-						uint32_t rowIndex = 32768;
+						// tile cache: [0] population, [1] colOccupied | rowOccupied << 16, [2] anyAlive
+						const uint32_t skipX = (tw << 4) + (15 - bit);
+						const uint32_t skipTile = th * tileCols + skipX;
+						uint32_t *const tileEntry = tileCache + SKIP_TILE_WORDS * skipTile;
 
-						// get pointers to the current source row, the row above and row below
-						uint8_t *gridRow1 = grid + y * colourGridWidth;
-						v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
+						if (skipCur[skipTile] == SKIP_PROCESSED) {
+							// neither this tile nor its neighbours changed last generation so the tile cannot change, and the
+							// destination already holds its cells: replay the cached bookkeeping (there are no births or deaths)
+							population += tileEntry[0];
+							colOccupied = tileEntry[1] & 0xffff;
+							rowOccupied = tileEntry[1] >> 16;
+							anyAlive = tileEntry[2];
+							skipNext[skipTile] |= SKIP_PROCESSED;
+						} else {
+							// lanes in which any cell of this tile changed
+							v128_t changedVec = zeroVec;
+							const uint32_t popBefore = population;
 
-						uint8_t *gridRow0 = y ? gridRow1 - colourGridWidth : blankColourRow;
-						v128_t aboveCellsVec = y ? wasm_v128_load(gridRow0 + leftX) : zeroVec;
+							// process the bottom row of the tile
+							uint32_t y = bottomY;
+							uint32_t rowIndex = 32768;
 
-						uint8_t *gridRow2 = gridRow1 + colourGridWidth;
-						v128_t belowCellsVec = wasm_v128_load(gridRow2 + leftX);
+							// get pointers to the current source row, the row above and row below
+							uint8_t *gridRow1 = grid + y * colourGridWidth;
+							v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
 
-						// combine the three rows with shifts since we can fit 3 x 1 bits in the 8 bit lane
-						v128_t combinedVec = wasm_v128_or(aboveCellsVec, wasm_i8x16_shl(origCellsVec, 1));
-						combinedVec = wasm_v128_or(combinedVec, wasm_i8x16_shl(belowCellsVec, 2));
+							uint8_t *gridRow0 = y ? gridRow1 - colourGridWidth : blankColourRow;
+							v128_t aboveCellsVec = y ? wasm_v128_load(gridRow0 + leftX) : zeroVec;
 
-						// get pointer to destintation row
-						uint8_t *nextRow = nextGrid + y * colourGridWidth;
+							uint8_t *gridRow2 = gridRow1 + colourGridWidth;
+							v128_t belowCellsVec = wasm_v128_load(gridRow2 + leftX);
 
-						// process each row of the tile
-						while (y < topY) {
-							// process each column in the row
-							uint32_t index;
-
-							// process each cell along the tile row
-							uint8_t ne = wasm_u8x16_extract_lane(combinedVec, 1);
-							uint8_t n = wasm_u8x16_extract_lane(combinedVec, 0);
-
-							if (leftX == 0) {
-								// handle left edge of grid
-								index = (n << 3) | (ne << 6);
-							} else {
-								index = gridRow0[leftX - 1] | (gridRow1[leftX - 1] << 1) | (gridRow2[leftX - 1] << 2) | (n << 3) | (ne << 6);
-							}
-							const uint8_t state0 = lookup[index];
-
-							// process middle lanes
-							ne = wasm_u8x16_extract_lane(combinedVec, 2);
-							index = (index >> 3) | (ne << 6);
-							const uint8_t state1 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 3);
-							index = (index >> 3) | (ne << 6);
-							const uint8_t state2 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 4);
-							index = (index >> 3) | (ne << 6);
-							const uint8_t state3 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 5);
-							index = (index >> 3) | (ne << 6);
-							const uint8_t state4 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 6);
-							index = (index >> 3) | (ne << 6);
-							const uint8_t state5 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 7);
-							index = (index >> 3) | (ne << 6);
-							const uint8_t state6 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 8);
-							index = (index >> 3) | (ne << 6);
-							const uint8_t state7 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 9);
-							index = (index >> 3) | (ne << 6);
-							const uint8_t state8 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 10);
-							index = (index >> 3) | (ne << 6);
-							const uint8_t state9 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 11);
-							index = (index >> 3) | (ne << 6);
-							const uint8_t state10 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 12);
-							index = (index >> 3) | (ne << 6);
-							const uint8_t state11 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 13);
-							index = (index >> 3) | (ne << 6);
-							const uint8_t state12 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 14);
-							index = (index >> 3) | (ne << 6);
-							const uint8_t state13 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 15);
-							index = (index >> 3) | (ne << 6);
-							const uint8_t state14 = lookup[index];
-
-							// handle right edge
-							uint8_t e, se;
-							if (leftX + 15 == width - 1) {
-								ne = 0;
-								e = 0;
-								se = 0;
-							} else {
-								ne = *(gridRow0 + leftX + 16);
-								e = *(gridRow1 + leftX + 16);
-								se = *(gridRow2 + leftX + 16);
-							}
-							index = (index >> 3) | (ne << 6) | (e << 7) | (se << 8);
-							const uint8_t state15 = lookup[index];
-
-							// write the new cells
-							v128_t writeVec = wasm_u8x16_make(state0, state1, state2, state3, state4, state5, state6, state7,
-								state8, state9, state10, state11, state12, state13, state14, state15);
-							wasm_v128_store(nextRow + leftX, writeVec);
-
-							// load new row
-							v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
-
-							// get original alive cells
-							v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
-							uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
-
-							// get new alive cells
-							v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
-							uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update births and deaths
-							births += __builtin_popcount(newAlive & ~origAlive);
-							deaths += __builtin_popcount(origAlive & ~newAlive);
-
-							// get new alive cells in correct order
-							newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
-							newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update population
-							population += __builtin_popcount(newAlive);
-
-							// check if any cell was alive in the source
-							anyAlive |= origAlive;
-
-							if (newAlive) {
-								colOccupied |= newAlive;
-								rowOccupied |= rowIndex;
-							}
-
-							// next row
-							y++;
-							rowIndex >>= 1;
-
-							// move the three source rows up
-							aboveCellsVec = origCellsVec;
-							origCellsVec = belowCellsVec;
-							gridRow0 = gridRow1;
-							gridRow1 += colourGridWidth;
-
-							// handle bottom of grid
-							gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankColourRow;
-							belowCellsVec = (y < height - 1) ? wasm_v128_load(gridRow2 + leftX) : zeroVec;
-
-							combinedVec = wasm_v128_or(aboveCellsVec, wasm_i8x16_shl(origCellsVec, 1));
+							// combine the three rows with shifts since we can fit 3 x 1 bits in the 8 bit lane
+							v128_t combinedVec = wasm_v128_or(aboveCellsVec, wasm_i8x16_shl(origCellsVec, 1));
 							combinedVec = wasm_v128_or(combinedVec, wasm_i8x16_shl(belowCellsVec, 2));
 
-							// next destination row
-							nextRow += colourGridWidth;
+							// get pointer to destintation row
+							uint8_t *nextRow = nextGrid + y * colourGridWidth;
+
+							// process each row of the tile
+							while (y < topY) {
+								// process each column in the row
+								uint32_t index;
+
+								// process each cell along the tile row
+								uint8_t ne = wasm_u8x16_extract_lane(combinedVec, 1);
+								uint8_t n = wasm_u8x16_extract_lane(combinedVec, 0);
+
+								if (leftX == 0) {
+									// handle left edge of grid
+									index = (n << 3) | (ne << 6);
+								} else {
+									index = gridRow0[leftX - 1] | (gridRow1[leftX - 1] << 1) | (gridRow2[leftX - 1] << 2) | (n << 3) | (ne << 6);
+								}
+								const uint8_t state0 = lookup[index];
+
+								// process middle lanes
+								ne = wasm_u8x16_extract_lane(combinedVec, 2);
+								index = (index >> 3) | (ne << 6);
+								const uint8_t state1 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 3);
+								index = (index >> 3) | (ne << 6);
+								const uint8_t state2 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 4);
+								index = (index >> 3) | (ne << 6);
+								const uint8_t state3 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 5);
+								index = (index >> 3) | (ne << 6);
+								const uint8_t state4 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 6);
+								index = (index >> 3) | (ne << 6);
+								const uint8_t state5 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 7);
+								index = (index >> 3) | (ne << 6);
+								const uint8_t state6 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 8);
+								index = (index >> 3) | (ne << 6);
+								const uint8_t state7 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 9);
+								index = (index >> 3) | (ne << 6);
+								const uint8_t state8 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 10);
+								index = (index >> 3) | (ne << 6);
+								const uint8_t state9 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 11);
+								index = (index >> 3) | (ne << 6);
+								const uint8_t state10 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 12);
+								index = (index >> 3) | (ne << 6);
+								const uint8_t state11 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 13);
+								index = (index >> 3) | (ne << 6);
+								const uint8_t state12 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 14);
+								index = (index >> 3) | (ne << 6);
+								const uint8_t state13 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 15);
+								index = (index >> 3) | (ne << 6);
+								const uint8_t state14 = lookup[index];
+
+								// handle right edge
+								uint8_t e, se;
+								if (leftX + 15 == width - 1) {
+									ne = 0;
+									e = 0;
+									se = 0;
+								} else {
+									ne = *(gridRow0 + leftX + 16);
+									e = *(gridRow1 + leftX + 16);
+									se = *(gridRow2 + leftX + 16);
+								}
+								index = (index >> 3) | (ne << 6) | (e << 7) | (se << 8);
+								const uint8_t state15 = lookup[index];
+
+								// write the new cells
+								v128_t writeVec = wasm_u8x16_make(state0, state1, state2, state3, state4, state5, state6, state7,
+									state8, state9, state10, state11, state12, state13, state14, state15);
+								wasm_v128_store(nextRow + leftX, writeVec);
+
+								// load new row
+								v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
+
+								// note which cells in this row changed
+								changedVec = wasm_v128_or(changedVec, wasm_i8x16_ne(newCellsVec, origCellsVec));
+
+								// get original alive cells
+								v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+								uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
+
+								// get new alive cells
+								v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+								uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+								// update births and deaths
+								births += __builtin_popcount(newAlive & ~origAlive);
+								deaths += __builtin_popcount(origAlive & ~newAlive);
+
+								// get new alive cells in correct order
+								newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+								newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+								// update population
+								population += __builtin_popcount(newAlive);
+
+								// check if any cell was alive in the source
+								anyAlive |= origAlive;
+
+								if (newAlive) {
+									colOccupied |= newAlive;
+									rowOccupied |= rowIndex;
+								}
+
+								// next row
+								y++;
+								rowIndex >>= 1;
+
+								// move the three source rows up
+								aboveCellsVec = origCellsVec;
+								origCellsVec = belowCellsVec;
+								gridRow0 = gridRow1;
+								gridRow1 += colourGridWidth;
+
+								// handle bottom of grid
+								gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankColourRow;
+								belowCellsVec = (y < height - 1) ? wasm_v128_load(gridRow2 + leftX) : zeroVec;
+
+								combinedVec = wasm_v128_or(aboveCellsVec, wasm_i8x16_shl(origCellsVec, 1));
+								combinedVec = wasm_v128_or(combinedVec, wasm_i8x16_shl(belowCellsVec, 2));
+
+								// next destination row
+								nextRow += colourGridWidth;
+							}
+
+							// save the bookkeeping for when the tile is skipped
+							tileEntry[0] = population - popBefore;
+							tileEntry[1] = colOccupied | (rowOccupied << 16);
+							tileEntry[2] = anyAlive;
+
+							const uint32_t changed = wasm_i8x16_bitmask(changedVec);
+							if (changed) {
+								// which cells in the first and last rows changed
+								const uint32_t tileOffset = bottomY * colourGridWidth + leftX;
+								const uint32_t lastOffset = tileOffset + (ySize - 1) * colourGridWidth;
+								const uint32_t firstRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + tileOffset), wasm_v128_load(grid + tileOffset)));
+								const uint32_t lastRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + lastOffset), wasm_v128_load(grid + lastOffset)));
+
+								// mark this tile, and each neighbouring tile whose neighbourhood includes a changed cell, to be processed
+								// next generation
+								skipNext[skipTile] |= SKIP_PROCESSED | SKIP_DIRTY;
+								const uint32_t hasLeft = (skipX > 0), hasRight = (skipX < tileCols - 1);
+								const uint32_t hasBelow = (th > 0), hasAbove = (th < tileRows - 1);
+								if ((changed & 1) && hasLeft) skipNext[skipTile - 1] |= SKIP_DIRTY;
+								if ((changed & 0x8000) && hasRight) skipNext[skipTile + 1] |= SKIP_DIRTY;
+								if (firstRowChg && hasBelow) skipNext[skipTile - tileCols] |= SKIP_DIRTY;
+								if (lastRowChg && hasAbove) skipNext[skipTile + tileCols] |= SKIP_DIRTY;
+								// Moore: the corner cells also affect the diagonal tiles
+								if ((firstRowChg & 1) && hasBelow && hasLeft) skipNext[skipTile - tileCols - 1] |= SKIP_DIRTY;
+								if ((firstRowChg & 0x8000) && hasBelow && hasRight) skipNext[skipTile - tileCols + 1] |= SKIP_DIRTY;
+								if ((lastRowChg & 1) && hasAbove && hasLeft) skipNext[skipTile + tileCols - 1] |= SKIP_DIRTY;
+								if ((lastRowChg & 0x8000) && hasAbove && hasRight) skipNext[skipTile + tileCols + 1] |= SKIP_DIRTY;
+							} else {
+								skipNext[skipTile] |= SKIP_PROCESSED;
+							}
 						}
 
 						// update the column and row occupied cells
-						columnOccupied16[leftX >> 4] |= colOccupied;
+						groupCol[15 - bit] = colOccupied;
 
 						// update tile grid if any cells are set
 						if (colOccupied) {
@@ -5345,7 +6803,7 @@ void nextGenerationRuleLoaderMooreLookup1(
 									} else {
 										// set in previous set if not at left edge
 										if ((tw > 0) && (leftX > 0)) {
-											nextTileRow[tw - 1] |= 1;
+											groupSpill |= 1;
 										}
 									}
 								}
@@ -5357,7 +6815,7 @@ void nextGenerationRuleLoaderMooreLookup1(
 									} else {
 										// set carry over to go into next set if not at right edge
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											nextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 2;
 										}
 									}
 								}
@@ -5380,7 +6838,7 @@ void nextGenerationRuleLoaderMooreLookup1(
 										belowNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											belowNextTileRow[tw - 1] |= 1;
+											groupSpill |= 4;
 										}
 									}
 								}
@@ -5391,7 +6849,7 @@ void nextGenerationRuleLoaderMooreLookup1(
 										belowNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											belowNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 8;
 										}
 									}
 								}
@@ -5402,7 +6860,7 @@ void nextGenerationRuleLoaderMooreLookup1(
 										aboveNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											aboveNextTileRow[tw - 1] |= 1;
+											groupSpill |= 16;
 										}
 									}
 								}
@@ -5413,7 +6871,7 @@ void nextGenerationRuleLoaderMooreLookup1(
 										aboveNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											aboveNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 32;
 										}
 									}
 								}
@@ -5426,7 +6884,7 @@ void nextGenerationRuleLoaderMooreLookup1(
 						}
 
 						// save the row occupied falgs
-						rowOccupied16[th] |= rowOccupied;
+						groupRow |= rowOccupied;
 					}
 
 					// next tile columns
@@ -5440,6 +6898,34 @@ void nextGenerationRuleLoaderMooreLookup1(
 				}
 				if (th < tileRows - 1) {
 					aboveNextTileRow[tw] |= aboveNextTiles;
+				}
+
+				// apply the occupancy and the tiles set in the neighbouring groups
+				rowOccupied16[th] |= groupRow;
+				for (uint32_t k = 0; k < 16; k++) {
+					columnOccupied16[(tw << 4) + k] |= groupCol[k];
+				}
+				if (groupSpill) {
+					if (groupSpill & 1) nextTileRow[tw - 1] |= 1;
+					if (groupSpill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+
+				// cache the group's effects for when every tile in it is skipped
+				groupEntry[0] = 1;
+				groupEntry[1] = tiles;
+				groupEntry[2] = population - groupPopBefore;
+				groupEntry[3] = groupRow;
+				groupEntry[4] = nextTiles;
+				groupEntry[5] = belowNextTiles;
+				groupEntry[6] = aboveNextTiles;
+				groupEntry[7] = groupSpill;
+				groupEntry[8] = diedTiles;
+				for (uint32_t k = 0; k < 8; k++) {
+					groupEntry[9 + k] = groupCol[2 * k] | ((uint32_t)groupCol[2 * k + 1] << 16);
 				}
 			} else {
 				// skip tile set
@@ -5465,6 +6951,9 @@ void nextGenerationRuleLoaderMooreLookup1(
 	for (uint32_t y = 0; y < tileGridSize; y++) {
 		colourTileHistoryGrid[y] |= tileGrid[y] | nextTileGrid[y];
 	}
+
+	// the next call continues from this generation
+	skipState[0] = counter + 1;
 
 	// return data to JS
 	*shared++ = population;
@@ -5510,7 +6999,9 @@ void nextGenerationRuleLoaderMooreLookup2(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const skipDirty,
+	uint32_t *const skipState
 ) {
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
@@ -5524,6 +7015,42 @@ void nextGenerationRuleLoaderMooreLookup2(
 	// constants
 	const v128_t zeroVec = wasm_u8x16_splat(0);
 	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+
+	// change-driven tile skip
+	// a cell's next state depends only on its Moore neighbourhood, so a tile that was processed (or skipped) in the
+	// previous generation, and in which neither its own cells nor any neighbouring cell inside its neighbourhood changed,
+	// cannot change in this generation; the destination buffer then already holds its cells (they are the same as the source)
+	// so nothing is written and its bookkeeping is replayed from a cache
+	// skipDirty: 2 * tileRows * tileCols bytes, two maps used alternately by counter parity; each byte has SKIP_PROCESSED set
+	// if the tile was processed or skipped in the generation that wrote the map and SKIP_DIRTY set if it or a neighbour changed
+	// skipState: SKIP_HEADER words, then SKIP_TILE_WORDS per tile, then SKIP_GROUP_WORDS per 16 tile group
+	// header: [0] expected counter, [1] [2] [3] rule identity, [4] width, [5] height, [6] kernel, [7] rule identity
+	// any change to the grid made outside the iterator must set skipState[0] = 0xffffffff (or mark the affected tiles dirty)
+	const uint32_t numTiles = tileRows * tileCols;
+	const uint8_t *const skipCur = skipDirty + (counter & 1) * numTiles;
+	uint8_t *const skipNext = skipDirty + ((counter & 1) ^ 1) * numTiles;
+	uint32_t *const tileCache = skipState + SKIP_HEADER;
+	uint32_t *const groupCache = tileCache + SKIP_TILE_WORDS * numTiles;
+
+	if (skipState[0] != counter || skipState[1] != (uint32_t)lookup || skipState[2] != 0 || skipState[3] != 0
+		|| skipState[4] != width || skipState[5] != height || skipState[6] != 8 || skipState[7] != 0) {
+		// not the generation after the last one processed, or the rule, iterator or grid changed: process every tile
+		memset((uint8_t *)skipCur, SKIP_DIRTY, numTiles);
+		memset(groupCache, 0, tileGridSize * SKIP_GROUP_WORDS * sizeof(*groupCache));
+		skipState[1] = (uint32_t)lookup;
+		skipState[2] = 0;
+		skipState[3] = 0;
+		skipState[4] = width;
+		skipState[5] = height;
+		skipState[6] = 8;
+		skipState[7] = 0;
+	}
+	memset(skipNext, 0, numTiles);
+
+	// lane i of a 16 tile group is tile bit 15 - i
+	const v128_t laneByteVec = wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+	const v128_t laneBitVec = wasm_u8x16_make(128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1);
+	const v128_t processedVec = wasm_u8x16_splat(SKIP_PROCESSED);
 
 	// switch buffers each generation
 	uint8_t *grid = nextColourGrid;
@@ -5580,12 +7107,57 @@ void nextGenerationRuleLoaderMooreLookup2(
 			uint32_t tiles = *(tileRow + tw);
 			uint32_t diedTiles = 0;
 
+			// the group's tiles that were processed or skipped last generation with no change in or around them
+			const uint32_t groupTile = th * tileCols + (tw << 4);
+			const v128_t tileLaneVec = wasm_v128_any_true(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec)) ?
+				wasm_i8x16_ne(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec), zeroVec) : zeroVec;
+			const uint32_t groupClean = wasm_i8x16_all_true(wasm_v128_or(wasm_i8x16_eq(wasm_v128_load(skipCur + groupTile), processedVec), wasm_v128_not(tileLaneVec)));
+
+			// group cache: [0] valid, [1] tiles, [2] population, [3] rowOccupied, [4] nextTiles, [5] belowNextTiles,
+			// [6] aboveNextTiles, [7] spill flags, [8] diedTiles, [9..16] columnOccupied pairs (16 x 16 bits)
+			uint32_t *const groupEntry = groupCache + (th * tileGridWidth + tw) * SKIP_GROUP_WORDS;
+
 			// check if any are occupied
-			if (tiles) {
-				// get the destination
-				uint32_t nextTiles = *(nextTileRow + tw);
-				uint32_t belowNextTiles = *(belowNextTileRow + tw);
-				uint32_t aboveNextTiles = *(aboveNextTileRow + tw);
+			if (tiles && groupClean && groupEntry[0] && groupEntry[1] == tiles) {
+				// no tile in the group can change: replay the group's cached effects
+				population += groupEntry[2];
+				rowOccupied16[th] |= groupEntry[3];
+				for (uint32_t k = 0; k < 8; k++) {
+					columnOccupied16[(tw << 4) + 2 * k] |= groupEntry[9 + k] & 0xffff;
+					columnOccupied16[(tw << 4) + 2 * k + 1] |= groupEntry[9 + k] >> 16;
+				}
+				nextTileRow[tw] |= groupEntry[4];
+				if (th > 0) {
+					belowNextTileRow[tw] |= groupEntry[5];
+				}
+				if (th < tileRows - 1) {
+					aboveNextTileRow[tw] |= groupEntry[6];
+				}
+				const uint32_t spill = groupEntry[7];
+				if (spill) {
+					if (spill & 1) nextTileRow[tw - 1] |= 1;
+					if (spill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (spill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (spill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+				diedTiles = groupEntry[8];
+
+				// the group's tiles were skipped this generation
+				wasm_v128_store(skipNext + groupTile, wasm_v128_or(wasm_v128_load(skipNext + groupTile), wasm_v128_and(tileLaneVec, processedVec)));
+
+				// next tile columns
+				leftX += xSize << 4;
+			} else if (tiles) {
+				// the group's effects are collected locally, applied at the end and cached
+				uint32_t nextTiles = 0;
+				uint32_t belowNextTiles = 0;
+				uint32_t aboveNextTiles = 0;
+				uint32_t groupRow = 0;
+				uint32_t groupSpill = 0;
+				uint16_t groupCol[16] = {0};
+				const uint32_t groupPopBefore = population;
 
 				// compute next colour for each tile in the set
 				for (int32_t bit = 15; bit >= 0; bit--) {
@@ -5603,173 +7175,226 @@ void nextGenerationRuleLoaderMooreLookup2(
 						// clear the edge flags
 						uint32_t neighbours = 0;
 
-						// process the bottom row of the tile
-						uint32_t y = bottomY;
-						uint32_t rowIndex = 32768;
+						// tile cache: [0] population, [1] colOccupied | rowOccupied << 16, [2] anyAlive
+						const uint32_t skipX = (tw << 4) + (15 - bit);
+						const uint32_t skipTile = th * tileCols + skipX;
+						uint32_t *const tileEntry = tileCache + SKIP_TILE_WORDS * skipTile;
 
-						// get pointers to the current source row, the row above and row below
-						uint8_t *gridRow1 = grid + y * colourGridWidth;
-						v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
+						if (skipCur[skipTile] == SKIP_PROCESSED) {
+							// neither this tile nor its neighbours changed last generation so the tile cannot change, and the
+							// destination already holds its cells: replay the cached bookkeeping (there are no births or deaths)
+							population += tileEntry[0];
+							colOccupied = tileEntry[1] & 0xffff;
+							rowOccupied = tileEntry[1] >> 16;
+							anyAlive = tileEntry[2];
+							skipNext[skipTile] |= SKIP_PROCESSED;
+						} else {
+							// lanes in which any cell of this tile changed
+							v128_t changedVec = zeroVec;
+							const uint32_t popBefore = population;
 
-						uint8_t *gridRow0 = y ? gridRow1 - colourGridWidth : blankColourRow;
-						v128_t aboveCellsVec = y ? wasm_v128_load(gridRow0 + leftX) : zeroVec;
+							// process the bottom row of the tile
+							uint32_t y = bottomY;
+							uint32_t rowIndex = 32768;
 
-						uint8_t *gridRow2 = gridRow1 + colourGridWidth;
-						v128_t belowCellsVec = wasm_v128_load(gridRow2 + leftX);
+							// get pointers to the current source row, the row above and row below
+							uint8_t *gridRow1 = grid + y * colourGridWidth;
+							v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
 
-						// combine the three rows with shifts since we can fit 3 x 2 bits in the 8 bit lane
-						v128_t combinedVec = wasm_v128_or(aboveCellsVec, wasm_i8x16_shl(origCellsVec, 2));
-						combinedVec = wasm_v128_or(combinedVec, wasm_i8x16_shl(belowCellsVec, 4));
+							uint8_t *gridRow0 = y ? gridRow1 - colourGridWidth : blankColourRow;
+							v128_t aboveCellsVec = y ? wasm_v128_load(gridRow0 + leftX) : zeroVec;
 
-						// get pointer to destintation row
-						uint8_t *nextRow = nextGrid + y * colourGridWidth;
+							uint8_t *gridRow2 = gridRow1 + colourGridWidth;
+							v128_t belowCellsVec = wasm_v128_load(gridRow2 + leftX);
 
-						// process each row of the tile
-						while (y < topY) {
-							// process each column in the row
-							uint32_t index;
-
-							// process each cell along the tile row
-							uint8_t ne = wasm_u8x16_extract_lane(combinedVec, 1);
-							uint8_t n = wasm_u8x16_extract_lane(combinedVec, 0);
-
-							if (leftX == 0) {
-								// handle left edge of grid
-								index = (n << 6) | (ne << 12);
-							} else {
-								index = gridRow0[leftX - 1] | (gridRow1[leftX - 1] << 2) | (gridRow2[leftX - 1] << 4) | (n << 6) | (ne << 12);
-							}
-							const uint8_t state0 = lookup[index];
-
-							// process middle lanes
-							ne = wasm_u8x16_extract_lane(combinedVec, 2);
-							index = (index >> 6) | (ne << 12);
-							const uint8_t state1 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 3);
-							index = (index >> 6) | (ne << 12);
-							const uint8_t state2 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 4);
-							index = (index >> 6) | (ne << 12);
-							const uint8_t state3 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 5);
-							index = (index >> 6) | (ne << 12);
-							const uint8_t state4 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 6);
-							index = (index >> 6) | (ne << 12);
-							const uint8_t state5 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 7);
-							index = (index >> 6) | (ne << 12);
-							const uint8_t state6 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 8);
-							index = (index >> 6) | (ne << 12);
-							const uint8_t state7 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 9);
-							index = (index >> 6) | (ne << 12);
-							const uint8_t state8 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 10);
-							index = (index >> 6) | (ne << 12);
-							const uint8_t state9 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 11);
-							index = (index >> 6) | (ne << 12);
-							const uint8_t state10 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 12);
-							index = (index >> 6) | (ne << 12);
-							const uint8_t state11 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 13);
-							index = (index >> 6) | (ne << 12);
-							const uint8_t state12 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 14);
-							index = (index >> 6) | (ne << 12);
-							const uint8_t state13 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(combinedVec, 15);
-							index = (index >> 6) | (ne << 12);
-							const uint8_t state14 = lookup[index];
-
-							// handle right edge
-							uint8_t e, se;
-							if (leftX + 15 == width - 1) {
-								ne = 0;
-								e = 0;
-								se = 0;
-							} else {
-								ne = *(gridRow0 + leftX + 16);
-								e = *(gridRow1 + leftX + 16);
-								se = *(gridRow2 + leftX + 16);
-							}
-							index = (index >> 6) | (ne << 12) | (e << 14) | (se << 16);
-							const uint8_t state15 = lookup[index];
-
-							// write the new cells
-							v128_t writeVec = wasm_u8x16_make(state0, state1, state2, state3, state4, state5, state6, state7,
-								state8, state9, state10, state11, state12, state13, state14, state15);
-							wasm_v128_store(nextRow + leftX, writeVec);
-
-							// load new row
-							v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
-
-							// get original alive cells
-							v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
-							uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
-
-							// get new alive cells
-							v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
-							uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update births and deaths
-							births += __builtin_popcount(newAlive & ~origAlive);
-							deaths += __builtin_popcount(origAlive & ~newAlive);
-
-							// get new alive cells in correct order
-							newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
-							newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update population
-							population += __builtin_popcount(newAlive);
-
-							// check if any cell was alive in the source
-							anyAlive |= origAlive;
-
-							if (newAlive) {
-								colOccupied |= newAlive;
-								rowOccupied |= rowIndex;
-							}
-
-							// next row
-							y++;
-							rowIndex >>= 1;
-
-							// move the three source rows up
-							aboveCellsVec = origCellsVec;
-							origCellsVec = belowCellsVec;
-							gridRow0 = gridRow1;
-							gridRow1 += colourGridWidth;
-
-							// handle bottom of grid
-							gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankColourRow;
-							belowCellsVec = (y < height - 1) ? wasm_v128_load(gridRow2 + leftX) : zeroVec;
-
-							combinedVec = wasm_v128_or(aboveCellsVec, wasm_i8x16_shl(origCellsVec, 2));
+							// combine the three rows with shifts since we can fit 3 x 2 bits in the 8 bit lane
+							v128_t combinedVec = wasm_v128_or(aboveCellsVec, wasm_i8x16_shl(origCellsVec, 2));
 							combinedVec = wasm_v128_or(combinedVec, wasm_i8x16_shl(belowCellsVec, 4));
 
-							// next destination row
-							nextRow += colourGridWidth;
+							// get pointer to destintation row
+							uint8_t *nextRow = nextGrid + y * colourGridWidth;
+
+							// process each row of the tile
+							while (y < topY) {
+								// process each column in the row
+								uint32_t index;
+
+								// process each cell along the tile row
+								uint8_t ne = wasm_u8x16_extract_lane(combinedVec, 1);
+								uint8_t n = wasm_u8x16_extract_lane(combinedVec, 0);
+
+								if (leftX == 0) {
+									// handle left edge of grid
+									index = (n << 6) | (ne << 12);
+								} else {
+									index = gridRow0[leftX - 1] | (gridRow1[leftX - 1] << 2) | (gridRow2[leftX - 1] << 4) | (n << 6) | (ne << 12);
+								}
+								const uint8_t state0 = lookup[index];
+
+								// process middle lanes
+								ne = wasm_u8x16_extract_lane(combinedVec, 2);
+								index = (index >> 6) | (ne << 12);
+								const uint8_t state1 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 3);
+								index = (index >> 6) | (ne << 12);
+								const uint8_t state2 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 4);
+								index = (index >> 6) | (ne << 12);
+								const uint8_t state3 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 5);
+								index = (index >> 6) | (ne << 12);
+								const uint8_t state4 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 6);
+								index = (index >> 6) | (ne << 12);
+								const uint8_t state5 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 7);
+								index = (index >> 6) | (ne << 12);
+								const uint8_t state6 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 8);
+								index = (index >> 6) | (ne << 12);
+								const uint8_t state7 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 9);
+								index = (index >> 6) | (ne << 12);
+								const uint8_t state8 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 10);
+								index = (index >> 6) | (ne << 12);
+								const uint8_t state9 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 11);
+								index = (index >> 6) | (ne << 12);
+								const uint8_t state10 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 12);
+								index = (index >> 6) | (ne << 12);
+								const uint8_t state11 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 13);
+								index = (index >> 6) | (ne << 12);
+								const uint8_t state12 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 14);
+								index = (index >> 6) | (ne << 12);
+								const uint8_t state13 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(combinedVec, 15);
+								index = (index >> 6) | (ne << 12);
+								const uint8_t state14 = lookup[index];
+
+								// handle right edge
+								uint8_t e, se;
+								if (leftX + 15 == width - 1) {
+									ne = 0;
+									e = 0;
+									se = 0;
+								} else {
+									ne = *(gridRow0 + leftX + 16);
+									e = *(gridRow1 + leftX + 16);
+									se = *(gridRow2 + leftX + 16);
+								}
+								index = (index >> 6) | (ne << 12) | (e << 14) | (se << 16);
+								const uint8_t state15 = lookup[index];
+
+								// write the new cells
+								v128_t writeVec = wasm_u8x16_make(state0, state1, state2, state3, state4, state5, state6, state7,
+									state8, state9, state10, state11, state12, state13, state14, state15);
+								wasm_v128_store(nextRow + leftX, writeVec);
+
+								// load new row
+								v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
+
+								// note which cells in this row changed
+								changedVec = wasm_v128_or(changedVec, wasm_i8x16_ne(newCellsVec, origCellsVec));
+
+								// get original alive cells
+								v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+								uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
+
+								// get new alive cells
+								v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+								uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+								// update births and deaths
+								births += __builtin_popcount(newAlive & ~origAlive);
+								deaths += __builtin_popcount(origAlive & ~newAlive);
+
+								// get new alive cells in correct order
+								newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+								newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+								// update population
+								population += __builtin_popcount(newAlive);
+
+								// check if any cell was alive in the source
+								anyAlive |= origAlive;
+
+								if (newAlive) {
+									colOccupied |= newAlive;
+									rowOccupied |= rowIndex;
+								}
+
+								// next row
+								y++;
+								rowIndex >>= 1;
+
+								// move the three source rows up
+								aboveCellsVec = origCellsVec;
+								origCellsVec = belowCellsVec;
+								gridRow0 = gridRow1;
+								gridRow1 += colourGridWidth;
+
+								// handle bottom of grid
+								gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankColourRow;
+								belowCellsVec = (y < height - 1) ? wasm_v128_load(gridRow2 + leftX) : zeroVec;
+
+								combinedVec = wasm_v128_or(aboveCellsVec, wasm_i8x16_shl(origCellsVec, 2));
+								combinedVec = wasm_v128_or(combinedVec, wasm_i8x16_shl(belowCellsVec, 4));
+
+								// next destination row
+								nextRow += colourGridWidth;
+							}
+
+							// save the bookkeeping for when the tile is skipped
+							tileEntry[0] = population - popBefore;
+							tileEntry[1] = colOccupied | (rowOccupied << 16);
+							tileEntry[2] = anyAlive;
+
+							const uint32_t changed = wasm_i8x16_bitmask(changedVec);
+							if (changed) {
+								// which cells in the first and last rows changed
+								const uint32_t tileOffset = bottomY * colourGridWidth + leftX;
+								const uint32_t lastOffset = tileOffset + (ySize - 1) * colourGridWidth;
+								const uint32_t firstRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + tileOffset), wasm_v128_load(grid + tileOffset)));
+								const uint32_t lastRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + lastOffset), wasm_v128_load(grid + lastOffset)));
+
+								// mark this tile, and each neighbouring tile whose neighbourhood includes a changed cell, to be processed
+								// next generation
+								skipNext[skipTile] |= SKIP_PROCESSED | SKIP_DIRTY;
+								const uint32_t hasLeft = (skipX > 0), hasRight = (skipX < tileCols - 1);
+								const uint32_t hasBelow = (th > 0), hasAbove = (th < tileRows - 1);
+								if ((changed & 1) && hasLeft) skipNext[skipTile - 1] |= SKIP_DIRTY;
+								if ((changed & 0x8000) && hasRight) skipNext[skipTile + 1] |= SKIP_DIRTY;
+								if (firstRowChg && hasBelow) skipNext[skipTile - tileCols] |= SKIP_DIRTY;
+								if (lastRowChg && hasAbove) skipNext[skipTile + tileCols] |= SKIP_DIRTY;
+								// Moore: the corner cells also affect the diagonal tiles
+								if ((firstRowChg & 1) && hasBelow && hasLeft) skipNext[skipTile - tileCols - 1] |= SKIP_DIRTY;
+								if ((firstRowChg & 0x8000) && hasBelow && hasRight) skipNext[skipTile - tileCols + 1] |= SKIP_DIRTY;
+								if ((lastRowChg & 1) && hasAbove && hasLeft) skipNext[skipTile + tileCols - 1] |= SKIP_DIRTY;
+								if ((lastRowChg & 0x8000) && hasAbove && hasRight) skipNext[skipTile + tileCols + 1] |= SKIP_DIRTY;
+							} else {
+								skipNext[skipTile] |= SKIP_PROCESSED;
+							}
 						}
 
 						// update the column and row occupied cells
-						columnOccupied16[leftX >> 4] |= colOccupied;
+						groupCol[15 - bit] = colOccupied;
 
 						// update tile grid if any cells are set
 						if (colOccupied) {
@@ -5814,7 +7439,7 @@ void nextGenerationRuleLoaderMooreLookup2(
 									} else {
 										// set in previous set if not at left edge
 										if ((tw > 0) && (leftX > 0)) {
-											nextTileRow[tw - 1] |= 1;
+											groupSpill |= 1;
 										}
 									}
 								}
@@ -5826,7 +7451,7 @@ void nextGenerationRuleLoaderMooreLookup2(
 									} else {
 										// set carry over to go into next set if not at right edge
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											nextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 2;
 										}
 									}
 								}
@@ -5849,7 +7474,7 @@ void nextGenerationRuleLoaderMooreLookup2(
 										belowNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											belowNextTileRow[tw - 1] |= 1;
+											groupSpill |= 4;
 										}
 									}
 								}
@@ -5860,7 +7485,7 @@ void nextGenerationRuleLoaderMooreLookup2(
 										belowNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											belowNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 8;
 										}
 									}
 								}
@@ -5871,7 +7496,7 @@ void nextGenerationRuleLoaderMooreLookup2(
 										aboveNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											aboveNextTileRow[tw - 1] |= 1;
+											groupSpill |= 16;
 										}
 									}
 								}
@@ -5882,7 +7507,7 @@ void nextGenerationRuleLoaderMooreLookup2(
 										aboveNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											aboveNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 32;
 										}
 									}
 								}
@@ -5895,7 +7520,7 @@ void nextGenerationRuleLoaderMooreLookup2(
 						}
 
 						// save the row occupied falgs
-						rowOccupied16[th] |= rowOccupied;
+						groupRow |= rowOccupied;
 					}
 
 					// next tile columns
@@ -5909,6 +7534,34 @@ void nextGenerationRuleLoaderMooreLookup2(
 				}
 				if (th < tileRows - 1) {
 					aboveNextTileRow[tw] |= aboveNextTiles;
+				}
+
+				// apply the occupancy and the tiles set in the neighbouring groups
+				rowOccupied16[th] |= groupRow;
+				for (uint32_t k = 0; k < 16; k++) {
+					columnOccupied16[(tw << 4) + k] |= groupCol[k];
+				}
+				if (groupSpill) {
+					if (groupSpill & 1) nextTileRow[tw - 1] |= 1;
+					if (groupSpill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+
+				// cache the group's effects for when every tile in it is skipped
+				groupEntry[0] = 1;
+				groupEntry[1] = tiles;
+				groupEntry[2] = population - groupPopBefore;
+				groupEntry[3] = groupRow;
+				groupEntry[4] = nextTiles;
+				groupEntry[5] = belowNextTiles;
+				groupEntry[6] = aboveNextTiles;
+				groupEntry[7] = groupSpill;
+				groupEntry[8] = diedTiles;
+				for (uint32_t k = 0; k < 8; k++) {
+					groupEntry[9 + k] = groupCol[2 * k] | ((uint32_t)groupCol[2 * k + 1] << 16);
 				}
 			} else {
 				// skip tile set
@@ -5934,6 +7587,9 @@ void nextGenerationRuleLoaderMooreLookup2(
 	for (uint32_t y = 0; y < tileGridSize; y++) {
 		colourTileHistoryGrid[y] |= tileGrid[y] | nextTileGrid[y];
 	}
+
+	// the next call continues from this generation
+	skipState[0] = counter + 1;
 
 	// return data to JS
 	*shared++ = population;
@@ -5979,7 +7635,9 @@ void nextGenerationRuleLoaderMooreLookup3(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const skipDirty,
+	uint32_t *const skipState
 ) {
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
@@ -5993,6 +7651,42 @@ void nextGenerationRuleLoaderMooreLookup3(
 	// constants
 	const v128_t zeroVec = wasm_u8x16_splat(0);
 	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+
+	// change-driven tile skip
+	// a cell's next state depends only on its Moore neighbourhood, so a tile that was processed (or skipped) in the
+	// previous generation, and in which neither its own cells nor any neighbouring cell inside its neighbourhood changed,
+	// cannot change in this generation; the destination buffer then already holds its cells (they are the same as the source)
+	// so nothing is written and its bookkeeping is replayed from a cache
+	// skipDirty: 2 * tileRows * tileCols bytes, two maps used alternately by counter parity; each byte has SKIP_PROCESSED set
+	// if the tile was processed or skipped in the generation that wrote the map and SKIP_DIRTY set if it or a neighbour changed
+	// skipState: SKIP_HEADER words, then SKIP_TILE_WORDS per tile, then SKIP_GROUP_WORDS per 16 tile group
+	// header: [0] expected counter, [1] [2] [3] rule identity, [4] width, [5] height, [6] kernel, [7] rule identity
+	// any change to the grid made outside the iterator must set skipState[0] = 0xffffffff (or mark the affected tiles dirty)
+	const uint32_t numTiles = tileRows * tileCols;
+	const uint8_t *const skipCur = skipDirty + (counter & 1) * numTiles;
+	uint8_t *const skipNext = skipDirty + ((counter & 1) ^ 1) * numTiles;
+	uint32_t *const tileCache = skipState + SKIP_HEADER;
+	uint32_t *const groupCache = tileCache + SKIP_TILE_WORDS * numTiles;
+
+	if (skipState[0] != counter || skipState[1] != (uint32_t)lookup || skipState[2] != 0 || skipState[3] != 0
+		|| skipState[4] != width || skipState[5] != height || skipState[6] != 9 || skipState[7] != 0) {
+		// not the generation after the last one processed, or the rule, iterator or grid changed: process every tile
+		memset((uint8_t *)skipCur, SKIP_DIRTY, numTiles);
+		memset(groupCache, 0, tileGridSize * SKIP_GROUP_WORDS * sizeof(*groupCache));
+		skipState[1] = (uint32_t)lookup;
+		skipState[2] = 0;
+		skipState[3] = 0;
+		skipState[4] = width;
+		skipState[5] = height;
+		skipState[6] = 9;
+		skipState[7] = 0;
+	}
+	memset(skipNext, 0, numTiles);
+
+	// lane i of a 16 tile group is tile bit 15 - i
+	const v128_t laneByteVec = wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+	const v128_t laneBitVec = wasm_u8x16_make(128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1);
+	const v128_t processedVec = wasm_u8x16_splat(SKIP_PROCESSED);
 
 	// switch buffers each generation
 	uint8_t *grid = nextColourGrid;
@@ -6049,12 +7743,57 @@ void nextGenerationRuleLoaderMooreLookup3(
 			uint32_t tiles = *(tileRow + tw);
 			uint32_t diedTiles = 0;
 
+			// the group's tiles that were processed or skipped last generation with no change in or around them
+			const uint32_t groupTile = th * tileCols + (tw << 4);
+			const v128_t tileLaneVec = wasm_v128_any_true(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec)) ?
+				wasm_i8x16_ne(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec), zeroVec) : zeroVec;
+			const uint32_t groupClean = wasm_i8x16_all_true(wasm_v128_or(wasm_i8x16_eq(wasm_v128_load(skipCur + groupTile), processedVec), wasm_v128_not(tileLaneVec)));
+
+			// group cache: [0] valid, [1] tiles, [2] population, [3] rowOccupied, [4] nextTiles, [5] belowNextTiles,
+			// [6] aboveNextTiles, [7] spill flags, [8] diedTiles, [9..16] columnOccupied pairs (16 x 16 bits)
+			uint32_t *const groupEntry = groupCache + (th * tileGridWidth + tw) * SKIP_GROUP_WORDS;
+
 			// check if any are occupied
-			if (tiles) {
-				// get the destination
-				uint32_t nextTiles = *(nextTileRow + tw);
-				uint32_t belowNextTiles = *(belowNextTileRow + tw);
-				uint32_t aboveNextTiles = *(aboveNextTileRow + tw);
+			if (tiles && groupClean && groupEntry[0] && groupEntry[1] == tiles) {
+				// no tile in the group can change: replay the group's cached effects
+				population += groupEntry[2];
+				rowOccupied16[th] |= groupEntry[3];
+				for (uint32_t k = 0; k < 8; k++) {
+					columnOccupied16[(tw << 4) + 2 * k] |= groupEntry[9 + k] & 0xffff;
+					columnOccupied16[(tw << 4) + 2 * k + 1] |= groupEntry[9 + k] >> 16;
+				}
+				nextTileRow[tw] |= groupEntry[4];
+				if (th > 0) {
+					belowNextTileRow[tw] |= groupEntry[5];
+				}
+				if (th < tileRows - 1) {
+					aboveNextTileRow[tw] |= groupEntry[6];
+				}
+				const uint32_t spill = groupEntry[7];
+				if (spill) {
+					if (spill & 1) nextTileRow[tw - 1] |= 1;
+					if (spill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (spill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (spill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+				diedTiles = groupEntry[8];
+
+				// the group's tiles were skipped this generation
+				wasm_v128_store(skipNext + groupTile, wasm_v128_or(wasm_v128_load(skipNext + groupTile), wasm_v128_and(tileLaneVec, processedVec)));
+
+				// next tile columns
+				leftX += xSize << 4;
+			} else if (tiles) {
+				// the group's effects are collected locally, applied at the end and cached
+				uint32_t nextTiles = 0;
+				uint32_t belowNextTiles = 0;
+				uint32_t aboveNextTiles = 0;
+				uint32_t groupRow = 0;
+				uint32_t groupSpill = 0;
+				uint16_t groupCol[16] = {0};
+				const uint32_t groupPopBefore = population;
 
 				// compute next colour for each tile in the set
 				for (int32_t bit = 15; bit >= 0; bit--) {
@@ -6072,187 +7811,240 @@ void nextGenerationRuleLoaderMooreLookup3(
 						// clear the edge flags
 						uint32_t neighbours = 0;
 
-						// process the bottom row of the tile
-						uint32_t y = bottomY;
-						uint32_t rowIndex = 32768;
+						// tile cache: [0] population, [1] colOccupied | rowOccupied << 16, [2] anyAlive
+						const uint32_t skipX = (tw << 4) + (15 - bit);
+						const uint32_t skipTile = th * tileCols + skipX;
+						uint32_t *const tileEntry = tileCache + SKIP_TILE_WORDS * skipTile;
 
-						// get pointers to the current source row, the row above and row below
-						uint8_t *gridRow1 = grid + y * colourGridWidth;
-						v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
+						if (skipCur[skipTile] == SKIP_PROCESSED) {
+							// neither this tile nor its neighbours changed last generation so the tile cannot change, and the
+							// destination already holds its cells: replay the cached bookkeeping (there are no births or deaths)
+							population += tileEntry[0];
+							colOccupied = tileEntry[1] & 0xffff;
+							rowOccupied = tileEntry[1] >> 16;
+							anyAlive = tileEntry[2];
+							skipNext[skipTile] |= SKIP_PROCESSED;
+						} else {
+							// lanes in which any cell of this tile changed
+							v128_t changedVec = zeroVec;
+							const uint32_t popBefore = population;
 
-						uint8_t *gridRow0 = y ? gridRow1 - colourGridWidth : blankColourRow;
-						v128_t aboveCellsVec = y ? wasm_v128_load(gridRow0 + leftX) : zeroVec;
+							// process the bottom row of the tile
+							uint32_t y = bottomY;
+							uint32_t rowIndex = 32768;
 
-						uint8_t *gridRow2 = gridRow1 + colourGridWidth;
-						v128_t belowCellsVec = wasm_v128_load(gridRow2 + leftX);
+							// get pointers to the current source row, the row above and row below
+							uint8_t *gridRow1 = grid + y * colourGridWidth;
+							v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
 
-						// combine the middle and bottom row with a shift since we can fit 2 x 3 bits in the 8 bit lane
-						v128_t botTwoVec = wasm_v128_or(origCellsVec, wasm_i8x16_shl(belowCellsVec, 3));
+							uint8_t *gridRow0 = y ? gridRow1 - colourGridWidth : blankColourRow;
+							v128_t aboveCellsVec = y ? wasm_v128_load(gridRow0 + leftX) : zeroVec;
 
-						// get pointer to destintation row
-						uint8_t *nextRow = nextGrid + y * colourGridWidth;
+							uint8_t *gridRow2 = gridRow1 + colourGridWidth;
+							v128_t belowCellsVec = wasm_v128_load(gridRow2 + leftX);
 
-						// process each row of the tile
-						while (y < topY) {
-							// process each column in the row
-							uint32_t index;
+							// combine the middle and bottom row with a shift since we can fit 2 x 3 bits in the 8 bit lane
+							v128_t botTwoVec = wasm_v128_or(origCellsVec, wasm_i8x16_shl(belowCellsVec, 3));
 
-							// process each cell along the tile row
-							uint8_t ne = wasm_u8x16_extract_lane(aboveCellsVec, 1);
-							uint8_t e = wasm_u8x16_extract_lane(botTwoVec, 1);
-							uint8_t n = wasm_u8x16_extract_lane(aboveCellsVec, 0);
-							uint8_t c = wasm_u8x16_extract_lane(botTwoVec, 0);
+							// get pointer to destintation row
+							uint8_t *nextRow = nextGrid + y * colourGridWidth;
 
-							if (leftX == 0) {
-								// handle left edge of grid
-								index = (n << 9) | (c << 12) | (ne << 18) | (e << 21);
+							// process each row of the tile
+							while (y < topY) {
+								// process each column in the row
+								uint32_t index;
+
+								// process each cell along the tile row
+								uint8_t ne = wasm_u8x16_extract_lane(aboveCellsVec, 1);
+								uint8_t e = wasm_u8x16_extract_lane(botTwoVec, 1);
+								uint8_t n = wasm_u8x16_extract_lane(aboveCellsVec, 0);
+								uint8_t c = wasm_u8x16_extract_lane(botTwoVec, 0);
+
+								if (leftX == 0) {
+									// handle left edge of grid
+									index = (n << 9) | (c << 12) | (ne << 18) | (e << 21);
+								} else {
+									index = gridRow0[leftX - 1] | (gridRow1[leftX - 1] << 3) | (gridRow2[leftX - 1] << 6) | (n << 9) | (c << 12) | (ne << 18) | (e << 21);
+								}
+								const uint8_t state0 = lookup[index];
+
+								// process middle lanes
+								ne = wasm_u8x16_extract_lane(aboveCellsVec, 2);
+								e = wasm_u8x16_extract_lane(botTwoVec, 2);
+								index = (index >> 9) | (ne << 18) | (e << 21);
+								const uint8_t state1 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(aboveCellsVec, 3);
+								e = wasm_u8x16_extract_lane(botTwoVec, 3);
+								index = (index >> 9) | (ne << 18) | (e << 21);
+								const uint8_t state2 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(aboveCellsVec, 4);
+								e = wasm_u8x16_extract_lane(botTwoVec, 4);
+								index = (index >> 9) | (ne << 18) | (e << 21);
+								const uint8_t state3 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(aboveCellsVec, 5);
+								e = wasm_u8x16_extract_lane(botTwoVec, 5);
+								index = (index >> 9) | (ne << 18) | (e << 21);
+								const uint8_t state4 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(aboveCellsVec, 6);
+								e = wasm_u8x16_extract_lane(botTwoVec, 6);
+								index = (index >> 9) | (ne << 18) | (e << 21);
+								const uint8_t state5 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(aboveCellsVec, 7);
+								e = wasm_u8x16_extract_lane(botTwoVec, 7);
+								index = (index >> 9) | (ne << 18) | (e << 21);
+								const uint8_t state6 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(aboveCellsVec, 8);
+								e = wasm_u8x16_extract_lane(botTwoVec, 8);
+								index = (index >> 9) | (ne << 18) | (e << 21);
+								const uint8_t state7 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(aboveCellsVec, 9);
+								e = wasm_u8x16_extract_lane(botTwoVec, 9);
+								index = (index >> 9) | (ne << 18) | (e << 21);
+								const uint8_t state8 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(aboveCellsVec, 10);
+								e = wasm_u8x16_extract_lane(botTwoVec, 10);
+								index = (index >> 9) | (ne << 18) | (e << 21);
+								const uint8_t state9 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(aboveCellsVec, 11);
+								e = wasm_u8x16_extract_lane(botTwoVec, 11);
+								index = (index >> 9) | (ne << 18) | (e << 21);
+								const uint8_t state10 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(aboveCellsVec, 12);
+								e = wasm_u8x16_extract_lane(botTwoVec, 12);
+								index = (index >> 9) | (ne << 18) | (e << 21);
+								const uint8_t state11 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(aboveCellsVec, 13);
+								e = wasm_u8x16_extract_lane(botTwoVec, 13);
+								index = (index >> 9) | (ne << 18) | (e << 21);
+								const uint8_t state12 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(aboveCellsVec, 14);
+								e = wasm_u8x16_extract_lane(botTwoVec, 14);
+								index = (index >> 9) | (ne << 18) | (e << 21);
+								const uint8_t state13 = lookup[index];
+
+								ne = wasm_u8x16_extract_lane(aboveCellsVec, 15);
+								e = wasm_u8x16_extract_lane(botTwoVec, 15);
+								index = (index >> 9) | (ne << 18) | (e << 21);
+								const uint8_t state14 = lookup[index];
+
+								// handle right edge
+								uint8_t se;
+								if (leftX + 15 == width - 1) {
+									ne = 0;
+									e = 0;
+									se = 0;
+								} else {
+									ne = *(gridRow0 + leftX + 16);
+									e = *(gridRow1 + leftX + 16);
+									se = *(gridRow2 + leftX + 16);
+								}
+								index = (index >> 9) | (ne << 18) | (e << 21) | (se << 24);
+								const uint8_t state15 = lookup[index];
+
+								// write the new cells
+								v128_t writeVec = wasm_u8x16_make(state0, state1, state2, state3, state4, state5, state6, state7,
+									state8, state9, state10, state11, state12, state13, state14, state15);
+								wasm_v128_store(nextRow + leftX, writeVec);
+
+								// load new row
+								v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
+
+								// note which cells in this row changed
+								changedVec = wasm_v128_or(changedVec, wasm_i8x16_ne(newCellsVec, origCellsVec));
+
+								// get original alive cells
+								v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+								uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
+
+								// get new alive cells
+								v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+								uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+								// update births and deaths
+								births += __builtin_popcount(newAlive & ~origAlive);
+								deaths += __builtin_popcount(origAlive & ~newAlive);
+
+								// get new alive cells in correct order
+								newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+								newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+								// update population
+								population += __builtin_popcount(newAlive);
+
+								// check if any cell was alive in the source
+								anyAlive |= origAlive;
+
+								if (newAlive) {
+									colOccupied |= newAlive;
+									rowOccupied |= rowIndex;
+								}
+
+								// next row
+								y++;
+								rowIndex >>= 1;
+
+								// move the three source rows up
+								aboveCellsVec = origCellsVec;
+								origCellsVec = belowCellsVec;
+								gridRow0 = gridRow1;
+								gridRow1 += colourGridWidth;
+
+								// handle bottom of grid
+								gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankColourRow;
+								belowCellsVec = (y < height - 1) ? wasm_v128_load(gridRow2 + leftX) : zeroVec;
+
+								botTwoVec = wasm_v128_or(origCellsVec, wasm_i8x16_shl(belowCellsVec, 3));
+
+								// next destination row
+								nextRow += colourGridWidth;
+							}
+
+							// save the bookkeeping for when the tile is skipped
+							tileEntry[0] = population - popBefore;
+							tileEntry[1] = colOccupied | (rowOccupied << 16);
+							tileEntry[2] = anyAlive;
+
+							const uint32_t changed = wasm_i8x16_bitmask(changedVec);
+							if (changed) {
+								// which cells in the first and last rows changed
+								const uint32_t tileOffset = bottomY * colourGridWidth + leftX;
+								const uint32_t lastOffset = tileOffset + (ySize - 1) * colourGridWidth;
+								const uint32_t firstRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + tileOffset), wasm_v128_load(grid + tileOffset)));
+								const uint32_t lastRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + lastOffset), wasm_v128_load(grid + lastOffset)));
+
+								// mark this tile, and each neighbouring tile whose neighbourhood includes a changed cell, to be processed
+								// next generation
+								skipNext[skipTile] |= SKIP_PROCESSED | SKIP_DIRTY;
+								const uint32_t hasLeft = (skipX > 0), hasRight = (skipX < tileCols - 1);
+								const uint32_t hasBelow = (th > 0), hasAbove = (th < tileRows - 1);
+								if ((changed & 1) && hasLeft) skipNext[skipTile - 1] |= SKIP_DIRTY;
+								if ((changed & 0x8000) && hasRight) skipNext[skipTile + 1] |= SKIP_DIRTY;
+								if (firstRowChg && hasBelow) skipNext[skipTile - tileCols] |= SKIP_DIRTY;
+								if (lastRowChg && hasAbove) skipNext[skipTile + tileCols] |= SKIP_DIRTY;
+								// Moore: the corner cells also affect the diagonal tiles
+								if ((firstRowChg & 1) && hasBelow && hasLeft) skipNext[skipTile - tileCols - 1] |= SKIP_DIRTY;
+								if ((firstRowChg & 0x8000) && hasBelow && hasRight) skipNext[skipTile - tileCols + 1] |= SKIP_DIRTY;
+								if ((lastRowChg & 1) && hasAbove && hasLeft) skipNext[skipTile + tileCols - 1] |= SKIP_DIRTY;
+								if ((lastRowChg & 0x8000) && hasAbove && hasRight) skipNext[skipTile + tileCols + 1] |= SKIP_DIRTY;
 							} else {
-								index = gridRow0[leftX - 1] | (gridRow1[leftX - 1] << 3) | (gridRow2[leftX - 1] << 6) | (n << 9) | (c << 12) | (ne << 18) | (e << 21);
+								skipNext[skipTile] |= SKIP_PROCESSED;
 							}
-							const uint8_t state0 = lookup[index];
-
-							// process middle lanes
-							ne = wasm_u8x16_extract_lane(aboveCellsVec, 2);
-							e = wasm_u8x16_extract_lane(botTwoVec, 2);
-							index = (index >> 9) | (ne << 18) | (e << 21);
-							const uint8_t state1 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(aboveCellsVec, 3);
-							e = wasm_u8x16_extract_lane(botTwoVec, 3);
-							index = (index >> 9) | (ne << 18) | (e << 21);
-							const uint8_t state2 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(aboveCellsVec, 4);
-							e = wasm_u8x16_extract_lane(botTwoVec, 4);
-							index = (index >> 9) | (ne << 18) | (e << 21);
-							const uint8_t state3 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(aboveCellsVec, 5);
-							e = wasm_u8x16_extract_lane(botTwoVec, 5);
-							index = (index >> 9) | (ne << 18) | (e << 21);
-							const uint8_t state4 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(aboveCellsVec, 6);
-							e = wasm_u8x16_extract_lane(botTwoVec, 6);
-							index = (index >> 9) | (ne << 18) | (e << 21);
-							const uint8_t state5 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(aboveCellsVec, 7);
-							e = wasm_u8x16_extract_lane(botTwoVec, 7);
-							index = (index >> 9) | (ne << 18) | (e << 21);
-							const uint8_t state6 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(aboveCellsVec, 8);
-							e = wasm_u8x16_extract_lane(botTwoVec, 8);
-							index = (index >> 9) | (ne << 18) | (e << 21);
-							const uint8_t state7 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(aboveCellsVec, 9);
-							e = wasm_u8x16_extract_lane(botTwoVec, 9);
-							index = (index >> 9) | (ne << 18) | (e << 21);
-							const uint8_t state8 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(aboveCellsVec, 10);
-							e = wasm_u8x16_extract_lane(botTwoVec, 10);
-							index = (index >> 9) | (ne << 18) | (e << 21);
-							const uint8_t state9 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(aboveCellsVec, 11);
-							e = wasm_u8x16_extract_lane(botTwoVec, 11);
-							index = (index >> 9) | (ne << 18) | (e << 21);
-							const uint8_t state10 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(aboveCellsVec, 12);
-							e = wasm_u8x16_extract_lane(botTwoVec, 12);
-							index = (index >> 9) | (ne << 18) | (e << 21);
-							const uint8_t state11 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(aboveCellsVec, 13);
-							e = wasm_u8x16_extract_lane(botTwoVec, 13);
-							index = (index >> 9) | (ne << 18) | (e << 21);
-							const uint8_t state12 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(aboveCellsVec, 14);
-							e = wasm_u8x16_extract_lane(botTwoVec, 14);
-							index = (index >> 9) | (ne << 18) | (e << 21);
-							const uint8_t state13 = lookup[index];
-
-							ne = wasm_u8x16_extract_lane(aboveCellsVec, 15);
-							e = wasm_u8x16_extract_lane(botTwoVec, 15);
-							index = (index >> 9) | (ne << 18) | (e << 21);
-							const uint8_t state14 = lookup[index];
-
-							// handle right edge
-							uint8_t se;
-							if (leftX + 15 == width - 1) {
-								ne = 0;
-								e = 0;
-								se = 0;
-							} else {
-								ne = *(gridRow0 + leftX + 16);
-								e = *(gridRow1 + leftX + 16);
-								se = *(gridRow2 + leftX + 16);
-							}
-							index = (index >> 9) | (ne << 18) | (e << 21) | (se << 24);
-							const uint8_t state15 = lookup[index];
-
-							// write the new cells
-							v128_t writeVec = wasm_u8x16_make(state0, state1, state2, state3, state4, state5, state6, state7,
-								state8, state9, state10, state11, state12, state13, state14, state15);
-							wasm_v128_store(nextRow + leftX, writeVec);
-
-							// load new row
-							v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
-
-							// get original alive cells
-							v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
-							uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
-
-							// get new alive cells
-							v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
-							uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update births and deaths
-							births += __builtin_popcount(newAlive & ~origAlive);
-							deaths += __builtin_popcount(origAlive & ~newAlive);
-
-							// get new alive cells in correct order
-							newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
-							newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update population
-							population += __builtin_popcount(newAlive);
-
-							// check if any cell was alive in the source
-							anyAlive |= origAlive;
-
-							if (newAlive) {
-								colOccupied |= newAlive;
-								rowOccupied |= rowIndex;
-							}
-
-							// next row
-							y++;
-							rowIndex >>= 1;
-
-							// move the three source rows up
-							aboveCellsVec = origCellsVec;
-							origCellsVec = belowCellsVec;
-							gridRow0 = gridRow1;
-							gridRow1 += colourGridWidth;
-
-							// handle bottom of grid
-							gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankColourRow;
-							belowCellsVec = (y < height - 1) ? wasm_v128_load(gridRow2 + leftX) : zeroVec;
-
-							botTwoVec = wasm_v128_or(origCellsVec, wasm_i8x16_shl(belowCellsVec, 3));
-
-							// next destination row
-							nextRow += colourGridWidth;
 						}
 
 						// update the column and row occupied cells
-						columnOccupied16[leftX >> 4] |= colOccupied;
+						groupCol[15 - bit] = colOccupied;
 
 						// update tile grid if any cells are set
 						if (colOccupied) {
@@ -6297,7 +8089,7 @@ void nextGenerationRuleLoaderMooreLookup3(
 									} else {
 										// set in previous set if not at left edge
 										if ((tw > 0) && (leftX > 0)) {
-											nextTileRow[tw - 1] |= 1;
+											groupSpill |= 1;
 										}
 									}
 								}
@@ -6309,7 +8101,7 @@ void nextGenerationRuleLoaderMooreLookup3(
 									} else {
 										// set carry over to go into next set if not at right edge
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											nextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 2;
 										}
 									}
 								}
@@ -6332,7 +8124,7 @@ void nextGenerationRuleLoaderMooreLookup3(
 										belowNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											belowNextTileRow[tw - 1] |= 1;
+											groupSpill |= 4;
 										}
 									}
 								}
@@ -6343,7 +8135,7 @@ void nextGenerationRuleLoaderMooreLookup3(
 										belowNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											belowNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 8;
 										}
 									}
 								}
@@ -6354,7 +8146,7 @@ void nextGenerationRuleLoaderMooreLookup3(
 										aboveNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											aboveNextTileRow[tw - 1] |= 1;
+											groupSpill |= 16;
 										}
 									}
 								}
@@ -6365,7 +8157,7 @@ void nextGenerationRuleLoaderMooreLookup3(
 										aboveNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											aboveNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 32;
 										}
 									}
 								}
@@ -6378,7 +8170,7 @@ void nextGenerationRuleLoaderMooreLookup3(
 						}
 
 						// save the row occupied falgs
-						rowOccupied16[th] |= rowOccupied;
+						groupRow |= rowOccupied;
 					}
 
 					// next tile columns
@@ -6392,6 +8184,34 @@ void nextGenerationRuleLoaderMooreLookup3(
 				}
 				if (th < tileRows - 1) {
 					aboveNextTileRow[tw] |= aboveNextTiles;
+				}
+
+				// apply the occupancy and the tiles set in the neighbouring groups
+				rowOccupied16[th] |= groupRow;
+				for (uint32_t k = 0; k < 16; k++) {
+					columnOccupied16[(tw << 4) + k] |= groupCol[k];
+				}
+				if (groupSpill) {
+					if (groupSpill & 1) nextTileRow[tw - 1] |= 1;
+					if (groupSpill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+
+				// cache the group's effects for when every tile in it is skipped
+				groupEntry[0] = 1;
+				groupEntry[1] = tiles;
+				groupEntry[2] = population - groupPopBefore;
+				groupEntry[3] = groupRow;
+				groupEntry[4] = nextTiles;
+				groupEntry[5] = belowNextTiles;
+				groupEntry[6] = aboveNextTiles;
+				groupEntry[7] = groupSpill;
+				groupEntry[8] = diedTiles;
+				for (uint32_t k = 0; k < 8; k++) {
+					groupEntry[9 + k] = groupCol[2 * k] | ((uint32_t)groupCol[2 * k + 1] << 16);
 				}
 			} else {
 				// skip tile set
@@ -6417,6 +8237,9 @@ void nextGenerationRuleLoaderMooreLookup3(
 	for (uint32_t y = 0; y < tileGridSize; y++) {
 		colourTileHistoryGrid[y] |= tileGrid[y] | nextTileGrid[y];
 	}
+
+	// the next call continues from this generation
+	skipState[0] = counter + 1;
 
 	// return data to JS
 	*shared++ = population;
@@ -6464,10 +8287,10 @@ void nextGenerationRuleTreeMoorePartial4(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const skipDirty,
+	uint32_t *const skipState
 ) {
-	uint32_t nw, n, ne, w, c, e, sw, s, se;
-
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
 
@@ -6481,7 +8304,49 @@ void nextGenerationRuleTreeMoorePartial4(
 	const v128_t zeroVec = wasm_u8x16_splat(0);
 	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
 
-	// switch buffers each generation
+	// next state of a cell whose Moore neighbourhood is entirely state 0
+	// if this is 0 then any 16 cell row segment with no non-zero cells in or around it can be skipped
+	const uint32_t zeroState = b[a[a[lookup[0]]]];
+	const uint32_t skipEmpty = (zeroState == 0);
+
+	// change-driven tile skip
+	// a cell's next state depends only on its Moore neighbourhood, so a tile that was processed (or skipped) in the
+	// previous generation, and in which neither its own cells nor any neighbouring cell inside its neighbourhood changed,
+	// cannot change in this generation; the destination buffer then already holds its cells (they are the same as the source)
+	// so nothing is written and its bookkeeping is replayed from a cache
+	// skipDirty: 2 * tileRows * tileCols bytes, two maps used alternately by counter parity; each byte has SKIP_PROCESSED set
+	// if the tile was processed or skipped in the generation that wrote the map and SKIP_DIRTY set if it or a neighbour changed
+	// skipState: SKIP_HEADER words, then SKIP_TILE_WORDS per tile, then SKIP_GROUP_WORDS per 16 tile group
+	// header: [0] expected counter, [1] [2] [3] rule identity, [4] width, [5] height, [6] kernel, [7] rule identity
+	// any change to the grid made outside the iterator must set skipState[0] = 0xffffffff (or mark the affected tiles dirty)
+	const uint32_t numTiles = tileRows * tileCols;
+	const uint8_t *const skipCur = skipDirty + (counter & 1) * numTiles;
+	uint8_t *const skipNext = skipDirty + ((counter & 1) ^ 1) * numTiles;
+	uint32_t *const tileCache = skipState + SKIP_HEADER;
+	uint32_t *const groupCache = tileCache + SKIP_TILE_WORDS * numTiles;
+
+	if (skipState[0] != counter || skipState[1] != (uint32_t)a || skipState[2] != (uint32_t)b || skipState[3] != (uint32_t)lookup
+		|| skipState[4] != width || skipState[5] != height || skipState[6] != 2 || skipState[7] != 0) {
+		// not the generation after the last one processed, or the rule, iterator or grid changed: process every tile
+		memset((uint8_t *)skipCur, SKIP_DIRTY, numTiles);
+		memset(groupCache, 0, tileGridSize * SKIP_GROUP_WORDS * sizeof(*groupCache));
+		skipState[1] = (uint32_t)a;
+		skipState[2] = (uint32_t)b;
+		skipState[3] = (uint32_t)lookup;
+		skipState[4] = width;
+		skipState[5] = height;
+		skipState[6] = 2;
+		skipState[7] = 0;
+	}
+	memset(skipNext, 0, numTiles);
+
+	// lane i of a 16 tile group is tile bit 15 - i
+	const v128_t laneByteVec = wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+	const v128_t laneBitVec = wasm_u8x16_make(128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1);
+	const v128_t processedVec = wasm_u8x16_splat(SKIP_PROCESSED);
+
+
+	// grid
 	uint8_t *grid = nextColourGrid;
 	uint8_t *nextGrid = colourGrid;
 	uint16_t *tileGrid = nextTileGrid16;
@@ -6512,7 +8377,6 @@ void nextGenerationRuleTreeMoorePartial4(
 	for (uint32_t th = 0; th < tileRows; th++) {
 		// set initial tile column
 		uint32_t leftX = 0;
-		uint32_t rightX = leftX + xSize;
 
 		// get the colour tile rows
 		uint16_t *tileRow = tileGrid + th * tileGridWidth;
@@ -6537,12 +8401,57 @@ void nextGenerationRuleTreeMoorePartial4(
 			uint32_t tiles = *(tileRow + tw);
 			uint32_t diedTiles = 0;
 
+			// the group's tiles that were processed or skipped last generation with no change in or around them
+			const uint32_t groupTile = th * tileCols + (tw << 4);
+			const v128_t tileLaneVec = wasm_v128_any_true(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec)) ?
+				wasm_i8x16_ne(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec), zeroVec) : zeroVec;
+			const uint32_t groupClean = wasm_i8x16_all_true(wasm_v128_or(wasm_i8x16_eq(wasm_v128_load(skipCur + groupTile), processedVec), wasm_v128_not(tileLaneVec)));
+
+			// group cache: [0] valid, [1] tiles, [2] population, [3] rowOccupied, [4] nextTiles, [5] belowNextTiles,
+			// [6] aboveNextTiles, [7] spill flags, [8] diedTiles, [9..16] columnOccupied pairs (16 x 16 bits)
+			uint32_t *const groupEntry = groupCache + (th * tileGridWidth + tw) * SKIP_GROUP_WORDS;
+
 			// check if any are occupied
-			if (tiles) {
-				// get the destination
-				uint32_t nextTiles = *(nextTileRow + tw);
-				uint32_t belowNextTiles = *(belowNextTileRow + tw);
-				uint32_t aboveNextTiles = *(aboveNextTileRow + tw);
+			if (tiles && groupClean && groupEntry[0] && groupEntry[1] == tiles) {
+				// no tile in the group can change: replay the group's cached effects
+				population += groupEntry[2];
+				rowOccupied16[th] |= groupEntry[3];
+				for (uint32_t k = 0; k < 8; k++) {
+					columnOccupied16[(tw << 4) + 2 * k] |= groupEntry[9 + k] & 0xffff;
+					columnOccupied16[(tw << 4) + 2 * k + 1] |= groupEntry[9 + k] >> 16;
+				}
+				nextTileRow[tw] |= groupEntry[4];
+				if (th > 0) {
+					belowNextTileRow[tw] |= groupEntry[5];
+				}
+				if (th < tileRows - 1) {
+					aboveNextTileRow[tw] |= groupEntry[6];
+				}
+				const uint32_t spill = groupEntry[7];
+				if (spill) {
+					if (spill & 1) nextTileRow[tw - 1] |= 1;
+					if (spill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (spill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (spill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+				diedTiles = groupEntry[8];
+
+				// the group's tiles were skipped this generation
+				wasm_v128_store(skipNext + groupTile, wasm_v128_or(wasm_v128_load(skipNext + groupTile), wasm_v128_and(tileLaneVec, processedVec)));
+
+				// next tile columns
+				leftX += xSize << 4;
+			} else if (tiles) {
+				// the group's effects are collected locally, applied at the end and cached
+				uint32_t nextTiles = 0;
+				uint32_t belowNextTiles = 0;
+				uint32_t aboveNextTiles = 0;
+				uint32_t groupRow = 0;
+				uint32_t groupSpill = 0;
+				uint16_t groupCol[16] = {0};
+				const uint32_t groupPopBefore = population;
 
 				// compute next colour for each tile in the set
 				for (int32_t bit = 15; bit >= 0; bit--) {
@@ -6560,131 +8469,161 @@ void nextGenerationRuleTreeMoorePartial4(
 						// clear the edge flags
 						uint32_t neighbours = 0;
 
-						// process the bottom row of the tile
-						uint32_t y = bottomY;
-						uint32_t rowIndex = 32768;
+						// tile cache: [0] population, [1] colOccupied | rowOccupied << 16, [2] anyAlive
+						const uint32_t skipX = (tw << 4) + (15 - bit);
+						const uint32_t skipTile = th * tileCols + skipX;
+						uint32_t *const tileEntry = tileCache + SKIP_TILE_WORDS * skipTile;
 
-						// process each row of the tile
-						uint8_t *gridRow1 = grid + bottomY * colourGridWidth;
-						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth;
+						if (skipCur[skipTile] == SKIP_PROCESSED) {
+							// neither this tile nor its neighbours changed last generation so the tile cannot change, and the
+							// destination already holds its cells: replay the cached bookkeeping (there are no births or deaths)
+							population += tileEntry[0];
+							colOccupied = tileEntry[1] & 0xffff;
+							rowOccupied = tileEntry[1] >> 16;
+							anyAlive = tileEntry[2];
+							skipNext[skipTile] |= SKIP_PROCESSED;
+						} else {
+							// lanes in which any cell of this tile changed
+							v128_t changedVec = zeroVec;
+							const uint32_t popBefore = population;
 
-						while (y < topY) {
-							uint8_t *gridRow0 = blankColourRow;
-							uint8_t *gridRow2 = blankColourRow;
+							// process the bottom row of the tile
+							uint32_t rowIndex = 32768;
 
-							// deal with bottom row of the grid
-							if (y > 0) {
-								gridRow0 = gridRow1 - colourGridWidth;
+							// whether the cell to the right of the tile is inside the grid
+							const uint32_t hasEast = (leftX + 16 < width);
+
+							const uint32_t hasWest = (leftX > 0);
+
+							// process each row of the tile
+							const uint8_t *gridRow1 = grid + bottomY * colourGridWidth + leftX;
+							uint8_t *nextRow = nextGrid + bottomY * colourGridWidth + leftX;
+
+							// blank row aligned with this tile so the corner cells can be read at the grid edges
+							const uint8_t *blankRow = blankColourRow + leftX;
+
+							for (uint32_t y = bottomY; y < topY; y++) {
+								// get the rows above and below handling the grid edges
+								const uint8_t *gridRow0 = (y > 0) ? gridRow1 - colourGridWidth : blankRow;
+								const uint8_t *gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankRow;
+
+								// get the 16 cells in this row and the rows above and below
+								const v128_t origCellsVec = wasm_v128_load(gridRow1);
+								const v128_t aboveCellsVec = wasm_v128_load(gridRow0);
+								const v128_t belowCellsVec = wasm_v128_load(gridRow2);
+
+								// get the cells either side of the three rows
+								const uint32_t westCell = hasWest ? gridRow1[-1] : 0;
+								const uint32_t eastCell = hasEast ? gridRow1[16] : 0;
+								const uint32_t aboveWestCell = hasWest ? gridRow0[-1] : 0;
+								const uint32_t aboveEastCell = hasEast ? gridRow0[16] : 0;
+								const uint32_t belowWestCell = hasWest ? gridRow2[-1] : 0;
+								const uint32_t belowEastCell = hasEast ? gridRow2[16] : 0;
+								const uint32_t edgeCells = westCell | eastCell | aboveWestCell | aboveEastCell | belowWestCell | belowEastCell;
+
+								if (skipEmpty && !(edgeCells || wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec)))) {
+									// every cell's neighbourhood is all zero so every next state is zero
+									// there are no births, deaths or population and no occupancy to record
+									wasm_v128_store(nextRow, zeroVec);
+								} else {
+									v128_t newCellsVec;
+
+									// compute the next state for each of the 16 cells
+									// the loop is fully unrolled with no branches so the 16 independent tree walks can overlap
+									uint32_t nw = aboveWestCell, n = gridRow0[0];
+									uint32_t w = westCell, c = gridRow1[0];
+									uint32_t sw = belowWestCell, s = gridRow2[0];
+
+									#pragma clang loop unroll(full)
+									for (uint32_t i = 0; i < 16; i++) {
+										const uint32_t ne = (i < 15) ? gridRow0[i + 1] : aboveEastCell;
+										const uint32_t e = (i < 15) ? gridRow1[i + 1] : eastCell;
+										const uint32_t se = (i < 15) ? gridRow2[i + 1] : belowEastCell;
+										nextRow[i] = b[a[a[lookup[w | (n << 4) | (se << 8) | (sw << 12) | (ne << 16) | (nw << 20)] + e] + s] + c];
+
+										// shift neighbourhood left
+										nw = n;
+										n = ne;
+										w = c;
+										c = e;
+										sw = s;
+										s = se;
+									}
+
+									// load new row
+									newCellsVec = wasm_v128_load(nextRow);
+
+									// note which cells in this row changed
+									changedVec = wasm_v128_or(changedVec, wasm_i8x16_ne(newCellsVec, origCellsVec));
+
+									// get original alive cells
+									v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+									uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
+
+									// get new alive cells
+									v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+									uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update births and deaths
+									births += __builtin_popcount(newAlive & ~origAlive);
+									deaths += __builtin_popcount(origAlive & ~newAlive);
+
+									// get new alive cells in correct order
+									newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+									newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update population
+									population += __builtin_popcount(newAlive);
+
+									// check if any cell was alive in the source
+									anyAlive |= origAlive;
+
+									if (newAlive) {
+										colOccupied |= newAlive;
+										rowOccupied |= rowIndex;
+									}
+								}
+
+								// next row
+								rowIndex >>= 1;
+								gridRow1 += colourGridWidth;
+								nextRow += colourGridWidth;
 							}
-							// deal with top row of the grid
-							if (y < height - 1) {
-								gridRow2 = gridRow1 + colourGridWidth;
-							}
 
-							// process each column in the row
-							uint32_t x = leftX;
-							uint32_t index;
+							// save the bookkeeping for when the tile is skipped
+							tileEntry[0] = population - popBefore;
+							tileEntry[1] = colOccupied | (rowOccupied << 16);
+							tileEntry[2] = anyAlive;
 
-							// get original 16 cells
-							v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
+							const uint32_t changed = wasm_i8x16_bitmask(changedVec);
+							if (changed) {
+								// which cells in the first and last rows changed
+								const uint32_t tileOffset = bottomY * colourGridWidth + leftX;
+								const uint32_t lastOffset = tileOffset + (ySize - 1) * colourGridWidth;
+								const uint32_t firstRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + tileOffset), wasm_v128_load(grid + tileOffset)));
+								const uint32_t lastRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + lastOffset), wasm_v128_load(grid + lastOffset)));
 
-							// process each cell along the tile row
-							if (x == 0) {
-								// handle left edge of grid
-								n = 0;
-								c = 0;
-								s = 0;
+								// mark this tile, and each neighbouring tile whose neighbourhood includes a changed cell, to be processed
+								// next generation
+								skipNext[skipTile] |= SKIP_PROCESSED | SKIP_DIRTY;
+								const uint32_t hasLeft = (skipX > 0), hasRight = (skipX < tileCols - 1);
+								const uint32_t hasBelow = (th > 0), hasAbove = (th < tileRows - 1);
+								if ((changed & 1) && hasLeft) skipNext[skipTile - 1] |= SKIP_DIRTY;
+								if ((changed & 0x8000) && hasRight) skipNext[skipTile + 1] |= SKIP_DIRTY;
+								if (firstRowChg && hasBelow) skipNext[skipTile - tileCols] |= SKIP_DIRTY;
+								if (lastRowChg && hasAbove) skipNext[skipTile + tileCols] |= SKIP_DIRTY;
+								// Moore: the corner cells also affect the diagonal tiles
+								if ((firstRowChg & 1) && hasBelow && hasLeft) skipNext[skipTile - tileCols - 1] |= SKIP_DIRTY;
+								if ((firstRowChg & 0x8000) && hasBelow && hasRight) skipNext[skipTile - tileCols + 1] |= SKIP_DIRTY;
+								if ((lastRowChg & 1) && hasAbove && hasLeft) skipNext[skipTile + tileCols - 1] |= SKIP_DIRTY;
+								if ((lastRowChg & 0x8000) && hasAbove && hasRight) skipNext[skipTile + tileCols + 1] |= SKIP_DIRTY;
 							} else {
-								n = *(gridRow0 + x - 1);
-								c = *(gridRow1 + x - 1);
-								s = *(gridRow2 + x - 1);
+								skipNext[skipTile] |= SKIP_PROCESSED;
 							}
-							ne = *(gridRow0 + x);
-							e = *(gridRow1 + x);
-							se = *(gridRow2 + x);
-
-							// handle middle cells
-							while (x < rightX - 1) {
-								// shift neighbourhood left
-								nw = n;
-								n = ne;
-								ne = *(gridRow0 + x + 1);
-								w = c;
-								c = e;
-								e = *(gridRow1 + x + 1);
-								sw = s;
-								s = se;
-								se = *(gridRow2 + x + 1);
-
-								index = w | (n << 4) | (se << 8) | (sw << 12) | (ne << 16) | (nw << 20);
-								uint8_t state = b[a[a[lookup[index] + e] + s] + c];
-
-								*(nextRow + x) = state;
-
-								// next column
-								x++;
-							}
-
-							// handle right edge
-							nw = n;
-							n = ne;
-							w = c;
-							c = e;
-							sw = s;
-							s = se;
-							if (x == width - 1) {
-								ne = 0;
-								e = 0;
-								se = 0;
-							} else {
-								ne = *(gridRow0 + x + 1);
-								e = *(gridRow1 + x + 1);
-								se = *(gridRow2 + x + 1);
-							}
-
-							index = w | (n << 4) | (se << 8) | (sw << 12) | (ne << 16) | (nw << 20);
-							uint8_t state = b[a[a[lookup[index] + e] + s] + c];
-							*(nextRow + x) = state;
-
-							// load new row
-							v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
-
-							// get original alive cells
-							v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
-							uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
-
-							// get new alive cells
-							v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
-							uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update births and deaths
-							births += __builtin_popcount(newAlive & ~origAlive);
-							deaths += __builtin_popcount(origAlive & ~newAlive);
-
-							// get new alive cells in correct order
-							newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
-							newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update population
-							population += __builtin_popcount(newAlive);
-
-							// check if any cell was alive in the source
-							anyAlive |= origAlive;
-
-							if (newAlive) {
-								colOccupied |= newAlive;
-								rowOccupied |= rowIndex;
-							}
-
-							// next row
-							y++;
-							rowIndex >>= 1;
-							gridRow1 += colourGridWidth;
-							nextRow += colourGridWidth;
 						}
 
 						// update the column and row occupied cells
-						columnOccupied16[leftX >> 4] |= colOccupied;
+						groupCol[15 - bit] = colOccupied;
 
 						// update tile grid if any cells are set
 						if (colOccupied) {
@@ -6729,7 +8668,7 @@ void nextGenerationRuleTreeMoorePartial4(
 									} else {
 										// set in previous set if not at left edge
 										if ((tw > 0) && (leftX > 0)) {
-											nextTileRow[tw - 1] |= 1;
+											groupSpill |= 1;
 										}
 									}
 								}
@@ -6741,7 +8680,7 @@ void nextGenerationRuleTreeMoorePartial4(
 									} else {
 										// set carry over to go into next set if not at right edge
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											nextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 2;
 										}
 									}
 								}
@@ -6764,7 +8703,7 @@ void nextGenerationRuleTreeMoorePartial4(
 										belowNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											belowNextTileRow[tw - 1] |= 1;
+											groupSpill |= 4;
 										}
 									}
 								}
@@ -6775,7 +8714,7 @@ void nextGenerationRuleTreeMoorePartial4(
 										belowNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											belowNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 8;
 										}
 									}
 								}
@@ -6786,7 +8725,7 @@ void nextGenerationRuleTreeMoorePartial4(
 										aboveNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											aboveNextTileRow[tw - 1] |= 1;
+											groupSpill |= 16;
 										}
 									}
 								}
@@ -6797,7 +8736,7 @@ void nextGenerationRuleTreeMoorePartial4(
 										aboveNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											aboveNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 32;
 										}
 									}
 								}
@@ -6810,12 +8749,11 @@ void nextGenerationRuleTreeMoorePartial4(
 						}
 
 						// save the row occupied falgs
-						rowOccupied16[th] |= rowOccupied;
+						groupRow |= rowOccupied;
 					}
 
 					// next tile columns
 					leftX += xSize;
-					rightX += xSize;
 				}
 
 				// save the tile groups
@@ -6826,10 +8764,37 @@ void nextGenerationRuleTreeMoorePartial4(
 				if (th < tileRows - 1) {
 					aboveNextTileRow[tw] |= aboveNextTiles;
 				}
+
+				// apply the occupancy and the tiles set in the neighbouring groups
+				rowOccupied16[th] |= groupRow;
+				for (uint32_t k = 0; k < 16; k++) {
+					columnOccupied16[(tw << 4) + k] |= groupCol[k];
+				}
+				if (groupSpill) {
+					if (groupSpill & 1) nextTileRow[tw - 1] |= 1;
+					if (groupSpill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+
+				// cache the group's effects for when every tile in it is skipped
+				groupEntry[0] = 1;
+				groupEntry[1] = tiles;
+				groupEntry[2] = population - groupPopBefore;
+				groupEntry[3] = groupRow;
+				groupEntry[4] = nextTiles;
+				groupEntry[5] = belowNextTiles;
+				groupEntry[6] = aboveNextTiles;
+				groupEntry[7] = groupSpill;
+				groupEntry[8] = diedTiles;
+				for (uint32_t k = 0; k < 8; k++) {
+					groupEntry[9 + k] = groupCol[2 * k] | ((uint32_t)groupCol[2 * k + 1] << 16);
+				}
 			} else {
 				// skip tile set
 				leftX += xSize << 4;
-				rightX += xSize << 4;
 			}
 
 			// update tiles where all cells died
@@ -6851,6 +8816,9 @@ void nextGenerationRuleTreeMoorePartial4(
 	for (uint32_t y = 0; y < tileGridSize; y++) {
 		colourTileHistoryGrid[y] |= tileGrid[y] | nextTileGrid[y];
 	}
+
+	// the next call continues from this generation
+	skipState[0] = counter + 1;
 
 	// return data to JS
 	*shared++ = population;
@@ -6898,9 +8866,57 @@ void nextGenerationRuleTreeVN(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint16_t *const skipDirty,
+	uint32_t *const skipState
 ) {
-	uint32_t n, e, s, w, c;
+	// next state of a cell whose von Neumann neighbourhood is entirely state 0
+	// if this is 0 then any 16 cell row segment with no non-zero cells in or around it can be skipped
+	const uint32_t skipEmpty = (b[a[a[a[a[base]]]]] == 0);
+
+	// change-driven tile skip
+	// a cell's next state depends only on its von Neumann neighbourhood, so a tile whose cells and edge neighbours did not
+	// change in the previous generation cannot change in this one; its cells are then already correct in the destination
+	// buffer (which holds the previous generation) so nothing is written, and its bookkeeping is replayed from a cache
+	// cell granularity: only the cells whose von Neumann neighbourhood changed are computed
+	// skipDirty: 2 * tileRows * tileCols uint16, two dirty maps used alternately by counter parity; each entry is a
+	// 16 bit mask of the tile's rows that may change (bit r = row r)
+	// skipState: SKIP_HEADER words, then 3 words per tile (population, colOccupied | rowOccupied << 16, anyAlive), then
+	// SKIP_GROUP_WORDS words per 16 tile group, then 8 words per tile (16 uint16 row alive masks), then 2 x 8 words per
+	// tile (two maps by counter parity: per row a 16 bit mask of the cells that may change, bit i = column i; a dirty
+	// row with an empty mask means the whole row) = SKIP_HEADER + 27 * tiles + SKIP_GROUP_WORDS * tileGridSize words
+	// header: [0] expected counter, [1] a, [2] b, [3] base, [4] width, [5] height
+	// to invalidate after any external change to the grid (edit, paste, reset, undo, wrap) set skipState[0] = 0xffffffff;
+	// to mark cells instead, set the rows' bits in the map the next generation reads (skipDirty + (counter & 1) * tiles)
+	// and clear or fill the rows' cell masks (0 or 0xffff = whole row)
+	const uint32_t numTiles = tileRows * tileCols;
+	// row granularity: each tile's dirty entry is a 16 bit mask of the rows that may change (bit r = row r of the tile)
+	uint16_t *const dirtyCur = skipDirty + (counter & 1) * numTiles;
+	uint16_t *const dirtyNext = skipDirty + ((counter & 1) ^ 1) * numTiles;
+	uint32_t *const tileCache = skipState + SKIP_HEADER;
+	uint32_t *const groupCache = tileCache + 3 * numTiles;
+	// per tile, per row: the row's alive bits (in colOccupied order) when it was last computed
+	uint16_t *const rowCache = (uint16_t *)(groupCache + tileGridSize * SKIP_GROUP_WORDS);
+	// per tile, per row: a 16 bit mask of the cells (bit i = column i) that may change, in two maps used alternately;
+	// a dirty row with an empty mask means the whole row (set from outside the iterator)
+	uint16_t *const colMask = rowCache + numTiles * 16;
+	uint16_t *const cmCur = colMask + (counter & 1) * numTiles * 16;
+	uint16_t *const cmNext = colMask + ((counter & 1) ^ 1) * numTiles * 16;
+
+	if (skipState[0] != counter || skipState[1] != (uint32_t)a || skipState[2] != (uint32_t)b || skipState[3] != base || skipState[4] != width || skipState[5] != height) {
+		// not the generation after the last one processed, or the rule or grid changed: process every tile
+		memset(dirtyCur, 0xff, numTiles * sizeof(*dirtyCur));
+		memset(groupCache, 0, tileGridSize * SKIP_GROUP_WORDS * sizeof(*groupCache));
+		memset(rowCache, 0, numTiles * 16 * sizeof(*rowCache));
+		memset(dirtyNext, 0, numTiles * sizeof(*dirtyNext));
+		memset(colMask, 0, 2 * numTiles * 16 * sizeof(*colMask));
+		skipState[1] = (uint32_t)a;
+		skipState[2] = (uint32_t)b;
+		skipState[3] = base;
+		skipState[4] = width;
+		skipState[5] = height;
+	}
+	// (the current maps are cleared as they are consumed, so the next maps start empty)
 
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
@@ -6940,13 +8956,11 @@ void nextGenerationRuleTreeVN(
 
 	// set the initial tile row
 	uint32_t bottomY = 0;
-	uint32_t topY = bottomY + ySize;
 
 	// scan each row of tiles
 	for (uint32_t th = 0; th < tileRows; th++) {
 		// set initial tile column
 		uint32_t leftX = 0;
-		uint32_t rightX = leftX + xSize;
 
 		// get the colour tile rows
 		uint16_t *tileRow = tileGrid + th * tileGridWidth;
@@ -6972,37 +8986,99 @@ void nextGenerationRuleTreeVN(
 			uint32_t diedTiles = 0;
 
 			// check if any are occupied
-			if (tiles) {
-				// get the destination
-				uint32_t nextTiles = *(nextTileRow + tw);
-				uint32_t belowNextTiles = *(belowNextTileRow + tw);
-				uint32_t aboveNextTiles = *(aboveNextTileRow + tw);
+			// group cache: [0] valid, [1] tiles word, [2] population, [3] rowOccupied, [4] nextTiles, [5] belowNextTiles,
+			// [6] aboveNextTiles, [7] spill flags, [8] diedTiles, [9..16] columnOccupied pairs (16 x 16 bits)
+			uint32_t *const gc = groupCache + (th * tileGridWidth + tw) * SKIP_GROUP_WORDS;
+			const uint16_t *const gd = dirtyCur + th * tileCols + (tw << 4);
+			const uint32_t gdirty = wasm_v128_any_true(wasm_v128_or(wasm_v128_load((const v128_t *)gd), wasm_v128_load((const v128_t *)(gd + 8))));
+			if (!tiles) {
+				// skip tile set (dropping any marks: tiles outside the tile set are not computed)
+				if (gdirty) {
+					for (uint32_t k = 0; k < 16; k++) {
+						uint16_t *const d = dirtyCur + (gd - dirtyCur) + k;
+						if (*d) { *d = 0; uint16_t *const cm = cmCur + 16 * (uint32_t)(d - dirtyCur); wasm_v128_store(cm, zeroVec); wasm_v128_store(cm + 8, zeroVec); }
+					}
+				}
+				leftX += xSize << 4;
+				diedRow[tw] = 0;
+				continue;
+			}
+
+			if (!gdirty && gc[0] && gc[1] == tiles) {
+				// no tile in the group can change: replay the group's cached effects
+				population += gc[2];
+				rowOccupied16[th] |= gc[3];
+				{
+					uint16_t *const co = columnOccupied16 + (tw << 4);
+					wasm_v128_store(co, wasm_v128_or(wasm_v128_load(co), wasm_v128_load(gc + 9)));
+					wasm_v128_store(co + 8, wasm_v128_or(wasm_v128_load(co + 8), wasm_v128_load(gc + 13)));
+				}
+				nextTileRow[tw] |= gc[4];
+				if (th > 0) belowNextTileRow[tw] |= gc[5];
+				if (th < tileRows - 1) aboveNextTileRow[tw] |= gc[6];
+				const uint32_t sp = gc[7];
+				if (sp & 1) nextTileRow[tw - 1] |= 1;
+				if (sp & 2) nextTileRow[tw + 1] |= (1 << 15);
+				if (sp & 4) belowNextTileRow[tw - 1] |= 1;
+				if (sp & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+				if (sp & 16) aboveNextTileRow[tw - 1] |= 1;
+				if (sp & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				diedTiles = gc[8];
+				leftX += xSize << 4;
+			} else if (tiles) {
+				// group contributions are collected locally, applied at the end and cached
+				uint32_t nextTiles = 0, belowNextTiles = 0, aboveNextTiles = 0;
+				uint32_t gPop = 0, gRow = 0, gSpill = 0;
+				uint16_t gCol[16] = {0};
 
 				// compute next colour for each tile in the set
 				for (int32_t bit = 15; bit >= 0; bit--) {
 					// check if this tile is occupied
 					if (tiles & (1 << bit)) {
-						// mark no cells alive in the source tile
 						uint32_t anyAlive = 0;
+						uint32_t colOccupied = 0;
+						uint32_t rowOccupied = 0;
+						uint32_t neighbours = 0;
+						const uint32_t ti = th * tileCols + (tw << 4) + (15 - bit);
+						uint32_t *const tc = tileCache + 3 * ti;
+						const uint32_t dmask = dirtyCur[ti];
+						uint16_t *const rc = rowCache + 16 * ti;
+						if (!dmask) {
+							// neither this tile nor its neighbours changed last generation: the tile cannot change, and
+							// the other buffer already holds its cells; replay the cached bookkeeping
+							gPop += tc[0];
+							colOccupied = tc[1] & 0xffff;
+							rowOccupied = tc[1] >> 16;
+							anyAlive = tc[2];
+						} else {
+						uint32_t tilePop = 0;
+						// mark no cells alive in the source tile
+						
 
 						// mark no cells in this column
-						uint32_t colOccupied = 0;
+						
 
 						// mark no cells in the tile rows
-						uint32_t rowOccupied = 0;
+						
 
 						// clear the edge flags
-						uint32_t neighbours = 0;
+						
 
-						// process the bottom row of the tile
-						uint32_t y = bottomY;
-						uint32_t rowIndex = 32768;
+						// source cells alive in the rows that stay clean (their cached bits are the source's)
+						{
+							const v128_t bitsLo = wasm_u16x8_make(1, 2, 4, 8, 16, 32, 64, 128);
+							const v128_t bitsHi = wasm_u16x8_make(256, 512, 1024, 2048, 4096, 8192, 16384, 32768);
+							const v128_t dm = wasm_u16x8_splat((uint16_t)dmask);
+							const v128_t cleanLo = wasm_i16x8_eq(wasm_v128_and(dm, bitsLo), zeroVec), cleanHi = wasm_i16x8_eq(wasm_v128_and(dm, bitsHi), zeroVec);
+							anyAlive = wasm_v128_any_true(wasm_v128_or(wasm_v128_and(wasm_v128_load(rc), cleanLo), wasm_v128_and(wasm_v128_load(rc + 8), cleanHi)));
+						}
 
-						// process each row of the tile
-						uint8_t *gridRow1 = grid + bottomY * colourGridWidth;
-						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth;
-
-						while (y < topY) {
+						// compute only the dirty rows
+						for (uint32_t dm2 = dmask; dm2; dm2 &= dm2 - 1) {
+							const uint32_t r = __builtin_ctz(dm2);
+							const uint32_t y = bottomY + r;
+							uint8_t *gridRow1 = grid + y * colourGridWidth;
+							uint8_t *nextRow = nextGrid + y * colourGridWidth;
 							uint8_t *gridRow0 = blankColourRow;
 							uint8_t *gridRow2 = blankColourRow;
 
@@ -7015,53 +9091,60 @@ void nextGenerationRuleTreeVN(
 								gridRow2 = gridRow1 + colourGridWidth;
 							}
 
-							// process each column in the row
-							uint32_t x = leftX;
+							// get original 16 cells and the rows above and below
+							const v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
+							const v128_t aboveCellsVec = wasm_v128_load(gridRow0 + leftX);
+							const v128_t belowCellsVec = wasm_v128_load(gridRow2 + leftX);
+							const uint32_t westCell = leftX ? gridRow1[leftX - 1] : 0;
+							const uint32_t eastCell = (leftX + 16 < width) ? gridRow1[leftX + 16] : 0;
+							v128_t newCellsVec;
 
-							// get original 16 cells
-							v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
-
-							// get initial neighbours
-							if (x == 0) {
-								c = 0;
+							if (skipEmpty && !((westCell | eastCell) || wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec)))) {
+								// every cell's neighbourhood is all zero so every next state is zero
+								newCellsVec = zeroVec;
+								wasm_v128_store(nextRow + leftX, zeroVec);
 							} else {
-								c = *(gridRow1 + x - 1);
+								const uint8_t *r0 = gridRow0 + leftX, *r1 = gridRow1 + leftX, *r2 = gridRow2 + leftX;
+								uint8_t *nr = nextRow + leftX;
+								uint32_t cm = cmCur[16 * ti + r];
+								if (!cm) cm = 0xffff;
+								if (__builtin_popcount(cm) > 6) {
+									// 16 independent tree walks, fully unrolled so they overlap
+									uint32_t w = westCell, c = r1[0];
+									#pragma clang loop unroll(full)
+									for (uint32_t i = 0; i < 16; i++) {
+										const uint32_t e = (i < 15) ? r1[i + 1] : eastCell;
+										nr[i] = b[a[a[a[a[base + r0[i]] + w] + e] + r2[i]] + c];
+										w = c;
+										c = e;
+									}
+								} else {
+									// only the cells whose neighbourhood changed; the others already hold their value
+									while (cm) {
+										const uint32_t i = __builtin_ctz(cm);
+										cm &= cm - 1;
+										const uint32_t w = i ? r1[i - 1] : westCell, e = (i < 15) ? r1[i + 1] : eastCell;
+										nr[i] = b[a[a[a[a[base + r0[i]] + w] + e] + r2[i]] + r1[i]];
+									}
+								}
+								newCellsVec = wasm_v128_load(nr);
 							}
-							e = *(gridRow1 + x);
 
-							while (x < rightX - 1) {
-								// shift neighbourhood left
-								w = c;
-								c = e;
-								n = *(gridRow0 + x);
-								e = *(gridRow1 + x + 1);
-								s = *(gridRow2 + x);
-
-								// lookup state
-								uint8_t state = b[a[a[a[a[base + n] + w] + e] + s] + c];
-								*(nextRow + x) = state;
-
-								// next column
-								x++;
+							// note any change in this row of the tile
+							const uint32_t rowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(newCellsVec, origCellsVec));
+							if (rowChg) {
+								// von Neumann: a changed cell affects itself, its east and west neighbours (this row) and the
+								// cells directly above and below
+								const uint32_t tx = (tw << 4) + (15 - bit);
+								dirtyNext[ti] |= (uint16_t)(1 << r);
+								cmNext[16 * ti + r] |= (uint16_t)(rowChg | (rowChg << 1) | (rowChg >> 1));
+								if (r > 0) { dirtyNext[ti] |= (uint16_t)(1 << (r - 1)); cmNext[16 * ti + r - 1] |= (uint16_t)rowChg; }
+								else if (th > 0) { dirtyNext[ti - tileCols] |= 0x8000; cmNext[16 * (ti - tileCols) + 15] |= (uint16_t)rowChg; }
+								if (r < 15) { dirtyNext[ti] |= (uint16_t)(1 << (r + 1)); cmNext[16 * ti + r + 1] |= (uint16_t)rowChg; }
+								else if (th < tileRows - 1) { dirtyNext[ti + tileCols] |= 1; cmNext[16 * (ti + tileCols)] |= (uint16_t)rowChg; }
+								if ((rowChg & 1) && tx > 0) { dirtyNext[ti - 1] |= (uint16_t)(1 << r); cmNext[16 * (ti - 1) + r] |= 0x8000; }
+								if ((rowChg & 0x8000) && tx < tileCols - 1) { dirtyNext[ti + 1] |= (uint16_t)(1 << r); cmNext[16 * (ti + 1) + r] |= 1; }
 							}
-
-							// handle right edge
-							w = c;
-							c = e;
-							n = *(gridRow0 + x);
-							if (x == width - 1) {
-								e = 0;
-							} else {
-								e = *(gridRow1 + x + 1);
-							}
-							s = *(gridRow2 + x);
-
-							// get the next state
-							uint8_t state = b[a[a[a[a[base + n] + w] + e] + s] + c];
-							*(nextRow + x) = state;
-
-							// load new row
-							v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
 
 							// get original alive cells
 							v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
@@ -7079,26 +9162,39 @@ void nextGenerationRuleTreeVN(
 							newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
 							newAlive = wasm_i8x16_bitmask(newAliveVec);
 
-							// update population
-							population += __builtin_popcount(newAlive);
+							rc[r] = (uint16_t)newAlive;
 
 							// check if any cell was alive in the source
 							anyAlive |= origAlive;
 
-							if (newAlive) {
-								colOccupied |= newAlive;
-								rowOccupied |= rowIndex;
-							}
 
-							// next row
-							y++;
-							rowIndex >>= 1;
-							gridRow1 += colourGridWidth;
-							nextRow += colourGridWidth;
+						}
+
+						// the tile's bookkeeping from its 16 cached rows
+						{
+							const v128_t lo = wasm_v128_load(rc), hi = wasm_v128_load(rc + 8);
+							const v128_t pc = wasm_i8x16_add(wasm_i8x16_popcnt(lo), wasm_i8x16_popcnt(hi));
+							const v128_t p32 = wasm_u32x4_extadd_pairwise_u16x8(wasm_u16x8_extadd_pairwise_u8x16(pc));
+							tilePop = wasm_u32x4_extract_lane(p32, 0) + wasm_u32x4_extract_lane(p32, 1) + wasm_u32x4_extract_lane(p32, 2) + wasm_u32x4_extract_lane(p32, 3);
+							const v128_t o = wasm_v128_or(lo, hi);
+							uint64_t o64 = wasm_u64x2_extract_lane(o, 0) | wasm_u64x2_extract_lane(o, 1);
+							o64 |= o64 >> 32; o64 |= o64 >> 16;
+							colOccupied = (uint32_t)o64 & 0xffff;
+							const uint32_t occ = wasm_i16x8_bitmask(wasm_i16x8_ne(lo, zeroVec)) | (wasm_i16x8_bitmask(wasm_i16x8_ne(hi, zeroVec)) << 8);
+							uint32_t rev = 0;
+							for (uint32_t k = 0; k < 16; k++) rev |= ((occ >> k) & 1) << (15 - k);
+							rowOccupied = rev;
+						}
+
+						gPop += tilePop;
+						tc[0] = tilePop; tc[1] = colOccupied | (rowOccupied << 16); tc[2] = anyAlive;
+						// consumed: clear this tile's marks in the current maps
+						dirtyCur[ti] = 0;
+						wasm_v128_store(cmCur + 16 * ti, zeroVec); wasm_v128_store(cmCur + 16 * ti + 8, zeroVec);
 						}
 
 						// update the column and row occupied cells
-						columnOccupied16[leftX >> 4] |= colOccupied;
+						gCol[15 - bit] = colOccupied;
 
 						// update tile grid if any cells are set
 						if (colOccupied) {
@@ -7143,7 +9239,7 @@ void nextGenerationRuleTreeVN(
 									} else {
 										// set in previous set if not at left edge
 										if ((tw > 0) && (leftX > 0)) {
-											nextTileRow[tw - 1] |= 1;
+											gSpill |= 1;
 										}
 									}
 								}
@@ -7155,7 +9251,7 @@ void nextGenerationRuleTreeVN(
 									} else {
 										// set carry over to go into next set if not at right edge
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											nextTileRow[tw + 1] |= (1 << 15);
+											gSpill |= 2;
 										}
 									}
 								}
@@ -7178,7 +9274,7 @@ void nextGenerationRuleTreeVN(
 										belowNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											belowNextTileRow[tw - 1] |= 1;
+											gSpill |= 4;
 										}
 									}
 								}
@@ -7189,7 +9285,7 @@ void nextGenerationRuleTreeVN(
 										belowNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											belowNextTileRow[tw + 1] |= (1 << 15);
+											gSpill |= 8;
 										}
 									}
 								}
@@ -7200,7 +9296,7 @@ void nextGenerationRuleTreeVN(
 										aboveNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											aboveNextTileRow[tw - 1] |= 1;
+											gSpill |= 16;
 										}
 									}
 								}
@@ -7211,7 +9307,7 @@ void nextGenerationRuleTreeVN(
 										aboveNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											aboveNextTileRow[tw + 1] |= (1 << 15);
+											gSpill |= 32;
 										}
 									}
 								}
@@ -7224,12 +9320,17 @@ void nextGenerationRuleTreeVN(
 						}
 
 						// save the row occupied falgs
-						rowOccupied16[th] |= rowOccupied;
+						gRow |= rowOccupied;
 					}
 
 					// next tile columns
 					leftX += xSize;
-					rightX += xSize;
+				}
+
+				// drop marks on tiles of the group outside the tile set (they are not computed)
+				for (uint32_t k = 0; k < 16; k++) {
+					const uint32_t t2 = th * tileCols + (tw << 4) + k;
+					if (dirtyCur[t2]) { dirtyCur[t2] = 0; wasm_v128_store(cmCur + 16 * t2, zeroVec); wasm_v128_store(cmCur + 16 * t2 + 8, zeroVec); }
 				}
 
 				// save the tile groups
@@ -7240,10 +9341,25 @@ void nextGenerationRuleTreeVN(
 				if (th < tileRows - 1) {
 					aboveNextTileRow[tw] |= aboveNextTiles;
 				}
+				population += gPop;
+				rowOccupied16[th] |= gRow;
+				{
+					uint16_t *const co = columnOccupied16 + (tw << 4);
+					wasm_v128_store(co, wasm_v128_or(wasm_v128_load(co), wasm_v128_load(gCol)));
+					wasm_v128_store(co + 8, wasm_v128_or(wasm_v128_load(co + 8), wasm_v128_load(gCol + 8)));
+				}
+				if (gSpill & 1) nextTileRow[tw - 1] |= 1;
+				if (gSpill & 2) nextTileRow[tw + 1] |= (1 << 15);
+				if (gSpill & 4) belowNextTileRow[tw - 1] |= 1;
+				if (gSpill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+				if (gSpill & 16) aboveNextTileRow[tw - 1] |= 1;
+				if (gSpill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				gc[0] = 1; gc[1] = tiles; gc[2] = gPop; gc[3] = gRow; gc[4] = nextTiles; gc[5] = belowNextTiles;
+				gc[6] = aboveNextTiles; gc[7] = gSpill; gc[8] = diedTiles;
+				wasm_v128_store(gc + 9, wasm_v128_load(gCol)); wasm_v128_store(gc + 13, wasm_v128_load(gCol + 8));
 			} else {
 				// skip tile set
 				leftX += xSize << 4;
-				rightX += xSize << 4;
 			}
 
 			// update tiles where all cells died
@@ -7252,7 +9368,6 @@ void nextGenerationRuleTreeVN(
 
 		// next tile rows
 		bottomY += ySize;
-		topY += ySize;
 	}
 
 	// clear the blank tile row since it may have been written to at top and bottom
@@ -7262,11 +9377,17 @@ void nextGenerationRuleTreeVN(
 	clearTilesThatDied(grid, colourGridWidth, diedGrid, tileRows, tileGridWidth, xSize, ySize, tileCols16);
 
 	// set the history tile grid to the colour tile grid
-	for (uint32_t y = 0; y < tileGridSize; y++) {
-		colourTileHistoryGrid[y] |= tileGrid[y] | nextTileGrid[y];
+	{
+		uint32_t y = 0;
+		for (; y + 8 <= tileGridSize; y += 8) {
+			wasm_v128_store(colourTileHistoryGrid + y, wasm_v128_or(wasm_v128_load(colourTileHistoryGrid + y), wasm_v128_or(wasm_v128_load(tileGrid + y), wasm_v128_load(nextTileGrid + y))));
+		}
+		for (; y < tileGridSize; y++) colourTileHistoryGrid[y] |= tileGrid[y] | nextTileGrid[y];
 	}
 
 	// return data to JS
+	skipState[0] = counter + 1;
+
 	*shared++ = population;
 	*shared++ = births;
 	*shared++ = deaths;
@@ -7310,10 +9431,10 @@ void nextGenerationRuleLoaderVNLookup1(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const skipDirty,
+	uint32_t *const skipState
 ) {
-	uint32_t e, n, s;
-
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
 
@@ -7327,7 +9448,49 @@ void nextGenerationRuleLoaderVNLookup1(
 	const v128_t zeroVec = wasm_u8x16_splat(0);
 	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
 
-	// switch buffers each generation
+	// next state of a cell whose von Neumann neighbourhood is entirely state 0
+	// if this is 0 then any 16 cell row segment with no non-zero cells in or around it can be skipped
+	const uint32_t zeroState = lookup[0];
+	const uint32_t skipEmpty = (zeroState == 0);
+
+	// change-driven tile skip
+	// a cell's next state depends only on its von Neumann neighbourhood, so a tile that was processed (or skipped) in the
+	// previous generation, and in which neither its own cells nor any neighbouring cell inside its neighbourhood changed,
+	// cannot change in this generation; the destination buffer then already holds its cells (they are the same as the source)
+	// so nothing is written and its bookkeeping is replayed from a cache
+	// skipDirty: 2 * tileRows * tileCols bytes, two maps used alternately by counter parity; each byte has SKIP_PROCESSED set
+	// if the tile was processed or skipped in the generation that wrote the map and SKIP_DIRTY set if it or a neighbour changed
+	// skipState: SKIP_HEADER words, then SKIP_TILE_WORDS per tile, then SKIP_GROUP_WORDS per 16 tile group
+	// header: [0] expected counter, [1] [2] [3] rule identity, [4] width, [5] height, [6] kernel, [7] rule identity
+	// any change to the grid made outside the iterator must set skipState[0] = 0xffffffff (or mark the affected tiles dirty)
+	const uint32_t numTiles = tileRows * tileCols;
+	const uint8_t *const skipCur = skipDirty + (counter & 1) * numTiles;
+	uint8_t *const skipNext = skipDirty + ((counter & 1) ^ 1) * numTiles;
+	uint32_t *const tileCache = skipState + SKIP_HEADER;
+	uint32_t *const groupCache = tileCache + SKIP_TILE_WORDS * numTiles;
+
+	if (skipState[0] != counter || skipState[1] != (uint32_t)lookup || skipState[2] != 0 || skipState[3] != 0
+		|| skipState[4] != width || skipState[5] != height || skipState[6] != 10 || skipState[7] != 0) {
+		// not the generation after the last one processed, or the rule, iterator or grid changed: process every tile
+		memset((uint8_t *)skipCur, SKIP_DIRTY, numTiles);
+		memset(groupCache, 0, tileGridSize * SKIP_GROUP_WORDS * sizeof(*groupCache));
+		skipState[1] = (uint32_t)lookup;
+		skipState[2] = 0;
+		skipState[3] = 0;
+		skipState[4] = width;
+		skipState[5] = height;
+		skipState[6] = 10;
+		skipState[7] = 0;
+	}
+	memset(skipNext, 0, numTiles);
+
+	// lane i of a 16 tile group is tile bit 15 - i
+	const v128_t laneByteVec = wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+	const v128_t laneBitVec = wasm_u8x16_make(128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1);
+	const v128_t processedVec = wasm_u8x16_splat(SKIP_PROCESSED);
+
+
+	// grid
 	uint8_t *grid = nextColourGrid;
 	uint8_t *nextGrid = colourGrid;
 	uint16_t *tileGrid = nextTileGrid16;
@@ -7358,7 +9521,6 @@ void nextGenerationRuleLoaderVNLookup1(
 	for (uint32_t th = 0; th < tileRows; th++) {
 		// set initial tile column
 		uint32_t leftX = 0;
-		uint32_t rightX = leftX + xSize;
 
 		// get the colour tile rows
 		uint16_t *tileRow = tileGrid + th * tileGridWidth;
@@ -7383,12 +9545,57 @@ void nextGenerationRuleLoaderVNLookup1(
 			uint32_t tiles = *(tileRow + tw);
 			uint32_t diedTiles = 0;
 
+			// the group's tiles that were processed or skipped last generation with no change in or around them
+			const uint32_t groupTile = th * tileCols + (tw << 4);
+			const v128_t tileLaneVec = wasm_v128_any_true(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec)) ?
+				wasm_i8x16_ne(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec), zeroVec) : zeroVec;
+			const uint32_t groupClean = wasm_i8x16_all_true(wasm_v128_or(wasm_i8x16_eq(wasm_v128_load(skipCur + groupTile), processedVec), wasm_v128_not(tileLaneVec)));
+
+			// group cache: [0] valid, [1] tiles, [2] population, [3] rowOccupied, [4] nextTiles, [5] belowNextTiles,
+			// [6] aboveNextTiles, [7] spill flags, [8] diedTiles, [9..16] columnOccupied pairs (16 x 16 bits)
+			uint32_t *const groupEntry = groupCache + (th * tileGridWidth + tw) * SKIP_GROUP_WORDS;
+
 			// check if any are occupied
-			if (tiles) {
-				// get the destination
-				uint32_t nextTiles = *(nextTileRow + tw);
-				uint32_t belowNextTiles = *(belowNextTileRow + tw);
-				uint32_t aboveNextTiles = *(aboveNextTileRow + tw);
+			if (tiles && groupClean && groupEntry[0] && groupEntry[1] == tiles) {
+				// no tile in the group can change: replay the group's cached effects
+				population += groupEntry[2];
+				rowOccupied16[th] |= groupEntry[3];
+				for (uint32_t k = 0; k < 8; k++) {
+					columnOccupied16[(tw << 4) + 2 * k] |= groupEntry[9 + k] & 0xffff;
+					columnOccupied16[(tw << 4) + 2 * k + 1] |= groupEntry[9 + k] >> 16;
+				}
+				nextTileRow[tw] |= groupEntry[4];
+				if (th > 0) {
+					belowNextTileRow[tw] |= groupEntry[5];
+				}
+				if (th < tileRows - 1) {
+					aboveNextTileRow[tw] |= groupEntry[6];
+				}
+				const uint32_t spill = groupEntry[7];
+				if (spill) {
+					if (spill & 1) nextTileRow[tw - 1] |= 1;
+					if (spill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (spill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (spill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+				diedTiles = groupEntry[8];
+
+				// the group's tiles were skipped this generation
+				wasm_v128_store(skipNext + groupTile, wasm_v128_or(wasm_v128_load(skipNext + groupTile), wasm_v128_and(tileLaneVec, processedVec)));
+
+				// next tile columns
+				leftX += xSize << 4;
+			} else if (tiles) {
+				// the group's effects are collected locally, applied at the end and cached
+				uint32_t nextTiles = 0;
+				uint32_t belowNextTiles = 0;
+				uint32_t aboveNextTiles = 0;
+				uint32_t groupRow = 0;
+				uint32_t groupSpill = 0;
+				uint16_t groupCol[16] = {0};
+				const uint32_t groupPopBefore = population;
 
 				// compute next colour for each tile in the set
 				for (int32_t bit = 15; bit >= 0; bit--) {
@@ -7406,115 +9613,137 @@ void nextGenerationRuleLoaderVNLookup1(
 						// clear the edge flags
 						uint32_t neighbours = 0;
 
-						// process the bottom row of the tile
-						uint32_t y = bottomY;
-						uint32_t rowIndex = 32768;
+						// tile cache: [0] population, [1] colOccupied | rowOccupied << 16, [2] anyAlive
+						const uint32_t skipX = (tw << 4) + (15 - bit);
+						const uint32_t skipTile = th * tileCols + skipX;
+						uint32_t *const tileEntry = tileCache + SKIP_TILE_WORDS * skipTile;
 
-						// process each row of the tile
-						uint8_t *gridRow1 = grid + bottomY * colourGridWidth;
-						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth;
+						if (skipCur[skipTile] == SKIP_PROCESSED) {
+							// neither this tile nor its neighbours changed last generation so the tile cannot change, and the
+							// destination already holds its cells: replay the cached bookkeeping (there are no births or deaths)
+							population += tileEntry[0];
+							colOccupied = tileEntry[1] & 0xffff;
+							rowOccupied = tileEntry[1] >> 16;
+							anyAlive = tileEntry[2];
+							skipNext[skipTile] |= SKIP_PROCESSED;
+						} else {
+							// lanes in which any cell of this tile changed
+							v128_t changedVec = zeroVec;
+							const uint32_t popBefore = population;
 
-						while (y < topY) {
-							uint8_t *gridRow0 = blankColourRow;
-							uint8_t *gridRow2 = blankColourRow;
+							// process the bottom row of the tile
+							uint32_t rowIndex = 32768;
 
-							// deal with bottom row of the grid
-							if (y > 0) {
-								gridRow0 = gridRow1 - colourGridWidth;
+							// whether the cell to the right of the tile is inside the grid
+							const uint32_t hasEast = (leftX + 16 < width);
+
+							// process each row of the tile
+							const uint8_t *gridRow1 = grid + bottomY * colourGridWidth + leftX;
+							uint8_t *nextRow = nextGrid + bottomY * colourGridWidth + leftX;
+
+							for (uint32_t y = bottomY; y < topY; y++) {
+								// get the rows above and below handling the grid edges
+								const uint8_t *gridRow0 = (y > 0) ? gridRow1 - colourGridWidth : blankColourRow;
+								const uint8_t *gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankColourRow;
+
+								// get the 16 cells in this row and the rows above and below
+								const v128_t origCellsVec = wasm_v128_load(gridRow1);
+								const v128_t aboveCellsVec = wasm_v128_load(gridRow0);
+								const v128_t belowCellsVec = wasm_v128_load(gridRow2);
+
+								// get the cells either side of the row
+								const uint32_t westCell = leftX ? gridRow1[-1] : 0;
+								const uint32_t eastCell = hasEast ? gridRow1[16] : 0;
+
+								if (skipEmpty && !((westCell | eastCell) || wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec)))) {
+									// every cell's neighbourhood is all zero so every next state is zero
+									// there are no births, deaths or population and no occupancy to record
+									wasm_v128_store(nextRow, zeroVec);
+								} else {
+									v128_t newCellsVec;
+
+									// compute the next state for each of the 16 cells
+									// the loop is fully unrolled with no branches so the 16 independent lookups can overlap
+									uint32_t w = westCell;
+									uint32_t c = gridRow1[0];
+
+									#pragma clang loop unroll(full)
+									for (uint32_t i = 0; i < 16; i++) {
+										const uint32_t e = (i < 15) ? gridRow1[i + 1] : eastCell;
+										nextRow[i] = lookup[(w << 4) | (c << 3) | (e << 2) | (gridRow0[i] << 1) | gridRow2[i]];
+										w = c;
+										c = e;
+									}
+
+									// load new row
+									newCellsVec = wasm_v128_load(nextRow);
+
+									// note which cells in this row changed
+									changedVec = wasm_v128_or(changedVec, wasm_i8x16_ne(newCellsVec, origCellsVec));
+
+									// get original alive cells
+									v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+									uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
+
+									// get new alive cells
+									v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+									uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update births and deaths
+									births += __builtin_popcount(newAlive & ~origAlive);
+									deaths += __builtin_popcount(origAlive & ~newAlive);
+
+									// get new alive cells in correct order
+									newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+									newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update population
+									population += __builtin_popcount(newAlive);
+
+									// check if any cell was alive in the source
+									anyAlive |= origAlive;
+
+									if (newAlive) {
+										colOccupied |= newAlive;
+										rowOccupied |= rowIndex;
+									}
+								}
+
+								// next row
+								rowIndex >>= 1;
+								gridRow1 += colourGridWidth;
+								nextRow += colourGridWidth;
 							}
-							// deal with top row of the grid
-							if (y < height - 1) {
-								gridRow2 = gridRow1 + colourGridWidth;
-							}
 
-							// process each column in the row
-							uint32_t x = leftX;
-							uint32_t index;
+							// save the bookkeeping for when the tile is skipped
+							tileEntry[0] = population - popBefore;
+							tileEntry[1] = colOccupied | (rowOccupied << 16);
+							tileEntry[2] = anyAlive;
 
-							// get original 16 cells
-							v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
+							const uint32_t changed = wasm_i8x16_bitmask(changedVec);
+							if (changed) {
+								// which cells in the first and last rows changed
+								const uint32_t tileOffset = bottomY * colourGridWidth + leftX;
+								const uint32_t lastOffset = tileOffset + (ySize - 1) * colourGridWidth;
+								const uint32_t firstRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + tileOffset), wasm_v128_load(grid + tileOffset)));
+								const uint32_t lastRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + lastOffset), wasm_v128_load(grid + lastOffset)));
 
-							// process each cell along the tile row
-							e = gridRow1[x + 1];
-							if (x == 0) {
-								// handle left edge of grid
-								index = (gridRow1[x] << 3) | (e << 2) | (gridRow0[x] << 1) | gridRow2[x];
+								// mark this tile, and each neighbouring tile whose neighbourhood includes a changed cell, to be processed
+								// next generation
+								skipNext[skipTile] |= SKIP_PROCESSED | SKIP_DIRTY;
+								const uint32_t hasLeft = (skipX > 0), hasRight = (skipX < tileCols - 1);
+								const uint32_t hasBelow = (th > 0), hasAbove = (th < tileRows - 1);
+								if ((changed & 1) && hasLeft) skipNext[skipTile - 1] |= SKIP_DIRTY;
+								if ((changed & 0x8000) && hasRight) skipNext[skipTile + 1] |= SKIP_DIRTY;
+								if (firstRowChg && hasBelow) skipNext[skipTile - tileCols] |= SKIP_DIRTY;
+								if (lastRowChg && hasAbove) skipNext[skipTile + tileCols] |= SKIP_DIRTY;
 							} else {
-								index = (gridRow1[x - 1] << 4) | (gridRow1[x] << 3) | (e << 2) | (gridRow0[x] << 1) | gridRow2[x];
+								skipNext[skipTile] |= SKIP_PROCESSED;
 							}
-							uint8_t state = lookup[index];
-							*(nextRow + x) = state;
-
-							// next column
-							x++;
-
-							// handle middle cells
-							while (x < rightX - 1) {
-								// shift neighbourhood left
-								n = gridRow0[x];
-								e = gridRow1[x + 1];
-								s = gridRow2[x];
-								index = ((index << 1) & 24) | (e << 2) | (n << 1) | s;
-
-								state = lookup[index];
-								*(nextRow + x) = state;
-
-								// next column
-								x++;
-							}
-
-							// handle right edge
-							n = gridRow0[x];
-							if (x == width - 1) {
-								e = 0;
-							} else {
-								e = *(gridRow1 + x + 1);
-							}
-							s = gridRow2[x];
-							index = ((index << 1) & 24) | (e << 2) | (n << 1) | s;
-
-							state = lookup[index];
-							*(nextRow + x) = state;
-
-							// load new row
-							v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
-
-							// get original alive cells
-							v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
-							uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
-
-							// get new alive cells
-							v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
-							uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update births and deaths
-							births += __builtin_popcount(newAlive & ~origAlive);
-							deaths += __builtin_popcount(origAlive & ~newAlive);
-
-							// get new alive cells in correct order
-							newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
-							newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update population
-							population += __builtin_popcount(newAlive);
-
-							// check if any cell was alive in the source
-							anyAlive |= origAlive;
-
-							if (newAlive) {
-								colOccupied |= newAlive;
-								rowOccupied |= rowIndex;
-							}
-
-							// next row
-							y++;
-							rowIndex >>= 1;
-							gridRow1 += colourGridWidth;
-							nextRow += colourGridWidth;
 						}
 
 						// update the column and row occupied cells
-						columnOccupied16[leftX >> 4] |= colOccupied;
+						groupCol[15 - bit] = colOccupied;
 
 						// update tile grid if any cells are set
 						if (colOccupied) {
@@ -7559,7 +9788,7 @@ void nextGenerationRuleLoaderVNLookup1(
 									} else {
 										// set in previous set if not at left edge
 										if ((tw > 0) && (leftX > 0)) {
-											nextTileRow[tw - 1] |= 1;
+											groupSpill |= 1;
 										}
 									}
 								}
@@ -7571,7 +9800,7 @@ void nextGenerationRuleLoaderVNLookup1(
 									} else {
 										// set carry over to go into next set if not at right edge
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											nextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 2;
 										}
 									}
 								}
@@ -7594,7 +9823,7 @@ void nextGenerationRuleLoaderVNLookup1(
 										belowNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											belowNextTileRow[tw - 1] |= 1;
+											groupSpill |= 4;
 										}
 									}
 								}
@@ -7605,7 +9834,7 @@ void nextGenerationRuleLoaderVNLookup1(
 										belowNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											belowNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 8;
 										}
 									}
 								}
@@ -7616,7 +9845,7 @@ void nextGenerationRuleLoaderVNLookup1(
 										aboveNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											aboveNextTileRow[tw - 1] |= 1;
+											groupSpill |= 16;
 										}
 									}
 								}
@@ -7627,7 +9856,7 @@ void nextGenerationRuleLoaderVNLookup1(
 										aboveNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											aboveNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 32;
 										}
 									}
 								}
@@ -7640,12 +9869,11 @@ void nextGenerationRuleLoaderVNLookup1(
 						}
 
 						// save the row occupied falgs
-						rowOccupied16[th] |= rowOccupied;
+						groupRow |= rowOccupied;
 					}
 
 					// next tile columns
 					leftX += xSize;
-					rightX += xSize;
 				}
 
 				// save the tile groups
@@ -7656,10 +9884,37 @@ void nextGenerationRuleLoaderVNLookup1(
 				if (th < tileRows - 1) {
 					aboveNextTileRow[tw] |= aboveNextTiles;
 				}
+
+				// apply the occupancy and the tiles set in the neighbouring groups
+				rowOccupied16[th] |= groupRow;
+				for (uint32_t k = 0; k < 16; k++) {
+					columnOccupied16[(tw << 4) + k] |= groupCol[k];
+				}
+				if (groupSpill) {
+					if (groupSpill & 1) nextTileRow[tw - 1] |= 1;
+					if (groupSpill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+
+				// cache the group's effects for when every tile in it is skipped
+				groupEntry[0] = 1;
+				groupEntry[1] = tiles;
+				groupEntry[2] = population - groupPopBefore;
+				groupEntry[3] = groupRow;
+				groupEntry[4] = nextTiles;
+				groupEntry[5] = belowNextTiles;
+				groupEntry[6] = aboveNextTiles;
+				groupEntry[7] = groupSpill;
+				groupEntry[8] = diedTiles;
+				for (uint32_t k = 0; k < 8; k++) {
+					groupEntry[9 + k] = groupCol[2 * k] | ((uint32_t)groupCol[2 * k + 1] << 16);
+				}
 			} else {
 				// skip tile set
 				leftX += xSize << 4;
-				rightX += xSize << 4;
 			}
 
 			// update tiles where all cells died
@@ -7681,6 +9936,9 @@ void nextGenerationRuleLoaderVNLookup1(
 	for (uint32_t y = 0; y < tileGridSize; y++) {
 		colourTileHistoryGrid[y] |= tileGrid[y] | nextTileGrid[y];
 	}
+
+	// the next call continues from this generation
+	skipState[0] = counter + 1;
 
 	// return data to JS
 	*shared++ = population;
@@ -7726,10 +9984,10 @@ void nextGenerationRuleLoaderVNLookup2(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const skipDirty,
+	uint32_t *const skipState
 ) {
-	uint32_t e, n, s;
-
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
 
@@ -7743,7 +10001,49 @@ void nextGenerationRuleLoaderVNLookup2(
 	const v128_t zeroVec = wasm_u8x16_splat(0);
 	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
 
-	// switch buffers each generation
+	// next state of a cell whose von Neumann neighbourhood is entirely state 0
+	// if this is 0 then any 16 cell row segment with no non-zero cells in or around it can be skipped
+	const uint32_t zeroState = lookup[0];
+	const uint32_t skipEmpty = (zeroState == 0);
+
+	// change-driven tile skip
+	// a cell's next state depends only on its von Neumann neighbourhood, so a tile that was processed (or skipped) in the
+	// previous generation, and in which neither its own cells nor any neighbouring cell inside its neighbourhood changed,
+	// cannot change in this generation; the destination buffer then already holds its cells (they are the same as the source)
+	// so nothing is written and its bookkeeping is replayed from a cache
+	// skipDirty: 2 * tileRows * tileCols bytes, two maps used alternately by counter parity; each byte has SKIP_PROCESSED set
+	// if the tile was processed or skipped in the generation that wrote the map and SKIP_DIRTY set if it or a neighbour changed
+	// skipState: SKIP_HEADER words, then SKIP_TILE_WORDS per tile, then SKIP_GROUP_WORDS per 16 tile group
+	// header: [0] expected counter, [1] [2] [3] rule identity, [4] width, [5] height, [6] kernel, [7] rule identity
+	// any change to the grid made outside the iterator must set skipState[0] = 0xffffffff (or mark the affected tiles dirty)
+	const uint32_t numTiles = tileRows * tileCols;
+	const uint8_t *const skipCur = skipDirty + (counter & 1) * numTiles;
+	uint8_t *const skipNext = skipDirty + ((counter & 1) ^ 1) * numTiles;
+	uint32_t *const tileCache = skipState + SKIP_HEADER;
+	uint32_t *const groupCache = tileCache + SKIP_TILE_WORDS * numTiles;
+
+	if (skipState[0] != counter || skipState[1] != (uint32_t)lookup || skipState[2] != 0 || skipState[3] != 0
+		|| skipState[4] != width || skipState[5] != height || skipState[6] != 11 || skipState[7] != 0) {
+		// not the generation after the last one processed, or the rule, iterator or grid changed: process every tile
+		memset((uint8_t *)skipCur, SKIP_DIRTY, numTiles);
+		memset(groupCache, 0, tileGridSize * SKIP_GROUP_WORDS * sizeof(*groupCache));
+		skipState[1] = (uint32_t)lookup;
+		skipState[2] = 0;
+		skipState[3] = 0;
+		skipState[4] = width;
+		skipState[5] = height;
+		skipState[6] = 11;
+		skipState[7] = 0;
+	}
+	memset(skipNext, 0, numTiles);
+
+	// lane i of a 16 tile group is tile bit 15 - i
+	const v128_t laneByteVec = wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+	const v128_t laneBitVec = wasm_u8x16_make(128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1);
+	const v128_t processedVec = wasm_u8x16_splat(SKIP_PROCESSED);
+
+
+	// grid
 	uint8_t *grid = nextColourGrid;
 	uint8_t *nextGrid = colourGrid;
 	uint16_t *tileGrid = nextTileGrid16;
@@ -7774,7 +10074,6 @@ void nextGenerationRuleLoaderVNLookup2(
 	for (uint32_t th = 0; th < tileRows; th++) {
 		// set initial tile column
 		uint32_t leftX = 0;
-		uint32_t rightX = leftX + xSize;
 
 		// get the colour tile rows
 		uint16_t *tileRow = tileGrid + th * tileGridWidth;
@@ -7799,12 +10098,57 @@ void nextGenerationRuleLoaderVNLookup2(
 			uint32_t tiles = *(tileRow + tw);
 			uint32_t diedTiles = 0;
 
+			// the group's tiles that were processed or skipped last generation with no change in or around them
+			const uint32_t groupTile = th * tileCols + (tw << 4);
+			const v128_t tileLaneVec = wasm_v128_any_true(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec)) ?
+				wasm_i8x16_ne(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec), zeroVec) : zeroVec;
+			const uint32_t groupClean = wasm_i8x16_all_true(wasm_v128_or(wasm_i8x16_eq(wasm_v128_load(skipCur + groupTile), processedVec), wasm_v128_not(tileLaneVec)));
+
+			// group cache: [0] valid, [1] tiles, [2] population, [3] rowOccupied, [4] nextTiles, [5] belowNextTiles,
+			// [6] aboveNextTiles, [7] spill flags, [8] diedTiles, [9..16] columnOccupied pairs (16 x 16 bits)
+			uint32_t *const groupEntry = groupCache + (th * tileGridWidth + tw) * SKIP_GROUP_WORDS;
+
 			// check if any are occupied
-			if (tiles) {
-				// get the destination
-				uint32_t nextTiles = *(nextTileRow + tw);
-				uint32_t belowNextTiles = *(belowNextTileRow + tw);
-				uint32_t aboveNextTiles = *(aboveNextTileRow + tw);
+			if (tiles && groupClean && groupEntry[0] && groupEntry[1] == tiles) {
+				// no tile in the group can change: replay the group's cached effects
+				population += groupEntry[2];
+				rowOccupied16[th] |= groupEntry[3];
+				for (uint32_t k = 0; k < 8; k++) {
+					columnOccupied16[(tw << 4) + 2 * k] |= groupEntry[9 + k] & 0xffff;
+					columnOccupied16[(tw << 4) + 2 * k + 1] |= groupEntry[9 + k] >> 16;
+				}
+				nextTileRow[tw] |= groupEntry[4];
+				if (th > 0) {
+					belowNextTileRow[tw] |= groupEntry[5];
+				}
+				if (th < tileRows - 1) {
+					aboveNextTileRow[tw] |= groupEntry[6];
+				}
+				const uint32_t spill = groupEntry[7];
+				if (spill) {
+					if (spill & 1) nextTileRow[tw - 1] |= 1;
+					if (spill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (spill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (spill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+				diedTiles = groupEntry[8];
+
+				// the group's tiles were skipped this generation
+				wasm_v128_store(skipNext + groupTile, wasm_v128_or(wasm_v128_load(skipNext + groupTile), wasm_v128_and(tileLaneVec, processedVec)));
+
+				// next tile columns
+				leftX += xSize << 4;
+			} else if (tiles) {
+				// the group's effects are collected locally, applied at the end and cached
+				uint32_t nextTiles = 0;
+				uint32_t belowNextTiles = 0;
+				uint32_t aboveNextTiles = 0;
+				uint32_t groupRow = 0;
+				uint32_t groupSpill = 0;
+				uint16_t groupCol[16] = {0};
+				const uint32_t groupPopBefore = population;
 
 				// compute next colour for each tile in the set
 				for (int32_t bit = 15; bit >= 0; bit--) {
@@ -7822,115 +10166,137 @@ void nextGenerationRuleLoaderVNLookup2(
 						// clear the edge flags
 						uint32_t neighbours = 0;
 
-						// process the bottom row of the tile
-						uint32_t y = bottomY;
-						uint32_t rowIndex = 32768;
+						// tile cache: [0] population, [1] colOccupied | rowOccupied << 16, [2] anyAlive
+						const uint32_t skipX = (tw << 4) + (15 - bit);
+						const uint32_t skipTile = th * tileCols + skipX;
+						uint32_t *const tileEntry = tileCache + SKIP_TILE_WORDS * skipTile;
 
-						// process each row of the tile
-						uint8_t *gridRow1 = grid + bottomY * colourGridWidth;
-						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth;
+						if (skipCur[skipTile] == SKIP_PROCESSED) {
+							// neither this tile nor its neighbours changed last generation so the tile cannot change, and the
+							// destination already holds its cells: replay the cached bookkeeping (there are no births or deaths)
+							population += tileEntry[0];
+							colOccupied = tileEntry[1] & 0xffff;
+							rowOccupied = tileEntry[1] >> 16;
+							anyAlive = tileEntry[2];
+							skipNext[skipTile] |= SKIP_PROCESSED;
+						} else {
+							// lanes in which any cell of this tile changed
+							v128_t changedVec = zeroVec;
+							const uint32_t popBefore = population;
 
-						while (y < topY) {
-							uint8_t *gridRow0 = blankColourRow;
-							uint8_t *gridRow2 = blankColourRow;
+							// process the bottom row of the tile
+							uint32_t rowIndex = 32768;
 
-							// deal with bottom row of the grid
-							if (y > 0) {
-								gridRow0 = gridRow1 - colourGridWidth;
+							// whether the cell to the right of the tile is inside the grid
+							const uint32_t hasEast = (leftX + 16 < width);
+
+							// process each row of the tile
+							const uint8_t *gridRow1 = grid + bottomY * colourGridWidth + leftX;
+							uint8_t *nextRow = nextGrid + bottomY * colourGridWidth + leftX;
+
+							for (uint32_t y = bottomY; y < topY; y++) {
+								// get the rows above and below handling the grid edges
+								const uint8_t *gridRow0 = (y > 0) ? gridRow1 - colourGridWidth : blankColourRow;
+								const uint8_t *gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankColourRow;
+
+								// get the 16 cells in this row and the rows above and below
+								const v128_t origCellsVec = wasm_v128_load(gridRow1);
+								const v128_t aboveCellsVec = wasm_v128_load(gridRow0);
+								const v128_t belowCellsVec = wasm_v128_load(gridRow2);
+
+								// get the cells either side of the row
+								const uint32_t westCell = leftX ? gridRow1[-1] : 0;
+								const uint32_t eastCell = hasEast ? gridRow1[16] : 0;
+
+								if (skipEmpty && !((westCell | eastCell) || wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec)))) {
+									// every cell's neighbourhood is all zero so every next state is zero
+									// there are no births, deaths or population and no occupancy to record
+									wasm_v128_store(nextRow, zeroVec);
+								} else {
+									v128_t newCellsVec;
+
+									// compute the next state for each of the 16 cells
+									// the loop is fully unrolled with no branches so the 16 independent lookups can overlap
+									uint32_t w = westCell;
+									uint32_t c = gridRow1[0];
+
+									#pragma clang loop unroll(full)
+									for (uint32_t i = 0; i < 16; i++) {
+										const uint32_t e = (i < 15) ? gridRow1[i + 1] : eastCell;
+										nextRow[i] = lookup[(w << 8) | (c << 6) | (e << 4) | (gridRow0[i] << 2) | gridRow2[i]];
+										w = c;
+										c = e;
+									}
+
+									// load new row
+									newCellsVec = wasm_v128_load(nextRow);
+
+									// note which cells in this row changed
+									changedVec = wasm_v128_or(changedVec, wasm_i8x16_ne(newCellsVec, origCellsVec));
+
+									// get original alive cells
+									v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+									uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
+
+									// get new alive cells
+									v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+									uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update births and deaths
+									births += __builtin_popcount(newAlive & ~origAlive);
+									deaths += __builtin_popcount(origAlive & ~newAlive);
+
+									// get new alive cells in correct order
+									newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+									newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update population
+									population += __builtin_popcount(newAlive);
+
+									// check if any cell was alive in the source
+									anyAlive |= origAlive;
+
+									if (newAlive) {
+										colOccupied |= newAlive;
+										rowOccupied |= rowIndex;
+									}
+								}
+
+								// next row
+								rowIndex >>= 1;
+								gridRow1 += colourGridWidth;
+								nextRow += colourGridWidth;
 							}
-							// deal with top row of the grid
-							if (y < height - 1) {
-								gridRow2 = gridRow1 + colourGridWidth;
-							}
 
-							// process each column in the row
-							uint32_t x = leftX;
-							uint32_t index;
+							// save the bookkeeping for when the tile is skipped
+							tileEntry[0] = population - popBefore;
+							tileEntry[1] = colOccupied | (rowOccupied << 16);
+							tileEntry[2] = anyAlive;
 
-							// get original 16 cells
-							v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
+							const uint32_t changed = wasm_i8x16_bitmask(changedVec);
+							if (changed) {
+								// which cells in the first and last rows changed
+								const uint32_t tileOffset = bottomY * colourGridWidth + leftX;
+								const uint32_t lastOffset = tileOffset + (ySize - 1) * colourGridWidth;
+								const uint32_t firstRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + tileOffset), wasm_v128_load(grid + tileOffset)));
+								const uint32_t lastRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + lastOffset), wasm_v128_load(grid + lastOffset)));
 
-							// process each cell along the tile row
-							e = gridRow1[x + 1];
-							if (x == 0) {
-								// handle left edge of grid
-								index = (gridRow1[x] << 6) | (e << 4) | (gridRow0[x] << 2) | gridRow2[x];
+								// mark this tile, and each neighbouring tile whose neighbourhood includes a changed cell, to be processed
+								// next generation
+								skipNext[skipTile] |= SKIP_PROCESSED | SKIP_DIRTY;
+								const uint32_t hasLeft = (skipX > 0), hasRight = (skipX < tileCols - 1);
+								const uint32_t hasBelow = (th > 0), hasAbove = (th < tileRows - 1);
+								if ((changed & 1) && hasLeft) skipNext[skipTile - 1] |= SKIP_DIRTY;
+								if ((changed & 0x8000) && hasRight) skipNext[skipTile + 1] |= SKIP_DIRTY;
+								if (firstRowChg && hasBelow) skipNext[skipTile - tileCols] |= SKIP_DIRTY;
+								if (lastRowChg && hasAbove) skipNext[skipTile + tileCols] |= SKIP_DIRTY;
 							} else {
-								index = (gridRow1[x - 1] << 8) | (gridRow1[x] << 6) | (e << 4) | (gridRow0[x] << 2) | gridRow2[x];
+								skipNext[skipTile] |= SKIP_PROCESSED;
 							}
-							uint8_t state = lookup[index];
-							*(nextRow + x) = state;
-
-							// next column
-							x++;
-
-							// handle middle cells
-							while (x < rightX - 1) {
-								// shift neighbourhood left
-								n = gridRow0[x];
-								e = gridRow1[x + 1];
-								s = gridRow2[x];
-								index = ((index << 2) & 960) | (e << 4) | (n << 2) | s;
-
-								state = lookup[index];
-								*(nextRow + x) = state;
-
-								// next column
-								x++;
-							}
-
-							// handle right edge
-							n = gridRow0[x];
-							if (x == width - 1) {
-								e = 0;
-							} else {
-								e = *(gridRow1 + x + 1);
-							}
-							s = gridRow2[x];
-							index = ((index << 2) & 960) | (e << 4) | (n << 2) | s;
-
-							state = lookup[index];
-							*(nextRow + x) = state;
-
-							// load new row
-							v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
-
-							// get original alive cells
-							v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
-							uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
-
-							// get new alive cells
-							v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
-							uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update births and deaths
-							births += __builtin_popcount(newAlive & ~origAlive);
-							deaths += __builtin_popcount(origAlive & ~newAlive);
-
-							// get new alive cells in correct order
-							newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
-							newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update population
-							population += __builtin_popcount(newAlive);
-
-							// check if any cell was alive in the source
-							anyAlive |= origAlive;
-
-							if (newAlive) {
-								colOccupied |= newAlive;
-								rowOccupied |= rowIndex;
-							}
-
-							// next row
-							y++;
-							rowIndex >>= 1;
-							gridRow1 += colourGridWidth;
-							nextRow += colourGridWidth;
 						}
 
 						// update the column and row occupied cells
-						columnOccupied16[leftX >> 4] |= colOccupied;
+						groupCol[15 - bit] = colOccupied;
 
 						// update tile grid if any cells are set
 						if (colOccupied) {
@@ -7975,7 +10341,7 @@ void nextGenerationRuleLoaderVNLookup2(
 									} else {
 										// set in previous set if not at left edge
 										if ((tw > 0) && (leftX > 0)) {
-											nextTileRow[tw - 1] |= 1;
+											groupSpill |= 1;
 										}
 									}
 								}
@@ -7987,7 +10353,7 @@ void nextGenerationRuleLoaderVNLookup2(
 									} else {
 										// set carry over to go into next set if not at right edge
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											nextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 2;
 										}
 									}
 								}
@@ -8010,7 +10376,7 @@ void nextGenerationRuleLoaderVNLookup2(
 										belowNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											belowNextTileRow[tw - 1] |= 1;
+											groupSpill |= 4;
 										}
 									}
 								}
@@ -8021,7 +10387,7 @@ void nextGenerationRuleLoaderVNLookup2(
 										belowNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											belowNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 8;
 										}
 									}
 								}
@@ -8032,7 +10398,7 @@ void nextGenerationRuleLoaderVNLookup2(
 										aboveNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											aboveNextTileRow[tw - 1] |= 1;
+											groupSpill |= 16;
 										}
 									}
 								}
@@ -8043,7 +10409,7 @@ void nextGenerationRuleLoaderVNLookup2(
 										aboveNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											aboveNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 32;
 										}
 									}
 								}
@@ -8056,12 +10422,11 @@ void nextGenerationRuleLoaderVNLookup2(
 						}
 
 						// save the row occupied falgs
-						rowOccupied16[th] |= rowOccupied;
+						groupRow |= rowOccupied;
 					}
 
 					// next tile columns
 					leftX += xSize;
-					rightX += xSize;
 				}
 
 				// save the tile groups
@@ -8072,10 +10437,37 @@ void nextGenerationRuleLoaderVNLookup2(
 				if (th < tileRows - 1) {
 					aboveNextTileRow[tw] |= aboveNextTiles;
 				}
+
+				// apply the occupancy and the tiles set in the neighbouring groups
+				rowOccupied16[th] |= groupRow;
+				for (uint32_t k = 0; k < 16; k++) {
+					columnOccupied16[(tw << 4) + k] |= groupCol[k];
+				}
+				if (groupSpill) {
+					if (groupSpill & 1) nextTileRow[tw - 1] |= 1;
+					if (groupSpill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+
+				// cache the group's effects for when every tile in it is skipped
+				groupEntry[0] = 1;
+				groupEntry[1] = tiles;
+				groupEntry[2] = population - groupPopBefore;
+				groupEntry[3] = groupRow;
+				groupEntry[4] = nextTiles;
+				groupEntry[5] = belowNextTiles;
+				groupEntry[6] = aboveNextTiles;
+				groupEntry[7] = groupSpill;
+				groupEntry[8] = diedTiles;
+				for (uint32_t k = 0; k < 8; k++) {
+					groupEntry[9 + k] = groupCol[2 * k] | ((uint32_t)groupCol[2 * k + 1] << 16);
+				}
 			} else {
 				// skip tile set
 				leftX += xSize << 4;
-				rightX += xSize << 4;
 			}
 
 			// update tiles where all cells died
@@ -8097,6 +10489,9 @@ void nextGenerationRuleLoaderVNLookup2(
 	for (uint32_t y = 0; y < tileGridSize; y++) {
 		colourTileHistoryGrid[y] |= tileGrid[y] | nextTileGrid[y];
 	}
+
+	// the next call continues from this generation
+	skipState[0] = counter + 1;
 
 	// return data to JS
 	*shared++ = population;
@@ -8142,10 +10537,10 @@ void nextGenerationRuleLoaderVNLookup3(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const skipDirty,
+	uint32_t *const skipState
 ) {
-	uint32_t e, n, s;
-
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
 
@@ -8159,7 +10554,49 @@ void nextGenerationRuleLoaderVNLookup3(
 	const v128_t zeroVec = wasm_u8x16_splat(0);
 	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
 
-	// switch buffers each generation
+	// next state of a cell whose von Neumann neighbourhood is entirely state 0
+	// if this is 0 then any 16 cell row segment with no non-zero cells in or around it can be skipped
+	const uint32_t zeroState = lookup[0];
+	const uint32_t skipEmpty = (zeroState == 0);
+
+	// change-driven tile skip
+	// a cell's next state depends only on its von Neumann neighbourhood, so a tile that was processed (or skipped) in the
+	// previous generation, and in which neither its own cells nor any neighbouring cell inside its neighbourhood changed,
+	// cannot change in this generation; the destination buffer then already holds its cells (they are the same as the source)
+	// so nothing is written and its bookkeeping is replayed from a cache
+	// skipDirty: 2 * tileRows * tileCols bytes, two maps used alternately by counter parity; each byte has SKIP_PROCESSED set
+	// if the tile was processed or skipped in the generation that wrote the map and SKIP_DIRTY set if it or a neighbour changed
+	// skipState: SKIP_HEADER words, then SKIP_TILE_WORDS per tile, then SKIP_GROUP_WORDS per 16 tile group
+	// header: [0] expected counter, [1] [2] [3] rule identity, [4] width, [5] height, [6] kernel, [7] rule identity
+	// any change to the grid made outside the iterator must set skipState[0] = 0xffffffff (or mark the affected tiles dirty)
+	const uint32_t numTiles = tileRows * tileCols;
+	const uint8_t *const skipCur = skipDirty + (counter & 1) * numTiles;
+	uint8_t *const skipNext = skipDirty + ((counter & 1) ^ 1) * numTiles;
+	uint32_t *const tileCache = skipState + SKIP_HEADER;
+	uint32_t *const groupCache = tileCache + SKIP_TILE_WORDS * numTiles;
+
+	if (skipState[0] != counter || skipState[1] != (uint32_t)lookup || skipState[2] != 0 || skipState[3] != 0
+		|| skipState[4] != width || skipState[5] != height || skipState[6] != 12 || skipState[7] != 0) {
+		// not the generation after the last one processed, or the rule, iterator or grid changed: process every tile
+		memset((uint8_t *)skipCur, SKIP_DIRTY, numTiles);
+		memset(groupCache, 0, tileGridSize * SKIP_GROUP_WORDS * sizeof(*groupCache));
+		skipState[1] = (uint32_t)lookup;
+		skipState[2] = 0;
+		skipState[3] = 0;
+		skipState[4] = width;
+		skipState[5] = height;
+		skipState[6] = 12;
+		skipState[7] = 0;
+	}
+	memset(skipNext, 0, numTiles);
+
+	// lane i of a 16 tile group is tile bit 15 - i
+	const v128_t laneByteVec = wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+	const v128_t laneBitVec = wasm_u8x16_make(128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1);
+	const v128_t processedVec = wasm_u8x16_splat(SKIP_PROCESSED);
+
+
+	// grid
 	uint8_t *grid = nextColourGrid;
 	uint8_t *nextGrid = colourGrid;
 	uint16_t *tileGrid = nextTileGrid16;
@@ -8190,7 +10627,6 @@ void nextGenerationRuleLoaderVNLookup3(
 	for (uint32_t th = 0; th < tileRows; th++) {
 		// set initial tile column
 		uint32_t leftX = 0;
-		uint32_t rightX = leftX + xSize;
 
 		// get the colour tile rows
 		uint16_t *tileRow = tileGrid + th * tileGridWidth;
@@ -8215,12 +10651,57 @@ void nextGenerationRuleLoaderVNLookup3(
 			uint32_t tiles = *(tileRow + tw);
 			uint32_t diedTiles = 0;
 
+			// the group's tiles that were processed or skipped last generation with no change in or around them
+			const uint32_t groupTile = th * tileCols + (tw << 4);
+			const v128_t tileLaneVec = wasm_v128_any_true(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec)) ?
+				wasm_i8x16_ne(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec), zeroVec) : zeroVec;
+			const uint32_t groupClean = wasm_i8x16_all_true(wasm_v128_or(wasm_i8x16_eq(wasm_v128_load(skipCur + groupTile), processedVec), wasm_v128_not(tileLaneVec)));
+
+			// group cache: [0] valid, [1] tiles, [2] population, [3] rowOccupied, [4] nextTiles, [5] belowNextTiles,
+			// [6] aboveNextTiles, [7] spill flags, [8] diedTiles, [9..16] columnOccupied pairs (16 x 16 bits)
+			uint32_t *const groupEntry = groupCache + (th * tileGridWidth + tw) * SKIP_GROUP_WORDS;
+
 			// check if any are occupied
-			if (tiles) {
-				// get the destination
-				uint32_t nextTiles = *(nextTileRow + tw);
-				uint32_t belowNextTiles = *(belowNextTileRow + tw);
-				uint32_t aboveNextTiles = *(aboveNextTileRow + tw);
+			if (tiles && groupClean && groupEntry[0] && groupEntry[1] == tiles) {
+				// no tile in the group can change: replay the group's cached effects
+				population += groupEntry[2];
+				rowOccupied16[th] |= groupEntry[3];
+				for (uint32_t k = 0; k < 8; k++) {
+					columnOccupied16[(tw << 4) + 2 * k] |= groupEntry[9 + k] & 0xffff;
+					columnOccupied16[(tw << 4) + 2 * k + 1] |= groupEntry[9 + k] >> 16;
+				}
+				nextTileRow[tw] |= groupEntry[4];
+				if (th > 0) {
+					belowNextTileRow[tw] |= groupEntry[5];
+				}
+				if (th < tileRows - 1) {
+					aboveNextTileRow[tw] |= groupEntry[6];
+				}
+				const uint32_t spill = groupEntry[7];
+				if (spill) {
+					if (spill & 1) nextTileRow[tw - 1] |= 1;
+					if (spill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (spill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (spill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+				diedTiles = groupEntry[8];
+
+				// the group's tiles were skipped this generation
+				wasm_v128_store(skipNext + groupTile, wasm_v128_or(wasm_v128_load(skipNext + groupTile), wasm_v128_and(tileLaneVec, processedVec)));
+
+				// next tile columns
+				leftX += xSize << 4;
+			} else if (tiles) {
+				// the group's effects are collected locally, applied at the end and cached
+				uint32_t nextTiles = 0;
+				uint32_t belowNextTiles = 0;
+				uint32_t aboveNextTiles = 0;
+				uint32_t groupRow = 0;
+				uint32_t groupSpill = 0;
+				uint16_t groupCol[16] = {0};
+				const uint32_t groupPopBefore = population;
 
 				// compute next colour for each tile in the set
 				for (int32_t bit = 15; bit >= 0; bit--) {
@@ -8238,115 +10719,137 @@ void nextGenerationRuleLoaderVNLookup3(
 						// clear the edge flags
 						uint32_t neighbours = 0;
 
-						// process the bottom row of the tile
-						uint32_t y = bottomY;
-						uint32_t rowIndex = 32768;
+						// tile cache: [0] population, [1] colOccupied | rowOccupied << 16, [2] anyAlive
+						const uint32_t skipX = (tw << 4) + (15 - bit);
+						const uint32_t skipTile = th * tileCols + skipX;
+						uint32_t *const tileEntry = tileCache + SKIP_TILE_WORDS * skipTile;
 
-						// process each row of the tile
-						uint8_t *gridRow1 = grid + bottomY * colourGridWidth;
-						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth;
+						if (skipCur[skipTile] == SKIP_PROCESSED) {
+							// neither this tile nor its neighbours changed last generation so the tile cannot change, and the
+							// destination already holds its cells: replay the cached bookkeeping (there are no births or deaths)
+							population += tileEntry[0];
+							colOccupied = tileEntry[1] & 0xffff;
+							rowOccupied = tileEntry[1] >> 16;
+							anyAlive = tileEntry[2];
+							skipNext[skipTile] |= SKIP_PROCESSED;
+						} else {
+							// lanes in which any cell of this tile changed
+							v128_t changedVec = zeroVec;
+							const uint32_t popBefore = population;
 
-						while (y < topY) {
-							uint8_t *gridRow0 = blankColourRow;
-							uint8_t *gridRow2 = blankColourRow;
+							// process the bottom row of the tile
+							uint32_t rowIndex = 32768;
 
-							// deal with bottom row of the grid
-							if (y > 0) {
-								gridRow0 = gridRow1 - colourGridWidth;
+							// whether the cell to the right of the tile is inside the grid
+							const uint32_t hasEast = (leftX + 16 < width);
+
+							// process each row of the tile
+							const uint8_t *gridRow1 = grid + bottomY * colourGridWidth + leftX;
+							uint8_t *nextRow = nextGrid + bottomY * colourGridWidth + leftX;
+
+							for (uint32_t y = bottomY; y < topY; y++) {
+								// get the rows above and below handling the grid edges
+								const uint8_t *gridRow0 = (y > 0) ? gridRow1 - colourGridWidth : blankColourRow;
+								const uint8_t *gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankColourRow;
+
+								// get the 16 cells in this row and the rows above and below
+								const v128_t origCellsVec = wasm_v128_load(gridRow1);
+								const v128_t aboveCellsVec = wasm_v128_load(gridRow0);
+								const v128_t belowCellsVec = wasm_v128_load(gridRow2);
+
+								// get the cells either side of the row
+								const uint32_t westCell = leftX ? gridRow1[-1] : 0;
+								const uint32_t eastCell = hasEast ? gridRow1[16] : 0;
+
+								if (skipEmpty && !((westCell | eastCell) || wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec)))) {
+									// every cell's neighbourhood is all zero so every next state is zero
+									// there are no births, deaths or population and no occupancy to record
+									wasm_v128_store(nextRow, zeroVec);
+								} else {
+									v128_t newCellsVec;
+
+									// compute the next state for each of the 16 cells
+									// the loop is fully unrolled with no branches so the 16 independent lookups can overlap
+									uint32_t w = westCell;
+									uint32_t c = gridRow1[0];
+
+									#pragma clang loop unroll(full)
+									for (uint32_t i = 0; i < 16; i++) {
+										const uint32_t e = (i < 15) ? gridRow1[i + 1] : eastCell;
+										nextRow[i] = lookup[(w << 12) | (c << 9) | (e << 6) | (gridRow0[i] << 3) | gridRow2[i]];
+										w = c;
+										c = e;
+									}
+
+									// load new row
+									newCellsVec = wasm_v128_load(nextRow);
+
+									// note which cells in this row changed
+									changedVec = wasm_v128_or(changedVec, wasm_i8x16_ne(newCellsVec, origCellsVec));
+
+									// get original alive cells
+									v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+									uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
+
+									// get new alive cells
+									v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+									uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update births and deaths
+									births += __builtin_popcount(newAlive & ~origAlive);
+									deaths += __builtin_popcount(origAlive & ~newAlive);
+
+									// get new alive cells in correct order
+									newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+									newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update population
+									population += __builtin_popcount(newAlive);
+
+									// check if any cell was alive in the source
+									anyAlive |= origAlive;
+
+									if (newAlive) {
+										colOccupied |= newAlive;
+										rowOccupied |= rowIndex;
+									}
+								}
+
+								// next row
+								rowIndex >>= 1;
+								gridRow1 += colourGridWidth;
+								nextRow += colourGridWidth;
 							}
-							// deal with top row of the grid
-							if (y < height - 1) {
-								gridRow2 = gridRow1 + colourGridWidth;
-							}
 
-							// process each column in the row
-							uint32_t x = leftX;
-							uint32_t index;
+							// save the bookkeeping for when the tile is skipped
+							tileEntry[0] = population - popBefore;
+							tileEntry[1] = colOccupied | (rowOccupied << 16);
+							tileEntry[2] = anyAlive;
 
-							// get original 16 cells
-							v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
+							const uint32_t changed = wasm_i8x16_bitmask(changedVec);
+							if (changed) {
+								// which cells in the first and last rows changed
+								const uint32_t tileOffset = bottomY * colourGridWidth + leftX;
+								const uint32_t lastOffset = tileOffset + (ySize - 1) * colourGridWidth;
+								const uint32_t firstRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + tileOffset), wasm_v128_load(grid + tileOffset)));
+								const uint32_t lastRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + lastOffset), wasm_v128_load(grid + lastOffset)));
 
-							// process each cell along the tile row
-							e = gridRow1[x + 1];
-							if (x == 0) {
-								// handle left edge of grid
-								index = (gridRow1[x] << 9) | (e << 6) | (gridRow0[x] << 3) | gridRow2[x];
+								// mark this tile, and each neighbouring tile whose neighbourhood includes a changed cell, to be processed
+								// next generation
+								skipNext[skipTile] |= SKIP_PROCESSED | SKIP_DIRTY;
+								const uint32_t hasLeft = (skipX > 0), hasRight = (skipX < tileCols - 1);
+								const uint32_t hasBelow = (th > 0), hasAbove = (th < tileRows - 1);
+								if ((changed & 1) && hasLeft) skipNext[skipTile - 1] |= SKIP_DIRTY;
+								if ((changed & 0x8000) && hasRight) skipNext[skipTile + 1] |= SKIP_DIRTY;
+								if (firstRowChg && hasBelow) skipNext[skipTile - tileCols] |= SKIP_DIRTY;
+								if (lastRowChg && hasAbove) skipNext[skipTile + tileCols] |= SKIP_DIRTY;
 							} else {
-								index = (gridRow1[x - 1] << 12) | (gridRow1[x] << 9) | (e << 6) | (gridRow0[x] << 3) | gridRow2[x];
+								skipNext[skipTile] |= SKIP_PROCESSED;
 							}
-							uint8_t state = lookup[index];
-							*(nextRow + x) = state;
-
-							// next column
-							x++;
-
-							// handle middle cells
-							while (x < rightX - 1) {
-								// shift neighbourhood left
-								n = gridRow0[x];
-								e = gridRow1[x + 1];
-								s = gridRow2[x];
-								index = ((index << 3) & 32256) | (e << 6) | (n << 3) | s;
-
-								state = lookup[index];
-								*(nextRow + x) = state;
-
-								// next column
-								x++;
-							}
-
-							// handle right edge
-							n = gridRow0[x];
-							if (x == width - 1) {
-								e = 0;
-							} else {
-								e = *(gridRow1 + x + 1);
-							}
-							s = gridRow2[x];
-							index = ((index << 3) & 32256) | (e << 6) | (n << 3) | s;
-
-							state = lookup[index];
-							*(nextRow + x) = state;
-
-							// load new row
-							v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
-
-							// get original alive cells
-							v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
-							uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
-
-							// get new alive cells
-							v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
-							uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update births and deaths
-							births += __builtin_popcount(newAlive & ~origAlive);
-							deaths += __builtin_popcount(origAlive & ~newAlive);
-
-							// get new alive cells in correct order
-							newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
-							newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update population
-							population += __builtin_popcount(newAlive);
-
-							// check if any cell was alive in the source
-							anyAlive |= origAlive;
-
-							if (newAlive) {
-								colOccupied |= newAlive;
-								rowOccupied |= rowIndex;
-							}
-
-							// next row
-							y++;
-							rowIndex >>= 1;
-							gridRow1 += colourGridWidth;
-							nextRow += colourGridWidth;
 						}
 
 						// update the column and row occupied cells
-						columnOccupied16[leftX >> 4] |= colOccupied;
+						groupCol[15 - bit] = colOccupied;
 
 						// update tile grid if any cells are set
 						if (colOccupied) {
@@ -8391,7 +10894,7 @@ void nextGenerationRuleLoaderVNLookup3(
 									} else {
 										// set in previous set if not at left edge
 										if ((tw > 0) && (leftX > 0)) {
-											nextTileRow[tw - 1] |= 1;
+											groupSpill |= 1;
 										}
 									}
 								}
@@ -8403,7 +10906,7 @@ void nextGenerationRuleLoaderVNLookup3(
 									} else {
 										// set carry over to go into next set if not at right edge
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											nextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 2;
 										}
 									}
 								}
@@ -8426,7 +10929,7 @@ void nextGenerationRuleLoaderVNLookup3(
 										belowNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											belowNextTileRow[tw - 1] |= 1;
+											groupSpill |= 4;
 										}
 									}
 								}
@@ -8437,7 +10940,7 @@ void nextGenerationRuleLoaderVNLookup3(
 										belowNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											belowNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 8;
 										}
 									}
 								}
@@ -8448,7 +10951,7 @@ void nextGenerationRuleLoaderVNLookup3(
 										aboveNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											aboveNextTileRow[tw - 1] |= 1;
+											groupSpill |= 16;
 										}
 									}
 								}
@@ -8459,7 +10962,7 @@ void nextGenerationRuleLoaderVNLookup3(
 										aboveNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											aboveNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 32;
 										}
 									}
 								}
@@ -8472,12 +10975,11 @@ void nextGenerationRuleLoaderVNLookup3(
 						}
 
 						// save the row occupied falgs
-						rowOccupied16[th] |= rowOccupied;
+						groupRow |= rowOccupied;
 					}
 
 					// next tile columns
 					leftX += xSize;
-					rightX += xSize;
 				}
 
 				// save the tile groups
@@ -8488,10 +10990,37 @@ void nextGenerationRuleLoaderVNLookup3(
 				if (th < tileRows - 1) {
 					aboveNextTileRow[tw] |= aboveNextTiles;
 				}
+
+				// apply the occupancy and the tiles set in the neighbouring groups
+				rowOccupied16[th] |= groupRow;
+				for (uint32_t k = 0; k < 16; k++) {
+					columnOccupied16[(tw << 4) + k] |= groupCol[k];
+				}
+				if (groupSpill) {
+					if (groupSpill & 1) nextTileRow[tw - 1] |= 1;
+					if (groupSpill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+
+				// cache the group's effects for when every tile in it is skipped
+				groupEntry[0] = 1;
+				groupEntry[1] = tiles;
+				groupEntry[2] = population - groupPopBefore;
+				groupEntry[3] = groupRow;
+				groupEntry[4] = nextTiles;
+				groupEntry[5] = belowNextTiles;
+				groupEntry[6] = aboveNextTiles;
+				groupEntry[7] = groupSpill;
+				groupEntry[8] = diedTiles;
+				for (uint32_t k = 0; k < 8; k++) {
+					groupEntry[9 + k] = groupCol[2 * k] | ((uint32_t)groupCol[2 * k + 1] << 16);
+				}
 			} else {
 				// skip tile set
 				leftX += xSize << 4;
-				rightX += xSize << 4;
 			}
 
 			// update tiles where all cells died
@@ -8513,6 +11042,9 @@ void nextGenerationRuleLoaderVNLookup3(
 	for (uint32_t y = 0; y < tileGridSize; y++) {
 		colourTileHistoryGrid[y] |= tileGrid[y] | nextTileGrid[y];
 	}
+
+	// the next call continues from this generation
+	skipState[0] = counter + 1;
 
 	// return data to JS
 	*shared++ = population;
@@ -8558,10 +11090,10 @@ void nextGenerationRuleLoaderVNLookup4(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const skipDirty,
+	uint32_t *const skipState
 ) {
-	uint32_t e, n, s;
-
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
 
@@ -8575,7 +11107,49 @@ void nextGenerationRuleLoaderVNLookup4(
 	const v128_t zeroVec = wasm_u8x16_splat(0);
 	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
 
-	// switch buffers each generation
+	// next state of a cell whose von Neumann neighbourhood is entirely state 0
+	// if this is 0 then any 16 cell row segment with no non-zero cells in or around it can be skipped
+	const uint32_t zeroState = lookup[0];
+	const uint32_t skipEmpty = (zeroState == 0);
+
+	// change-driven tile skip
+	// a cell's next state depends only on its von Neumann neighbourhood, so a tile that was processed (or skipped) in the
+	// previous generation, and in which neither its own cells nor any neighbouring cell inside its neighbourhood changed,
+	// cannot change in this generation; the destination buffer then already holds its cells (they are the same as the source)
+	// so nothing is written and its bookkeeping is replayed from a cache
+	// skipDirty: 2 * tileRows * tileCols bytes, two maps used alternately by counter parity; each byte has SKIP_PROCESSED set
+	// if the tile was processed or skipped in the generation that wrote the map and SKIP_DIRTY set if it or a neighbour changed
+	// skipState: SKIP_HEADER words, then SKIP_TILE_WORDS per tile, then SKIP_GROUP_WORDS per 16 tile group
+	// header: [0] expected counter, [1] [2] [3] rule identity, [4] width, [5] height, [6] kernel, [7] rule identity
+	// any change to the grid made outside the iterator must set skipState[0] = 0xffffffff (or mark the affected tiles dirty)
+	const uint32_t numTiles = tileRows * tileCols;
+	const uint8_t *const skipCur = skipDirty + (counter & 1) * numTiles;
+	uint8_t *const skipNext = skipDirty + ((counter & 1) ^ 1) * numTiles;
+	uint32_t *const tileCache = skipState + SKIP_HEADER;
+	uint32_t *const groupCache = tileCache + SKIP_TILE_WORDS * numTiles;
+
+	if (skipState[0] != counter || skipState[1] != (uint32_t)lookup || skipState[2] != 0 || skipState[3] != 0
+		|| skipState[4] != width || skipState[5] != height || skipState[6] != 13 || skipState[7] != 0) {
+		// not the generation after the last one processed, or the rule, iterator or grid changed: process every tile
+		memset((uint8_t *)skipCur, SKIP_DIRTY, numTiles);
+		memset(groupCache, 0, tileGridSize * SKIP_GROUP_WORDS * sizeof(*groupCache));
+		skipState[1] = (uint32_t)lookup;
+		skipState[2] = 0;
+		skipState[3] = 0;
+		skipState[4] = width;
+		skipState[5] = height;
+		skipState[6] = 13;
+		skipState[7] = 0;
+	}
+	memset(skipNext, 0, numTiles);
+
+	// lane i of a 16 tile group is tile bit 15 - i
+	const v128_t laneByteVec = wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+	const v128_t laneBitVec = wasm_u8x16_make(128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1);
+	const v128_t processedVec = wasm_u8x16_splat(SKIP_PROCESSED);
+
+
+	// grid
 	uint8_t *grid = nextColourGrid;
 	uint8_t *nextGrid = colourGrid;
 	uint16_t *tileGrid = nextTileGrid16;
@@ -8606,7 +11180,6 @@ void nextGenerationRuleLoaderVNLookup4(
 	for (uint32_t th = 0; th < tileRows; th++) {
 		// set initial tile column
 		uint32_t leftX = 0;
-		uint32_t rightX = leftX + xSize;
 
 		// get the colour tile rows
 		uint16_t *tileRow = tileGrid + th * tileGridWidth;
@@ -8631,12 +11204,57 @@ void nextGenerationRuleLoaderVNLookup4(
 			uint32_t tiles = *(tileRow + tw);
 			uint32_t diedTiles = 0;
 
+			// the group's tiles that were processed or skipped last generation with no change in or around them
+			const uint32_t groupTile = th * tileCols + (tw << 4);
+			const v128_t tileLaneVec = wasm_v128_any_true(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec)) ?
+				wasm_i8x16_ne(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec), zeroVec) : zeroVec;
+			const uint32_t groupClean = wasm_i8x16_all_true(wasm_v128_or(wasm_i8x16_eq(wasm_v128_load(skipCur + groupTile), processedVec), wasm_v128_not(tileLaneVec)));
+
+			// group cache: [0] valid, [1] tiles, [2] population, [3] rowOccupied, [4] nextTiles, [5] belowNextTiles,
+			// [6] aboveNextTiles, [7] spill flags, [8] diedTiles, [9..16] columnOccupied pairs (16 x 16 bits)
+			uint32_t *const groupEntry = groupCache + (th * tileGridWidth + tw) * SKIP_GROUP_WORDS;
+
 			// check if any are occupied
-			if (tiles) {
-				// get the destination
-				uint32_t nextTiles = *(nextTileRow + tw);
-				uint32_t belowNextTiles = *(belowNextTileRow + tw);
-				uint32_t aboveNextTiles = *(aboveNextTileRow + tw);
+			if (tiles && groupClean && groupEntry[0] && groupEntry[1] == tiles) {
+				// no tile in the group can change: replay the group's cached effects
+				population += groupEntry[2];
+				rowOccupied16[th] |= groupEntry[3];
+				for (uint32_t k = 0; k < 8; k++) {
+					columnOccupied16[(tw << 4) + 2 * k] |= groupEntry[9 + k] & 0xffff;
+					columnOccupied16[(tw << 4) + 2 * k + 1] |= groupEntry[9 + k] >> 16;
+				}
+				nextTileRow[tw] |= groupEntry[4];
+				if (th > 0) {
+					belowNextTileRow[tw] |= groupEntry[5];
+				}
+				if (th < tileRows - 1) {
+					aboveNextTileRow[tw] |= groupEntry[6];
+				}
+				const uint32_t spill = groupEntry[7];
+				if (spill) {
+					if (spill & 1) nextTileRow[tw - 1] |= 1;
+					if (spill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (spill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (spill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+				diedTiles = groupEntry[8];
+
+				// the group's tiles were skipped this generation
+				wasm_v128_store(skipNext + groupTile, wasm_v128_or(wasm_v128_load(skipNext + groupTile), wasm_v128_and(tileLaneVec, processedVec)));
+
+				// next tile columns
+				leftX += xSize << 4;
+			} else if (tiles) {
+				// the group's effects are collected locally, applied at the end and cached
+				uint32_t nextTiles = 0;
+				uint32_t belowNextTiles = 0;
+				uint32_t aboveNextTiles = 0;
+				uint32_t groupRow = 0;
+				uint32_t groupSpill = 0;
+				uint16_t groupCol[16] = {0};
+				const uint32_t groupPopBefore = population;
 
 				// compute next colour for each tile in the set
 				for (int32_t bit = 15; bit >= 0; bit--) {
@@ -8654,115 +11272,137 @@ void nextGenerationRuleLoaderVNLookup4(
 						// clear the edge flags
 						uint32_t neighbours = 0;
 
-						// process the bottom row of the tile
-						uint32_t y = bottomY;
-						uint32_t rowIndex = 32768;
+						// tile cache: [0] population, [1] colOccupied | rowOccupied << 16, [2] anyAlive
+						const uint32_t skipX = (tw << 4) + (15 - bit);
+						const uint32_t skipTile = th * tileCols + skipX;
+						uint32_t *const tileEntry = tileCache + SKIP_TILE_WORDS * skipTile;
 
-						// process each row of the tile
-						uint8_t *gridRow1 = grid + bottomY * colourGridWidth;
-						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth;
+						if (skipCur[skipTile] == SKIP_PROCESSED) {
+							// neither this tile nor its neighbours changed last generation so the tile cannot change, and the
+							// destination already holds its cells: replay the cached bookkeeping (there are no births or deaths)
+							population += tileEntry[0];
+							colOccupied = tileEntry[1] & 0xffff;
+							rowOccupied = tileEntry[1] >> 16;
+							anyAlive = tileEntry[2];
+							skipNext[skipTile] |= SKIP_PROCESSED;
+						} else {
+							// lanes in which any cell of this tile changed
+							v128_t changedVec = zeroVec;
+							const uint32_t popBefore = population;
 
-						while (y < topY) {
-							uint8_t *gridRow0 = blankColourRow;
-							uint8_t *gridRow2 = blankColourRow;
+							// process the bottom row of the tile
+							uint32_t rowIndex = 32768;
 
-							// deal with bottom row of the grid
-							if (y > 0) {
-								gridRow0 = gridRow1 - colourGridWidth;
+							// whether the cell to the right of the tile is inside the grid
+							const uint32_t hasEast = (leftX + 16 < width);
+
+							// process each row of the tile
+							const uint8_t *gridRow1 = grid + bottomY * colourGridWidth + leftX;
+							uint8_t *nextRow = nextGrid + bottomY * colourGridWidth + leftX;
+
+							for (uint32_t y = bottomY; y < topY; y++) {
+								// get the rows above and below handling the grid edges
+								const uint8_t *gridRow0 = (y > 0) ? gridRow1 - colourGridWidth : blankColourRow;
+								const uint8_t *gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankColourRow;
+
+								// get the 16 cells in this row and the rows above and below
+								const v128_t origCellsVec = wasm_v128_load(gridRow1);
+								const v128_t aboveCellsVec = wasm_v128_load(gridRow0);
+								const v128_t belowCellsVec = wasm_v128_load(gridRow2);
+
+								// get the cells either side of the row
+								const uint32_t westCell = leftX ? gridRow1[-1] : 0;
+								const uint32_t eastCell = hasEast ? gridRow1[16] : 0;
+
+								if (skipEmpty && !((westCell | eastCell) || wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec)))) {
+									// every cell's neighbourhood is all zero so every next state is zero
+									// there are no births, deaths or population and no occupancy to record
+									wasm_v128_store(nextRow, zeroVec);
+								} else {
+									v128_t newCellsVec;
+
+									// compute the next state for each of the 16 cells
+									// the loop is fully unrolled with no branches so the 16 independent lookups can overlap
+									uint32_t w = westCell;
+									uint32_t c = gridRow1[0];
+
+									#pragma clang loop unroll(full)
+									for (uint32_t i = 0; i < 16; i++) {
+										const uint32_t e = (i < 15) ? gridRow1[i + 1] : eastCell;
+										nextRow[i] = lookup[(w << 16) | (c << 12) | (e << 8) | (gridRow0[i] << 4) | gridRow2[i]];
+										w = c;
+										c = e;
+									}
+
+									// load new row
+									newCellsVec = wasm_v128_load(nextRow);
+
+									// note which cells in this row changed
+									changedVec = wasm_v128_or(changedVec, wasm_i8x16_ne(newCellsVec, origCellsVec));
+
+									// get original alive cells
+									v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+									uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
+
+									// get new alive cells
+									v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+									uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update births and deaths
+									births += __builtin_popcount(newAlive & ~origAlive);
+									deaths += __builtin_popcount(origAlive & ~newAlive);
+
+									// get new alive cells in correct order
+									newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+									newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update population
+									population += __builtin_popcount(newAlive);
+
+									// check if any cell was alive in the source
+									anyAlive |= origAlive;
+
+									if (newAlive) {
+										colOccupied |= newAlive;
+										rowOccupied |= rowIndex;
+									}
+								}
+
+								// next row
+								rowIndex >>= 1;
+								gridRow1 += colourGridWidth;
+								nextRow += colourGridWidth;
 							}
-							// deal with top row of the grid
-							if (y < height - 1) {
-								gridRow2 = gridRow1 + colourGridWidth;
-							}
 
-							// process each column in the row
-							uint32_t x = leftX;
-							uint32_t index;
+							// save the bookkeeping for when the tile is skipped
+							tileEntry[0] = population - popBefore;
+							tileEntry[1] = colOccupied | (rowOccupied << 16);
+							tileEntry[2] = anyAlive;
 
-							// get original 16 cells
-							v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
+							const uint32_t changed = wasm_i8x16_bitmask(changedVec);
+							if (changed) {
+								// which cells in the first and last rows changed
+								const uint32_t tileOffset = bottomY * colourGridWidth + leftX;
+								const uint32_t lastOffset = tileOffset + (ySize - 1) * colourGridWidth;
+								const uint32_t firstRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + tileOffset), wasm_v128_load(grid + tileOffset)));
+								const uint32_t lastRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + lastOffset), wasm_v128_load(grid + lastOffset)));
 
-							// process each cell along the tile row
-							e = gridRow1[x + 1];
-							if (x == 0) {
-								// handle left edge of grid
-								index = (gridRow1[x] << 12) | (e << 8) | (gridRow0[x] << 4) | gridRow2[x];
+								// mark this tile, and each neighbouring tile whose neighbourhood includes a changed cell, to be processed
+								// next generation
+								skipNext[skipTile] |= SKIP_PROCESSED | SKIP_DIRTY;
+								const uint32_t hasLeft = (skipX > 0), hasRight = (skipX < tileCols - 1);
+								const uint32_t hasBelow = (th > 0), hasAbove = (th < tileRows - 1);
+								if ((changed & 1) && hasLeft) skipNext[skipTile - 1] |= SKIP_DIRTY;
+								if ((changed & 0x8000) && hasRight) skipNext[skipTile + 1] |= SKIP_DIRTY;
+								if (firstRowChg && hasBelow) skipNext[skipTile - tileCols] |= SKIP_DIRTY;
+								if (lastRowChg && hasAbove) skipNext[skipTile + tileCols] |= SKIP_DIRTY;
 							} else {
-								index = (gridRow1[x - 1] << 16) | (gridRow1[x] << 12) | (e << 8) | (gridRow0[x] << 4) | gridRow2[x];
+								skipNext[skipTile] |= SKIP_PROCESSED;
 							}
-							uint8_t state = lookup[index];
-							*(nextRow + x) = state;
-
-							// next column
-							x++;
-
-							// handle middle cells
-							while (x < rightX - 1) {
-								// shift neighbourhood left
-								n = gridRow0[x];
-								e = gridRow1[x + 1];
-								s = gridRow2[x];
-								index = ((index << 4) & 1044480) | (e << 8) | (n << 4) | s;
-
-								state = lookup[index];
-								*(nextRow + x) = state;
-
-								// next column
-								x++;
-							}
-
-							// handle right edge
-							n = gridRow0[x];
-							if (x == width - 1) {
-								e = 0;
-							} else {
-								e = *(gridRow1 + x + 1);
-							}
-							s = gridRow2[x];
-							index = ((index << 4) & 1044480) | (e << 8) | (n << 4) | s;
-
-							state = lookup[index];
-							*(nextRow + x) = state;
-
-							// load new row
-							v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
-
-							// get original alive cells
-							v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
-							uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
-
-							// get new alive cells
-							v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
-							uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update births and deaths
-							births += __builtin_popcount(newAlive & ~origAlive);
-							deaths += __builtin_popcount(origAlive & ~newAlive);
-
-							// get new alive cells in correct order
-							newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
-							newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update population
-							population += __builtin_popcount(newAlive);
-
-							// check if any cell was alive in the source
-							anyAlive |= origAlive;
-
-							if (newAlive) {
-								colOccupied |= newAlive;
-								rowOccupied |= rowIndex;
-							}
-
-							// next row
-							y++;
-							rowIndex >>= 1;
-							gridRow1 += colourGridWidth;
-							nextRow += colourGridWidth;
 						}
 
 						// update the column and row occupied cells
-						columnOccupied16[leftX >> 4] |= colOccupied;
+						groupCol[15 - bit] = colOccupied;
 
 						// update tile grid if any cells are set
 						if (colOccupied) {
@@ -8807,7 +11447,7 @@ void nextGenerationRuleLoaderVNLookup4(
 									} else {
 										// set in previous set if not at left edge
 										if ((tw > 0) && (leftX > 0)) {
-											nextTileRow[tw - 1] |= 1;
+											groupSpill |= 1;
 										}
 									}
 								}
@@ -8819,7 +11459,7 @@ void nextGenerationRuleLoaderVNLookup4(
 									} else {
 										// set carry over to go into next set if not at right edge
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											nextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 2;
 										}
 									}
 								}
@@ -8842,7 +11482,7 @@ void nextGenerationRuleLoaderVNLookup4(
 										belowNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											belowNextTileRow[tw - 1] |= 1;
+											groupSpill |= 4;
 										}
 									}
 								}
@@ -8853,7 +11493,7 @@ void nextGenerationRuleLoaderVNLookup4(
 										belowNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											belowNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 8;
 										}
 									}
 								}
@@ -8864,7 +11504,7 @@ void nextGenerationRuleLoaderVNLookup4(
 										aboveNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											aboveNextTileRow[tw - 1] |= 1;
+											groupSpill |= 16;
 										}
 									}
 								}
@@ -8875,7 +11515,7 @@ void nextGenerationRuleLoaderVNLookup4(
 										aboveNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											aboveNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 32;
 										}
 									}
 								}
@@ -8888,12 +11528,11 @@ void nextGenerationRuleLoaderVNLookup4(
 						}
 
 						// save the row occupied falgs
-						rowOccupied16[th] |= rowOccupied;
+						groupRow |= rowOccupied;
 					}
 
 					// next tile columns
 					leftX += xSize;
-					rightX += xSize;
 				}
 
 				// save the tile groups
@@ -8904,10 +11543,37 @@ void nextGenerationRuleLoaderVNLookup4(
 				if (th < tileRows - 1) {
 					aboveNextTileRow[tw] |= aboveNextTiles;
 				}
+
+				// apply the occupancy and the tiles set in the neighbouring groups
+				rowOccupied16[th] |= groupRow;
+				for (uint32_t k = 0; k < 16; k++) {
+					columnOccupied16[(tw << 4) + k] |= groupCol[k];
+				}
+				if (groupSpill) {
+					if (groupSpill & 1) nextTileRow[tw - 1] |= 1;
+					if (groupSpill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+
+				// cache the group's effects for when every tile in it is skipped
+				groupEntry[0] = 1;
+				groupEntry[1] = tiles;
+				groupEntry[2] = population - groupPopBefore;
+				groupEntry[3] = groupRow;
+				groupEntry[4] = nextTiles;
+				groupEntry[5] = belowNextTiles;
+				groupEntry[6] = aboveNextTiles;
+				groupEntry[7] = groupSpill;
+				groupEntry[8] = diedTiles;
+				for (uint32_t k = 0; k < 8; k++) {
+					groupEntry[9 + k] = groupCol[2 * k] | ((uint32_t)groupCol[2 * k + 1] << 16);
+				}
 			} else {
 				// skip tile set
 				leftX += xSize << 4;
-				rightX += xSize << 4;
 			}
 
 			// update tiles where all cells died
@@ -8929,6 +11595,9 @@ void nextGenerationRuleLoaderVNLookup4(
 	for (uint32_t y = 0; y < tileGridSize; y++) {
 		colourTileHistoryGrid[y] |= tileGrid[y] | nextTileGrid[y];
 	}
+
+	// the next call continues from this generation
+	skipState[0] = counter + 1;
 
 	// return data to JS
 	*shared++ = population;
@@ -8974,10 +11643,10 @@ void nextGenerationRuleLoaderVNLookup5(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const skipDirty,
+	uint32_t *const skipState
 ) {
-	uint32_t e, n, s;
-
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
 
@@ -8991,7 +11660,49 @@ void nextGenerationRuleLoaderVNLookup5(
 	const v128_t zeroVec = wasm_u8x16_splat(0);
 	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
 
-	// switch buffers each generation
+	// next state of a cell whose von Neumann neighbourhood is entirely state 0
+	// if this is 0 then any 16 cell row segment with no non-zero cells in or around it can be skipped
+	const uint32_t zeroState = lookup[0];
+	const uint32_t skipEmpty = (zeroState == 0);
+
+	// change-driven tile skip
+	// a cell's next state depends only on its von Neumann neighbourhood, so a tile that was processed (or skipped) in the
+	// previous generation, and in which neither its own cells nor any neighbouring cell inside its neighbourhood changed,
+	// cannot change in this generation; the destination buffer then already holds its cells (they are the same as the source)
+	// so nothing is written and its bookkeeping is replayed from a cache
+	// skipDirty: 2 * tileRows * tileCols bytes, two maps used alternately by counter parity; each byte has SKIP_PROCESSED set
+	// if the tile was processed or skipped in the generation that wrote the map and SKIP_DIRTY set if it or a neighbour changed
+	// skipState: SKIP_HEADER words, then SKIP_TILE_WORDS per tile, then SKIP_GROUP_WORDS per 16 tile group
+	// header: [0] expected counter, [1] [2] [3] rule identity, [4] width, [5] height, [6] kernel, [7] rule identity
+	// any change to the grid made outside the iterator must set skipState[0] = 0xffffffff (or mark the affected tiles dirty)
+	const uint32_t numTiles = tileRows * tileCols;
+	const uint8_t *const skipCur = skipDirty + (counter & 1) * numTiles;
+	uint8_t *const skipNext = skipDirty + ((counter & 1) ^ 1) * numTiles;
+	uint32_t *const tileCache = skipState + SKIP_HEADER;
+	uint32_t *const groupCache = tileCache + SKIP_TILE_WORDS * numTiles;
+
+	if (skipState[0] != counter || skipState[1] != (uint32_t)lookup || skipState[2] != 0 || skipState[3] != 0
+		|| skipState[4] != width || skipState[5] != height || skipState[6] != 14 || skipState[7] != 0) {
+		// not the generation after the last one processed, or the rule, iterator or grid changed: process every tile
+		memset((uint8_t *)skipCur, SKIP_DIRTY, numTiles);
+		memset(groupCache, 0, tileGridSize * SKIP_GROUP_WORDS * sizeof(*groupCache));
+		skipState[1] = (uint32_t)lookup;
+		skipState[2] = 0;
+		skipState[3] = 0;
+		skipState[4] = width;
+		skipState[5] = height;
+		skipState[6] = 14;
+		skipState[7] = 0;
+	}
+	memset(skipNext, 0, numTiles);
+
+	// lane i of a 16 tile group is tile bit 15 - i
+	const v128_t laneByteVec = wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+	const v128_t laneBitVec = wasm_u8x16_make(128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1);
+	const v128_t processedVec = wasm_u8x16_splat(SKIP_PROCESSED);
+
+
+	// grid
 	uint8_t *grid = nextColourGrid;
 	uint8_t *nextGrid = colourGrid;
 	uint16_t *tileGrid = nextTileGrid16;
@@ -9022,7 +11733,6 @@ void nextGenerationRuleLoaderVNLookup5(
 	for (uint32_t th = 0; th < tileRows; th++) {
 		// set initial tile column
 		uint32_t leftX = 0;
-		uint32_t rightX = leftX + xSize;
 
 		// get the colour tile rows
 		uint16_t *tileRow = tileGrid + th * tileGridWidth;
@@ -9047,12 +11757,57 @@ void nextGenerationRuleLoaderVNLookup5(
 			uint32_t tiles = *(tileRow + tw);
 			uint32_t diedTiles = 0;
 
+			// the group's tiles that were processed or skipped last generation with no change in or around them
+			const uint32_t groupTile = th * tileCols + (tw << 4);
+			const v128_t tileLaneVec = wasm_v128_any_true(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec)) ?
+				wasm_i8x16_ne(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec), zeroVec) : zeroVec;
+			const uint32_t groupClean = wasm_i8x16_all_true(wasm_v128_or(wasm_i8x16_eq(wasm_v128_load(skipCur + groupTile), processedVec), wasm_v128_not(tileLaneVec)));
+
+			// group cache: [0] valid, [1] tiles, [2] population, [3] rowOccupied, [4] nextTiles, [5] belowNextTiles,
+			// [6] aboveNextTiles, [7] spill flags, [8] diedTiles, [9..16] columnOccupied pairs (16 x 16 bits)
+			uint32_t *const groupEntry = groupCache + (th * tileGridWidth + tw) * SKIP_GROUP_WORDS;
+
 			// check if any are occupied
-			if (tiles) {
-				// get the destination
-				uint32_t nextTiles = *(nextTileRow + tw);
-				uint32_t belowNextTiles = *(belowNextTileRow + tw);
-				uint32_t aboveNextTiles = *(aboveNextTileRow + tw);
+			if (tiles && groupClean && groupEntry[0] && groupEntry[1] == tiles) {
+				// no tile in the group can change: replay the group's cached effects
+				population += groupEntry[2];
+				rowOccupied16[th] |= groupEntry[3];
+				for (uint32_t k = 0; k < 8; k++) {
+					columnOccupied16[(tw << 4) + 2 * k] |= groupEntry[9 + k] & 0xffff;
+					columnOccupied16[(tw << 4) + 2 * k + 1] |= groupEntry[9 + k] >> 16;
+				}
+				nextTileRow[tw] |= groupEntry[4];
+				if (th > 0) {
+					belowNextTileRow[tw] |= groupEntry[5];
+				}
+				if (th < tileRows - 1) {
+					aboveNextTileRow[tw] |= groupEntry[6];
+				}
+				const uint32_t spill = groupEntry[7];
+				if (spill) {
+					if (spill & 1) nextTileRow[tw - 1] |= 1;
+					if (spill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (spill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (spill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+				diedTiles = groupEntry[8];
+
+				// the group's tiles were skipped this generation
+				wasm_v128_store(skipNext + groupTile, wasm_v128_or(wasm_v128_load(skipNext + groupTile), wasm_v128_and(tileLaneVec, processedVec)));
+
+				// next tile columns
+				leftX += xSize << 4;
+			} else if (tiles) {
+				// the group's effects are collected locally, applied at the end and cached
+				uint32_t nextTiles = 0;
+				uint32_t belowNextTiles = 0;
+				uint32_t aboveNextTiles = 0;
+				uint32_t groupRow = 0;
+				uint32_t groupSpill = 0;
+				uint16_t groupCol[16] = {0};
+				const uint32_t groupPopBefore = population;
 
 				// compute next colour for each tile in the set
 				for (int32_t bit = 15; bit >= 0; bit--) {
@@ -9070,115 +11825,137 @@ void nextGenerationRuleLoaderVNLookup5(
 						// clear the edge flags
 						uint32_t neighbours = 0;
 
-						// process the bottom row of the tile
-						uint32_t y = bottomY;
-						uint32_t rowIndex = 32768;
+						// tile cache: [0] population, [1] colOccupied | rowOccupied << 16, [2] anyAlive
+						const uint32_t skipX = (tw << 4) + (15 - bit);
+						const uint32_t skipTile = th * tileCols + skipX;
+						uint32_t *const tileEntry = tileCache + SKIP_TILE_WORDS * skipTile;
 
-						// process each row of the tile
-						uint8_t *gridRow1 = grid + bottomY * colourGridWidth;
-						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth;
+						if (skipCur[skipTile] == SKIP_PROCESSED) {
+							// neither this tile nor its neighbours changed last generation so the tile cannot change, and the
+							// destination already holds its cells: replay the cached bookkeeping (there are no births or deaths)
+							population += tileEntry[0];
+							colOccupied = tileEntry[1] & 0xffff;
+							rowOccupied = tileEntry[1] >> 16;
+							anyAlive = tileEntry[2];
+							skipNext[skipTile] |= SKIP_PROCESSED;
+						} else {
+							// lanes in which any cell of this tile changed
+							v128_t changedVec = zeroVec;
+							const uint32_t popBefore = population;
 
-						while (y < topY) {
-							uint8_t *gridRow0 = blankColourRow;
-							uint8_t *gridRow2 = blankColourRow;
+							// process the bottom row of the tile
+							uint32_t rowIndex = 32768;
 
-							// deal with bottom row of the grid
-							if (y > 0) {
-								gridRow0 = gridRow1 - colourGridWidth;
+							// whether the cell to the right of the tile is inside the grid
+							const uint32_t hasEast = (leftX + 16 < width);
+
+							// process each row of the tile
+							const uint8_t *gridRow1 = grid + bottomY * colourGridWidth + leftX;
+							uint8_t *nextRow = nextGrid + bottomY * colourGridWidth + leftX;
+
+							for (uint32_t y = bottomY; y < topY; y++) {
+								// get the rows above and below handling the grid edges
+								const uint8_t *gridRow0 = (y > 0) ? gridRow1 - colourGridWidth : blankColourRow;
+								const uint8_t *gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankColourRow;
+
+								// get the 16 cells in this row and the rows above and below
+								const v128_t origCellsVec = wasm_v128_load(gridRow1);
+								const v128_t aboveCellsVec = wasm_v128_load(gridRow0);
+								const v128_t belowCellsVec = wasm_v128_load(gridRow2);
+
+								// get the cells either side of the row
+								const uint32_t westCell = leftX ? gridRow1[-1] : 0;
+								const uint32_t eastCell = hasEast ? gridRow1[16] : 0;
+
+								if (skipEmpty && !((westCell | eastCell) || wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec)))) {
+									// every cell's neighbourhood is all zero so every next state is zero
+									// there are no births, deaths or population and no occupancy to record
+									wasm_v128_store(nextRow, zeroVec);
+								} else {
+									v128_t newCellsVec;
+
+									// compute the next state for each of the 16 cells
+									// the loop is fully unrolled with no branches so the 16 independent lookups can overlap
+									uint32_t w = westCell;
+									uint32_t c = gridRow1[0];
+
+									#pragma clang loop unroll(full)
+									for (uint32_t i = 0; i < 16; i++) {
+										const uint32_t e = (i < 15) ? gridRow1[i + 1] : eastCell;
+										nextRow[i] = lookup[(w << 20) | (c << 15) | (e << 10) | (gridRow0[i] << 5) | gridRow2[i]];
+										w = c;
+										c = e;
+									}
+
+									// load new row
+									newCellsVec = wasm_v128_load(nextRow);
+
+									// note which cells in this row changed
+									changedVec = wasm_v128_or(changedVec, wasm_i8x16_ne(newCellsVec, origCellsVec));
+
+									// get original alive cells
+									v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+									uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
+
+									// get new alive cells
+									v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+									uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update births and deaths
+									births += __builtin_popcount(newAlive & ~origAlive);
+									deaths += __builtin_popcount(origAlive & ~newAlive);
+
+									// get new alive cells in correct order
+									newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+									newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update population
+									population += __builtin_popcount(newAlive);
+
+									// check if any cell was alive in the source
+									anyAlive |= origAlive;
+
+									if (newAlive) {
+										colOccupied |= newAlive;
+										rowOccupied |= rowIndex;
+									}
+								}
+
+								// next row
+								rowIndex >>= 1;
+								gridRow1 += colourGridWidth;
+								nextRow += colourGridWidth;
 							}
-							// deal with top row of the grid
-							if (y < height - 1) {
-								gridRow2 = gridRow1 + colourGridWidth;
-							}
 
-							// process each column in the row
-							uint32_t x = leftX;
-							uint32_t index;
+							// save the bookkeeping for when the tile is skipped
+							tileEntry[0] = population - popBefore;
+							tileEntry[1] = colOccupied | (rowOccupied << 16);
+							tileEntry[2] = anyAlive;
 
-							// get original 16 cells
-							v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
+							const uint32_t changed = wasm_i8x16_bitmask(changedVec);
+							if (changed) {
+								// which cells in the first and last rows changed
+								const uint32_t tileOffset = bottomY * colourGridWidth + leftX;
+								const uint32_t lastOffset = tileOffset + (ySize - 1) * colourGridWidth;
+								const uint32_t firstRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + tileOffset), wasm_v128_load(grid + tileOffset)));
+								const uint32_t lastRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + lastOffset), wasm_v128_load(grid + lastOffset)));
 
-							// process each cell along the tile row
-							e = gridRow1[x + 1];
-							if (x == 0) {
-								// handle left edge of grid
-								index = (gridRow1[x] << 15) | (e << 10) | (gridRow0[x] << 5) | gridRow2[x];
+								// mark this tile, and each neighbouring tile whose neighbourhood includes a changed cell, to be processed
+								// next generation
+								skipNext[skipTile] |= SKIP_PROCESSED | SKIP_DIRTY;
+								const uint32_t hasLeft = (skipX > 0), hasRight = (skipX < tileCols - 1);
+								const uint32_t hasBelow = (th > 0), hasAbove = (th < tileRows - 1);
+								if ((changed & 1) && hasLeft) skipNext[skipTile - 1] |= SKIP_DIRTY;
+								if ((changed & 0x8000) && hasRight) skipNext[skipTile + 1] |= SKIP_DIRTY;
+								if (firstRowChg && hasBelow) skipNext[skipTile - tileCols] |= SKIP_DIRTY;
+								if (lastRowChg && hasAbove) skipNext[skipTile + tileCols] |= SKIP_DIRTY;
 							} else {
-								index = (gridRow1[x - 1] << 20) | (gridRow1[x] << 15) | (e << 10) | (gridRow0[x] << 5) | gridRow2[x];
+								skipNext[skipTile] |= SKIP_PROCESSED;
 							}
-							uint8_t state = lookup[index];
-							*(nextRow + x) = state;
-
-							// next column
-							x++;
-
-							// handle middle cells
-							while (x < rightX - 1) {
-								// shift neighbourhood left
-								n = gridRow0[x];
-								e = gridRow1[x + 1];
-								s = gridRow2[x];
-								index = ((index << 5) & 33521664) | (e << 10) | (n << 5) | s;
-
-								state = lookup[index];
-								*(nextRow + x) = state;
-
-								// next column
-								x++;
-							}
-
-							// handle right edge
-							n = gridRow0[x];
-							if (x == width - 1) {
-								e = 0;
-							} else {
-								e = *(gridRow1 + x + 1);
-							}
-							s = gridRow2[x];
-							index = ((index << 5) & 33521664) | (e << 10) | (n << 5) | s;
-
-							state = lookup[index];
-							*(nextRow + x) = state;
-
-							// load new row
-							v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
-
-							// get original alive cells
-							v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
-							uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
-
-							// get new alive cells
-							v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
-							uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update births and deaths
-							births += __builtin_popcount(newAlive & ~origAlive);
-							deaths += __builtin_popcount(origAlive & ~newAlive);
-
-							// get new alive cells in correct order
-							newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
-							newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update population
-							population += __builtin_popcount(newAlive);
-
-							// check if any cell was alive in the source
-							anyAlive |= origAlive;
-
-							if (newAlive) {
-								colOccupied |= newAlive;
-								rowOccupied |= rowIndex;
-							}
-
-							// next row
-							y++;
-							rowIndex >>= 1;
-							gridRow1 += colourGridWidth;
-							nextRow += colourGridWidth;
 						}
 
 						// update the column and row occupied cells
-						columnOccupied16[leftX >> 4] |= colOccupied;
+						groupCol[15 - bit] = colOccupied;
 
 						// update tile grid if any cells are set
 						if (colOccupied) {
@@ -9223,7 +12000,7 @@ void nextGenerationRuleLoaderVNLookup5(
 									} else {
 										// set in previous set if not at left edge
 										if ((tw > 0) && (leftX > 0)) {
-											nextTileRow[tw - 1] |= 1;
+											groupSpill |= 1;
 										}
 									}
 								}
@@ -9235,7 +12012,7 @@ void nextGenerationRuleLoaderVNLookup5(
 									} else {
 										// set carry over to go into next set if not at right edge
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											nextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 2;
 										}
 									}
 								}
@@ -9258,7 +12035,7 @@ void nextGenerationRuleLoaderVNLookup5(
 										belowNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											belowNextTileRow[tw - 1] |= 1;
+											groupSpill |= 4;
 										}
 									}
 								}
@@ -9269,7 +12046,7 @@ void nextGenerationRuleLoaderVNLookup5(
 										belowNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											belowNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 8;
 										}
 									}
 								}
@@ -9280,7 +12057,7 @@ void nextGenerationRuleLoaderVNLookup5(
 										aboveNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											aboveNextTileRow[tw - 1] |= 1;
+											groupSpill |= 16;
 										}
 									}
 								}
@@ -9291,7 +12068,7 @@ void nextGenerationRuleLoaderVNLookup5(
 										aboveNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											aboveNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 32;
 										}
 									}
 								}
@@ -9304,12 +12081,11 @@ void nextGenerationRuleLoaderVNLookup5(
 						}
 
 						// save the row occupied falgs
-						rowOccupied16[th] |= rowOccupied;
+						groupRow |= rowOccupied;
 					}
 
 					// next tile columns
 					leftX += xSize;
-					rightX += xSize;
 				}
 
 				// save the tile groups
@@ -9320,10 +12096,37 @@ void nextGenerationRuleLoaderVNLookup5(
 				if (th < tileRows - 1) {
 					aboveNextTileRow[tw] |= aboveNextTiles;
 				}
+
+				// apply the occupancy and the tiles set in the neighbouring groups
+				rowOccupied16[th] |= groupRow;
+				for (uint32_t k = 0; k < 16; k++) {
+					columnOccupied16[(tw << 4) + k] |= groupCol[k];
+				}
+				if (groupSpill) {
+					if (groupSpill & 1) nextTileRow[tw - 1] |= 1;
+					if (groupSpill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+
+				// cache the group's effects for when every tile in it is skipped
+				groupEntry[0] = 1;
+				groupEntry[1] = tiles;
+				groupEntry[2] = population - groupPopBefore;
+				groupEntry[3] = groupRow;
+				groupEntry[4] = nextTiles;
+				groupEntry[5] = belowNextTiles;
+				groupEntry[6] = aboveNextTiles;
+				groupEntry[7] = groupSpill;
+				groupEntry[8] = diedTiles;
+				for (uint32_t k = 0; k < 8; k++) {
+					groupEntry[9 + k] = groupCol[2 * k] | ((uint32_t)groupCol[2 * k + 1] << 16);
+				}
 			} else {
 				// skip tile set
 				leftX += xSize << 4;
-				rightX += xSize << 4;
 			}
 
 			// update tiles where all cells died
@@ -9346,6 +12149,9 @@ void nextGenerationRuleLoaderVNLookup5(
 		colourTileHistoryGrid[y] |= tileGrid[y] | nextTileGrid[y];
 	}
 
+	// the next call continues from this generation
+	skipState[0] = counter + 1;
+
 	// return data to JS
 	*shared++ = population;
 	*shared++ = births;
@@ -9355,6 +12161,43 @@ void nextGenerationRuleLoaderVNLookup5(
 	shared = updateBoundingBox(columnOccupied16, columnOccupiedWidth, rowOccupied16, rowOccupiedWidth, width, height, shared);
 }
 
+
+// compute the next state of one cell for a RuleTable rule with Moore neighbourhood
+static inline uint32_t ruleTableCellMoore(
+	const uint32_t *const lut0, const uint32_t *const lut1, const uint32_t *const lut2, const uint32_t *const lut3, const uint32_t *const lut4,
+	const uint32_t *const lut5, const uint32_t *const lut6, const uint32_t *const lut7, const uint32_t *const lut8,
+	const uint8_t *const output, const uint32_t nCompressed,
+	const uint32_t c, const uint32_t n, const uint32_t ne, const uint32_t e, const uint32_t se,
+	const uint32_t s, const uint32_t sw, const uint32_t w, const uint32_t nw
+) {
+	const uint32_t *const lutc = lut0 + c * nCompressed;
+	const uint32_t *const lutn = lut1 + n * nCompressed;
+	const uint32_t *const lutne = lut2 + ne * nCompressed;
+	const uint32_t *const lute = lut3 + e * nCompressed;
+	const uint32_t *const lutse = lut4 + se * nCompressed;
+	const uint32_t *const luts = lut5 + s * nCompressed;
+	const uint32_t *const lutsw = lut6 + sw * nCompressed;
+	const uint32_t *const lutw = lut7 + w * nCompressed;
+	const uint32_t *const lutnw = lut8 + nw * nCompressed;
+
+	for (uint32_t iRuleC = 0; iRuleC < nCompressed; iRuleC++) {
+		uint32_t isMatch = lutc[iRuleC] & lutn[iRuleC];
+		if (isMatch) {
+			isMatch &= lutne[iRuleC] & lute[iRuleC];
+			if (isMatch) {
+				isMatch &= lutse[iRuleC] & luts[iRuleC];
+				if (isMatch) {
+					isMatch &= lutsw[iRuleC] & lutw[iRuleC] & lutnw[iRuleC];
+					if (isMatch) {
+						return output[(iRuleC << 5) + __builtin_ctz(isMatch)];
+					}
+				}
+			}
+		}
+	}
+
+	return c;
+}
 
 EMSCRIPTEN_KEEPALIVE
 // compute RuleTable rule next generation for Moore neighbourhood
@@ -9393,23 +12236,23 @@ void nextGenerationRuleTableMoore(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const skipDirty,
+	uint32_t *const skipState
 ) {
-	uint32_t n, e, s, w, c, ne, nw, se, sw;
-
 	// compute the offsets in the LUT array
-	uint32_t nOffset = lutSize / 9;
+	const uint32_t nOffset = lutSize / 9;
 
 	// get the pointers to the per neighbour LUTs
-	uint32_t *const lut0 = lut;
-	uint32_t *const lut1 = lut + nOffset;
-	uint32_t *const lut2 = lut + nOffset * 2;
-	uint32_t *const lut3 = lut + nOffset * 3;
-	uint32_t *const lut4 = lut + nOffset * 4;
-	uint32_t *const lut5 = lut + nOffset * 5;
-	uint32_t *const lut6 = lut + nOffset * 6;
-	uint32_t *const lut7 = lut + nOffset * 7;
-	uint32_t *const lut8 = lut + nOffset * 8;
+	const uint32_t *const lut0 = lut + nOffset * 0;
+	const uint32_t *const lut1 = lut + nOffset * 1;
+	const uint32_t *const lut2 = lut + nOffset * 2;
+	const uint32_t *const lut3 = lut + nOffset * 3;
+	const uint32_t *const lut4 = lut + nOffset * 4;
+	const uint32_t *const lut5 = lut + nOffset * 5;
+	const uint32_t *const lut6 = lut + nOffset * 6;
+	const uint32_t *const lut7 = lut + nOffset * 7;
+	const uint32_t *const lut8 = lut + nOffset * 8;
 
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
@@ -9423,6 +12266,48 @@ void nextGenerationRuleTableMoore(
 	// constants
 	const v128_t zeroVec = wasm_u8x16_splat(0);
 	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+
+	// next state of a cell whose Moore neighbourhood is entirely state 0
+	// if this is 0 then any 16 cell row segment with no non-zero cells in or around it can be skipped
+	const uint32_t zeroState = ruleTableCellMoore(lut0, lut1, lut2, lut3, lut4, lut5, lut6, lut7, lut8, output, nCompressed, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+	const uint32_t skipEmpty = (zeroState == 0);
+
+	// change-driven tile skip
+	// a cell's next state depends only on its Moore neighbourhood, so a tile that was processed (or skipped) in the
+	// previous generation, and in which neither its own cells nor any neighbouring cell inside its neighbourhood changed,
+	// cannot change in this generation; the destination buffer then already holds its cells (they are the same as the source)
+	// so nothing is written and its bookkeeping is replayed from a cache
+	// skipDirty: 2 * tileRows * tileCols bytes, two maps used alternately by counter parity; each byte has SKIP_PROCESSED set
+	// if the tile was processed or skipped in the generation that wrote the map and SKIP_DIRTY set if it or a neighbour changed
+	// skipState: SKIP_HEADER words, then SKIP_TILE_WORDS per tile, then SKIP_GROUP_WORDS per 16 tile group
+	// header: [0] expected counter, [1] [2] [3] rule identity, [4] width, [5] height, [6] kernel, [7] rule identity
+	// any change to the grid made outside the iterator must set skipState[0] = 0xffffffff (or mark the affected tiles dirty)
+	const uint32_t numTiles = tileRows * tileCols;
+	const uint8_t *const skipCur = skipDirty + (counter & 1) * numTiles;
+	uint8_t *const skipNext = skipDirty + ((counter & 1) ^ 1) * numTiles;
+	uint32_t *const tileCache = skipState + SKIP_HEADER;
+	uint32_t *const groupCache = tileCache + SKIP_TILE_WORDS * numTiles;
+
+	if (skipState[0] != counter || skipState[1] != (uint32_t)lut || skipState[2] != (uint32_t)output || skipState[3] != nCompressed
+		|| skipState[4] != width || skipState[5] != height || skipState[6] != 4 || skipState[7] != lutSize) {
+		// not the generation after the last one processed, or the rule, iterator or grid changed: process every tile
+		memset((uint8_t *)skipCur, SKIP_DIRTY, numTiles);
+		memset(groupCache, 0, tileGridSize * SKIP_GROUP_WORDS * sizeof(*groupCache));
+		skipState[1] = (uint32_t)lut;
+		skipState[2] = (uint32_t)output;
+		skipState[3] = nCompressed;
+		skipState[4] = width;
+		skipState[5] = height;
+		skipState[6] = 4;
+		skipState[7] = lutSize;
+	}
+	memset(skipNext, 0, numTiles);
+
+	// lane i of a 16 tile group is tile bit 15 - i
+	const v128_t laneByteVec = wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+	const v128_t laneBitVec = wasm_u8x16_make(128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1);
+	const v128_t processedVec = wasm_u8x16_splat(SKIP_PROCESSED);
+
 
 	// grid
 	uint8_t *grid = nextColourGrid;
@@ -9455,7 +12340,6 @@ void nextGenerationRuleTableMoore(
 	for (uint32_t th = 0; th < tileRows; th++) {
 		// set initial tile column
 		uint32_t leftX = 0;
-		uint32_t rightX = leftX + xSize;
 
 		// get the colour tile rows
 		uint16_t *tileRow = tileGrid + th * tileGridWidth;
@@ -9480,12 +12364,57 @@ void nextGenerationRuleTableMoore(
 			uint32_t tiles = *(tileRow + tw);
 			uint32_t diedTiles = 0;
 
+			// the group's tiles that were processed or skipped last generation with no change in or around them
+			const uint32_t groupTile = th * tileCols + (tw << 4);
+			const v128_t tileLaneVec = wasm_v128_any_true(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec)) ?
+				wasm_i8x16_ne(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec), zeroVec) : zeroVec;
+			const uint32_t groupClean = wasm_i8x16_all_true(wasm_v128_or(wasm_i8x16_eq(wasm_v128_load(skipCur + groupTile), processedVec), wasm_v128_not(tileLaneVec)));
+
+			// group cache: [0] valid, [1] tiles, [2] population, [3] rowOccupied, [4] nextTiles, [5] belowNextTiles,
+			// [6] aboveNextTiles, [7] spill flags, [8] diedTiles, [9..16] columnOccupied pairs (16 x 16 bits)
+			uint32_t *const groupEntry = groupCache + (th * tileGridWidth + tw) * SKIP_GROUP_WORDS;
+
 			// check if any are occupied
-			if (tiles) {
-				// get the destination
-				uint32_t nextTiles = *(nextTileRow + tw);
-				uint32_t belowNextTiles = *(belowNextTileRow + tw);
-				uint32_t aboveNextTiles = *(aboveNextTileRow + tw);
+			if (tiles && groupClean && groupEntry[0] && groupEntry[1] == tiles) {
+				// no tile in the group can change: replay the group's cached effects
+				population += groupEntry[2];
+				rowOccupied16[th] |= groupEntry[3];
+				for (uint32_t k = 0; k < 8; k++) {
+					columnOccupied16[(tw << 4) + 2 * k] |= groupEntry[9 + k] & 0xffff;
+					columnOccupied16[(tw << 4) + 2 * k + 1] |= groupEntry[9 + k] >> 16;
+				}
+				nextTileRow[tw] |= groupEntry[4];
+				if (th > 0) {
+					belowNextTileRow[tw] |= groupEntry[5];
+				}
+				if (th < tileRows - 1) {
+					aboveNextTileRow[tw] |= groupEntry[6];
+				}
+				const uint32_t spill = groupEntry[7];
+				if (spill) {
+					if (spill & 1) nextTileRow[tw - 1] |= 1;
+					if (spill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (spill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (spill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+				diedTiles = groupEntry[8];
+
+				// the group's tiles were skipped this generation
+				wasm_v128_store(skipNext + groupTile, wasm_v128_or(wasm_v128_load(skipNext + groupTile), wasm_v128_and(tileLaneVec, processedVec)));
+
+				// next tile columns
+				leftX += xSize << 4;
+			} else if (tiles) {
+				// the group's effects are collected locally, applied at the end and cached
+				uint32_t nextTiles = 0;
+				uint32_t belowNextTiles = 0;
+				uint32_t aboveNextTiles = 0;
+				uint32_t groupRow = 0;
+				uint32_t groupSpill = 0;
+				uint16_t groupCol[16] = {0};
+				const uint32_t groupPopBefore = population;
 
 				// compute next colour for each tile in the set
 				for (int32_t bit = 15; bit >= 0; bit--) {
@@ -9503,202 +12432,159 @@ void nextGenerationRuleTableMoore(
 						// clear the edge flags
 						uint32_t neighbours = 0;
 
-						// process the bottom row of the tile
-						uint32_t y = bottomY;
-						uint32_t rowIndex = 32768;
+						// tile cache: [0] population, [1] colOccupied | rowOccupied << 16, [2] anyAlive
+						const uint32_t skipX = (tw << 4) + (15 - bit);
+						const uint32_t skipTile = th * tileCols + skipX;
+						uint32_t *const tileEntry = tileCache + SKIP_TILE_WORDS * skipTile;
 
-						// process each row of the tile
-						uint8_t *gridRow1 = grid + bottomY * colourGridWidth;
-						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth;
+						if (skipCur[skipTile] == SKIP_PROCESSED) {
+							// neither this tile nor its neighbours changed last generation so the tile cannot change, and the
+							// destination already holds its cells: replay the cached bookkeeping (there are no births or deaths)
+							population += tileEntry[0];
+							colOccupied = tileEntry[1] & 0xffff;
+							rowOccupied = tileEntry[1] >> 16;
+							anyAlive = tileEntry[2];
+							skipNext[skipTile] |= SKIP_PROCESSED;
+						} else {
+							// lanes in which any cell of this tile changed
+							v128_t changedVec = zeroVec;
+							const uint32_t popBefore = population;
 
-						while (y < topY) {
-							uint8_t *gridRow0 = blankColourRow;
-							uint8_t *gridRow2 = blankColourRow;
+							// process the bottom row of the tile
+							uint32_t rowIndex = 32768;
 
-							// deal with bottom row of the grid
-							if (y > 0) {
-								gridRow0 = gridRow1 - colourGridWidth;
-							}
-							// deal with top row of the grid
-							if (y < height - 1) {
-								gridRow2 = gridRow1 + colourGridWidth;
-							}
+							// whether the cell to the right of the tile is inside the grid
+							const uint32_t hasEast = (leftX + 16 < width);
 
-							// process each column in the row
-							uint32_t x = leftX;
+							const uint32_t hasWest = (leftX > 0);
 
-							// get original 16 cells
-							v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
+							// process each row of the tile
+							const uint8_t *gridRow1 = grid + bottomY * colourGridWidth + leftX;
+							uint8_t *nextRow = nextGrid + bottomY * colourGridWidth + leftX;
 
-							// get initial neighbours
-							if (x == 0) {
-								n = 0;
-								c = 0;
-								s = 0;
-							} else {
-								n = *(gridRow0 + x - 1);
-								c = *(gridRow1 + x - 1);
-								s = *(gridRow2 + x - 1);
-							}
-							ne = *(gridRow0 + x);
-							e = *(gridRow1 + x);
-							se = *(gridRow2 + x);
+							// blank row aligned with this tile so the corner cells can be read at the grid edges
+							const uint8_t *blankRow = blankColourRow + leftX;
 
-							while (x < rightX - 1) {
-								// shift neighbourhood left
-								nw = n;
-								n = ne;
-								ne = *(gridRow0 + x + 1);
-								w = c;
-								c = e;
-								e = *(gridRow1 + x + 1);
-								sw = s;
-								s = se;
-								se = *(gridRow2 + x + 1);
-								uint8_t state = c;
+							for (uint32_t y = bottomY; y < topY; y++) {
+								// get the rows above and below handling the grid edges
+								const uint8_t *gridRow0 = (y > 0) ? gridRow1 - colourGridWidth : blankRow;
+								const uint8_t *gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankRow;
 
-								uint32_t *lutc = lut0 + c * nCompressed;
-								uint32_t *lutn = lut1 + n * nCompressed;
-								uint32_t *lutne = lut2 + ne * nCompressed;
-								uint32_t *lute = lut3 + e * nCompressed;
-								uint32_t *lutse = lut4 + se * nCompressed;
-								uint32_t *luts = lut5 + s * nCompressed;
-								uint32_t *lutsw = lut6+ sw * nCompressed;
-								uint32_t *lutw = lut7 + w * nCompressed;
-								uint32_t *lutnw = lut8 + nw * nCompressed;
+								// get the 16 cells in this row and the rows above and below
+								const v128_t origCellsVec = wasm_v128_load(gridRow1);
+								const v128_t aboveCellsVec = wasm_v128_load(gridRow0);
+								const v128_t belowCellsVec = wasm_v128_load(gridRow2);
 
-								for (uint32_t iRuleC = 0; iRuleC < nCompressed; iRuleC++) {
-									uint32_t isMatch = lutc[iRuleC] & lutn[iRuleC];
-									if (isMatch) {
-										isMatch &= lutne[iRuleC] & lute[iRuleC];
-										if (isMatch) {
-											isMatch &= lutse[iRuleC] & luts[iRuleC];
-											if (isMatch) {
-												isMatch &= lutsw[iRuleC] & lutw[iRuleC] & lutnw[iRuleC];
-												if (isMatch) {
-													uint32_t iBit = 0;
-													//uint32_t mask = 1;
-													//while (!(isMatch & mask)) {
-														//iBit++;
-														//mask <<= 1;
-													//}
-													uint32_t v = isMatch;
-													while ((v & 1) == 0) {
-														iBit++;
-														v >>= 1;
-													}
-													state = output[(iRuleC << 5) + iBit];
-													break;
-												}
-											}
-										}
+								// get the cells either side of the three rows
+								const uint32_t westCell = hasWest ? gridRow1[-1] : 0;
+								const uint32_t eastCell = hasEast ? gridRow1[16] : 0;
+								const uint32_t aboveWestCell = hasWest ? gridRow0[-1] : 0;
+								const uint32_t aboveEastCell = hasEast ? gridRow0[16] : 0;
+								const uint32_t belowWestCell = hasWest ? gridRow2[-1] : 0;
+								const uint32_t belowEastCell = hasEast ? gridRow2[16] : 0;
+								const uint32_t edgeCells = westCell | eastCell | aboveWestCell | aboveEastCell | belowWestCell | belowEastCell;
+
+								if (skipEmpty && !(edgeCells || wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec)))) {
+									// every cell's neighbourhood is all zero so every next state is zero
+									// there are no births, deaths or population and no occupancy to record
+									wasm_v128_store(nextRow, zeroVec);
+								} else {
+									v128_t newCellsVec;
+
+									// compute the next state for each of the 16 cells
+									uint32_t nw = aboveWestCell, n = gridRow0[0];
+									uint32_t w = westCell, c = gridRow1[0];
+									uint32_t sw = belowWestCell, s = gridRow2[0];
+
+									for (uint32_t i = 0; i < 16; i++) {
+										const uint32_t ne = (i < 15) ? gridRow0[i + 1] : aboveEastCell;
+										const uint32_t e = (i < 15) ? gridRow1[i + 1] : eastCell;
+										const uint32_t se = (i < 15) ? gridRow2[i + 1] : belowEastCell;
+										nextRow[i] = ruleTableCellMoore(lut0, lut1, lut2, lut3, lut4, lut5, lut6, lut7, lut8, output, nCompressed, c, n, ne, e, se, s, sw, w, nw);
+
+										// shift neighbourhood left
+										nw = n;
+										n = ne;
+										w = c;
+										c = e;
+										sw = s;
+										s = se;
+									}
+
+									// load new row
+									newCellsVec = wasm_v128_load(nextRow);
+
+									// note which cells in this row changed
+									changedVec = wasm_v128_or(changedVec, wasm_i8x16_ne(newCellsVec, origCellsVec));
+
+									// get original alive cells
+									v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+									uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
+
+									// get new alive cells
+									v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+									uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update births and deaths
+									births += __builtin_popcount(newAlive & ~origAlive);
+									deaths += __builtin_popcount(origAlive & ~newAlive);
+
+									// get new alive cells in correct order
+									newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+									newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update population
+									population += __builtin_popcount(newAlive);
+
+									// check if any cell was alive in the source
+									anyAlive |= origAlive;
+
+									if (newAlive) {
+										colOccupied |= newAlive;
+										rowOccupied |= rowIndex;
 									}
 								}
 
-								*(nextRow + x) = state;
-
-								// next column
-								x++;
+								// next row
+								rowIndex >>= 1;
+								gridRow1 += colourGridWidth;
+								nextRow += colourGridWidth;
 							}
 
-							// handle right edge
-							nw = n;
-							n = ne;
-							w = c;
-							c = e;
-							sw = s;
-							s = se;
-							if (x == width - 1) {
-								ne = 0;
-								e = 0;
-								se = 0;
+							// save the bookkeeping for when the tile is skipped
+							tileEntry[0] = population - popBefore;
+							tileEntry[1] = colOccupied | (rowOccupied << 16);
+							tileEntry[2] = anyAlive;
+
+							const uint32_t changed = wasm_i8x16_bitmask(changedVec);
+							if (changed) {
+								// which cells in the first and last rows changed
+								const uint32_t tileOffset = bottomY * colourGridWidth + leftX;
+								const uint32_t lastOffset = tileOffset + (ySize - 1) * colourGridWidth;
+								const uint32_t firstRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + tileOffset), wasm_v128_load(grid + tileOffset)));
+								const uint32_t lastRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + lastOffset), wasm_v128_load(grid + lastOffset)));
+
+								// mark this tile, and each neighbouring tile whose neighbourhood includes a changed cell, to be processed
+								// next generation
+								skipNext[skipTile] |= SKIP_PROCESSED | SKIP_DIRTY;
+								const uint32_t hasLeft = (skipX > 0), hasRight = (skipX < tileCols - 1);
+								const uint32_t hasBelow = (th > 0), hasAbove = (th < tileRows - 1);
+								if ((changed & 1) && hasLeft) skipNext[skipTile - 1] |= SKIP_DIRTY;
+								if ((changed & 0x8000) && hasRight) skipNext[skipTile + 1] |= SKIP_DIRTY;
+								if (firstRowChg && hasBelow) skipNext[skipTile - tileCols] |= SKIP_DIRTY;
+								if (lastRowChg && hasAbove) skipNext[skipTile + tileCols] |= SKIP_DIRTY;
+								// Moore: the corner cells also affect the diagonal tiles
+								if ((firstRowChg & 1) && hasBelow && hasLeft) skipNext[skipTile - tileCols - 1] |= SKIP_DIRTY;
+								if ((firstRowChg & 0x8000) && hasBelow && hasRight) skipNext[skipTile - tileCols + 1] |= SKIP_DIRTY;
+								if ((lastRowChg & 1) && hasAbove && hasLeft) skipNext[skipTile + tileCols - 1] |= SKIP_DIRTY;
+								if ((lastRowChg & 0x8000) && hasAbove && hasRight) skipNext[skipTile + tileCols + 1] |= SKIP_DIRTY;
 							} else {
-								ne = *(gridRow0 + x + 1);
-								e = *(gridRow1 + x + 1);
-								se = *(gridRow2 + x + 1);
+								skipNext[skipTile] |= SKIP_PROCESSED;
 							}
-
-							// get the next state
-							uint32_t *lutc = lut0 + c * nCompressed;
-							uint32_t *lutn = lut1 + n * nCompressed;
-							uint32_t *lutne = lut2 + ne * nCompressed;
-							uint32_t *lute = lut3 + e * nCompressed;
-							uint32_t *lutse = lut4 + se * nCompressed;
-							uint32_t *luts = lut5 + s * nCompressed;
-							uint32_t *lutsw = lut6+ sw * nCompressed;
-							uint32_t *lutw = lut7 + w * nCompressed;
-							uint32_t *lutnw = lut8 + nw * nCompressed;
-
-							uint32_t state = c;
-
-							for (uint32_t iRuleC = 0; iRuleC < nCompressed; iRuleC++) {
-								uint32_t isMatch = lutc[iRuleC] & lutn[iRuleC];
-								if (isMatch) {
-									isMatch &= lutne[iRuleC] & lute[iRuleC];
-									if (isMatch) {
-										isMatch &= lutse[iRuleC] & luts[iRuleC];
-										if (isMatch) {
-											isMatch &= lutsw[iRuleC] & lutw[iRuleC] & lutnw[iRuleC];
-											if (isMatch) {
-												uint32_t iBit = 0;
-												//uint32_t mask = 1;
-												//while (!(isMatch & mask)) {
-													//iBit++;
-													//mask <<= 1;
-												//}
-												uint32_t v = isMatch;
-												while ((v & 1) == 0) {
-													iBit++;
-													v >>= 1;
-												}
-												state = output[(iRuleC << 5) + iBit];
-												break;
-											}
-										}
-									}
-								}
-							}
-							*(nextRow + x) = state;
-
-							// load new row
-							v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
-
-							// get original alive cells
-							v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
-							uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
-
-							// get new alive cells
-							v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
-							uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update births and deaths
-							births += __builtin_popcount(newAlive & ~origAlive);
-							deaths += __builtin_popcount(origAlive & ~newAlive);
-
-							// get new alive cells in correct order
-							newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
-							newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update population
-							population += __builtin_popcount(newAlive);
-
-							// check if any cell was alive in the source
-							anyAlive |= origAlive;
-
-							if (newAlive) {
-								colOccupied |= newAlive;
-								rowOccupied |= rowIndex;
-							}
-
-							// next row
-							y++;
-							rowIndex >>= 1;
-							gridRow1 += colourGridWidth;
-							nextRow += colourGridWidth;
 						}
 
 						// update the column and row occupied cells
-						columnOccupied16[leftX >> 4] |= colOccupied;
+						groupCol[15 - bit] = colOccupied;
 
 						// update tile grid if any cells are set
 						if (colOccupied) {
@@ -9743,7 +12629,7 @@ void nextGenerationRuleTableMoore(
 									} else {
 										// set in previous set if not at left edge
 										if ((tw > 0) && (leftX > 0)) {
-											nextTileRow[tw - 1] |= 1;
+											groupSpill |= 1;
 										}
 									}
 								}
@@ -9755,7 +12641,7 @@ void nextGenerationRuleTableMoore(
 									} else {
 										// set carry over to go into next set if not at right edge
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											nextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 2;
 										}
 									}
 								}
@@ -9778,7 +12664,7 @@ void nextGenerationRuleTableMoore(
 										belowNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											belowNextTileRow[tw - 1] |= 1;
+											groupSpill |= 4;
 										}
 									}
 								}
@@ -9789,7 +12675,7 @@ void nextGenerationRuleTableMoore(
 										belowNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											belowNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 8;
 										}
 									}
 								}
@@ -9800,7 +12686,7 @@ void nextGenerationRuleTableMoore(
 										aboveNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											aboveNextTileRow[tw - 1] |= 1;
+											groupSpill |= 16;
 										}
 									}
 								}
@@ -9811,7 +12697,7 @@ void nextGenerationRuleTableMoore(
 										aboveNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											aboveNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 32;
 										}
 									}
 								}
@@ -9824,12 +12710,11 @@ void nextGenerationRuleTableMoore(
 						}
 
 						// save the row occupied falgs
-						rowOccupied16[th] |= rowOccupied;
+						groupRow |= rowOccupied;
 					}
 
 					// next tile columns
 					leftX += xSize;
-					rightX += xSize;
 				}
 
 				// save the tile groups
@@ -9840,10 +12725,37 @@ void nextGenerationRuleTableMoore(
 				if (th < tileRows - 1) {
 					aboveNextTileRow[tw] |= aboveNextTiles;
 				}
+
+				// apply the occupancy and the tiles set in the neighbouring groups
+				rowOccupied16[th] |= groupRow;
+				for (uint32_t k = 0; k < 16; k++) {
+					columnOccupied16[(tw << 4) + k] |= groupCol[k];
+				}
+				if (groupSpill) {
+					if (groupSpill & 1) nextTileRow[tw - 1] |= 1;
+					if (groupSpill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+
+				// cache the group's effects for when every tile in it is skipped
+				groupEntry[0] = 1;
+				groupEntry[1] = tiles;
+				groupEntry[2] = population - groupPopBefore;
+				groupEntry[3] = groupRow;
+				groupEntry[4] = nextTiles;
+				groupEntry[5] = belowNextTiles;
+				groupEntry[6] = aboveNextTiles;
+				groupEntry[7] = groupSpill;
+				groupEntry[8] = diedTiles;
+				for (uint32_t k = 0; k < 8; k++) {
+					groupEntry[9 + k] = groupCol[2 * k] | ((uint32_t)groupCol[2 * k + 1] << 16);
+				}
 			} else {
 				// skip tile set
 				leftX += xSize << 4;
-				rightX += xSize << 4;
 			}
 
 			// update tiles where all cells died
@@ -9866,6 +12778,9 @@ void nextGenerationRuleTableMoore(
 		colourTileHistoryGrid[y] |= tileGrid[y] | nextTileGrid[y];
 	}
 
+	// the next call continues from this generation
+	skipState[0] = counter + 1;
+
 	// return data to JS
 	*shared++ = population;
 	*shared++ = births;
@@ -9876,8 +12791,39 @@ void nextGenerationRuleTableMoore(
 }
 
 
+// compute the next state of one cell for a RuleTable rule with hexagonal neighbourhood
+static inline uint32_t ruleTableCellHex(
+	const uint32_t *const lut0, const uint32_t *const lut1, const uint32_t *const lut2, const uint32_t *const lut3, const uint32_t *const lut4,
+	const uint32_t *const lut5, const uint32_t *const lut6,
+	const uint8_t *const output, const uint32_t nCompressed,
+	const uint32_t c, const uint32_t n, const uint32_t e, const uint32_t se, const uint32_t s, const uint32_t w, const uint32_t nw
+) {
+	const uint32_t *const lutc = lut0 + c * nCompressed;
+	const uint32_t *const lutn = lut1 + n * nCompressed;
+	const uint32_t *const lute = lut2 + e * nCompressed;
+	const uint32_t *const lutse = lut3 + se * nCompressed;
+	const uint32_t *const luts = lut4 + s * nCompressed;
+	const uint32_t *const lutw = lut5 + w * nCompressed;
+	const uint32_t *const lutnw = lut6 + nw * nCompressed;
+
+	for (uint32_t iRuleC = 0; iRuleC < nCompressed; iRuleC++) {
+		uint32_t isMatch = lutc[iRuleC] & lutn[iRuleC];
+		if (isMatch) {
+			isMatch &= lute[iRuleC] & lutse[iRuleC];
+			if (isMatch) {
+				isMatch &= luts[iRuleC] & lutw[iRuleC] & lutnw[iRuleC];
+				if (isMatch) {
+					return output[(iRuleC << 5) + __builtin_ctz(isMatch)];
+				}
+			}
+		}
+	}
+
+	return c;
+}
+
 EMSCRIPTEN_KEEPALIVE
-// compute RuleTable rule next generation for Hexagonal neighbourhood
+// compute RuleTable rule next generation for hexagonal neighbourhood
 void nextGenerationRuleTableHex(
 	uint8_t *const colourGrid,
 	uint8_t *const nextColourGrid,
@@ -9913,21 +12859,21 @@ void nextGenerationRuleTableHex(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const skipDirty,
+	uint32_t *const skipState
 ) {
-	uint32_t n, e, s, w, c, nw, se;
-
 	// compute the offsets in the LUT array
-	uint32_t nOffset = lutSize / 7;
+	const uint32_t nOffset = lutSize / 7;
 
 	// get the pointers to the per neighbour LUTs
-	uint32_t *const lut0 = lut;
-	uint32_t *const lut1 = lut + nOffset;
-	uint32_t *const lut2 = lut + nOffset * 2;
-	uint32_t *const lut3 = lut + nOffset * 3;
-	uint32_t *const lut4 = lut + nOffset * 4;
-	uint32_t *const lut5 = lut + nOffset * 5;
-	uint32_t *const lut6 = lut + nOffset * 6;
+	const uint32_t *const lut0 = lut + nOffset * 0;
+	const uint32_t *const lut1 = lut + nOffset * 1;
+	const uint32_t *const lut2 = lut + nOffset * 2;
+	const uint32_t *const lut3 = lut + nOffset * 3;
+	const uint32_t *const lut4 = lut + nOffset * 4;
+	const uint32_t *const lut5 = lut + nOffset * 5;
+	const uint32_t *const lut6 = lut + nOffset * 6;
 
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
@@ -9941,6 +12887,48 @@ void nextGenerationRuleTableHex(
 	// constants
 	const v128_t zeroVec = wasm_u8x16_splat(0);
 	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+
+	// next state of a cell whose hexagonal neighbourhood is entirely state 0
+	// if this is 0 then any 16 cell row segment with no non-zero cells in or around it can be skipped
+	const uint32_t zeroState = ruleTableCellHex(lut0, lut1, lut2, lut3, lut4, lut5, lut6, output, nCompressed, 0, 0, 0, 0, 0, 0, 0);
+	const uint32_t skipEmpty = (zeroState == 0);
+
+	// change-driven tile skip
+	// a cell's next state depends only on its hexagonal neighbourhood, so a tile that was processed (or skipped) in the
+	// previous generation, and in which neither its own cells nor any neighbouring cell inside its neighbourhood changed,
+	// cannot change in this generation; the destination buffer then already holds its cells (they are the same as the source)
+	// so nothing is written and its bookkeeping is replayed from a cache
+	// skipDirty: 2 * tileRows * tileCols bytes, two maps used alternately by counter parity; each byte has SKIP_PROCESSED set
+	// if the tile was processed or skipped in the generation that wrote the map and SKIP_DIRTY set if it or a neighbour changed
+	// skipState: SKIP_HEADER words, then SKIP_TILE_WORDS per tile, then SKIP_GROUP_WORDS per 16 tile group
+	// header: [0] expected counter, [1] [2] [3] rule identity, [4] width, [5] height, [6] kernel, [7] rule identity
+	// any change to the grid made outside the iterator must set skipState[0] = 0xffffffff (or mark the affected tiles dirty)
+	const uint32_t numTiles = tileRows * tileCols;
+	const uint8_t *const skipCur = skipDirty + (counter & 1) * numTiles;
+	uint8_t *const skipNext = skipDirty + ((counter & 1) ^ 1) * numTiles;
+	uint32_t *const tileCache = skipState + SKIP_HEADER;
+	uint32_t *const groupCache = tileCache + SKIP_TILE_WORDS * numTiles;
+
+	if (skipState[0] != counter || skipState[1] != (uint32_t)lut || skipState[2] != (uint32_t)output || skipState[3] != nCompressed
+		|| skipState[4] != width || skipState[5] != height || skipState[6] != 5 || skipState[7] != lutSize) {
+		// not the generation after the last one processed, or the rule, iterator or grid changed: process every tile
+		memset((uint8_t *)skipCur, SKIP_DIRTY, numTiles);
+		memset(groupCache, 0, tileGridSize * SKIP_GROUP_WORDS * sizeof(*groupCache));
+		skipState[1] = (uint32_t)lut;
+		skipState[2] = (uint32_t)output;
+		skipState[3] = nCompressed;
+		skipState[4] = width;
+		skipState[5] = height;
+		skipState[6] = 5;
+		skipState[7] = lutSize;
+	}
+	memset(skipNext, 0, numTiles);
+
+	// lane i of a 16 tile group is tile bit 15 - i
+	const v128_t laneByteVec = wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+	const v128_t laneBitVec = wasm_u8x16_make(128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1);
+	const v128_t processedVec = wasm_u8x16_splat(SKIP_PROCESSED);
+
 
 	// grid
 	uint8_t *grid = nextColourGrid;
@@ -9973,7 +12961,6 @@ void nextGenerationRuleTableHex(
 	for (uint32_t th = 0; th < tileRows; th++) {
 		// set initial tile column
 		uint32_t leftX = 0;
-		uint32_t rightX = leftX + xSize;
 
 		// get the colour tile rows
 		uint16_t *tileRow = tileGrid + th * tileGridWidth;
@@ -9998,12 +12985,57 @@ void nextGenerationRuleTableHex(
 			uint32_t tiles = *(tileRow + tw);
 			uint32_t diedTiles = 0;
 
+			// the group's tiles that were processed or skipped last generation with no change in or around them
+			const uint32_t groupTile = th * tileCols + (tw << 4);
+			const v128_t tileLaneVec = wasm_v128_any_true(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec)) ?
+				wasm_i8x16_ne(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec), zeroVec) : zeroVec;
+			const uint32_t groupClean = wasm_i8x16_all_true(wasm_v128_or(wasm_i8x16_eq(wasm_v128_load(skipCur + groupTile), processedVec), wasm_v128_not(tileLaneVec)));
+
+			// group cache: [0] valid, [1] tiles, [2] population, [3] rowOccupied, [4] nextTiles, [5] belowNextTiles,
+			// [6] aboveNextTiles, [7] spill flags, [8] diedTiles, [9..16] columnOccupied pairs (16 x 16 bits)
+			uint32_t *const groupEntry = groupCache + (th * tileGridWidth + tw) * SKIP_GROUP_WORDS;
+
 			// check if any are occupied
-			if (tiles) {
-				// get the destination
-				uint32_t nextTiles = *(nextTileRow + tw);
-				uint32_t belowNextTiles = *(belowNextTileRow + tw);
-				uint32_t aboveNextTiles = *(aboveNextTileRow + tw);
+			if (tiles && groupClean && groupEntry[0] && groupEntry[1] == tiles) {
+				// no tile in the group can change: replay the group's cached effects
+				population += groupEntry[2];
+				rowOccupied16[th] |= groupEntry[3];
+				for (uint32_t k = 0; k < 8; k++) {
+					columnOccupied16[(tw << 4) + 2 * k] |= groupEntry[9 + k] & 0xffff;
+					columnOccupied16[(tw << 4) + 2 * k + 1] |= groupEntry[9 + k] >> 16;
+				}
+				nextTileRow[tw] |= groupEntry[4];
+				if (th > 0) {
+					belowNextTileRow[tw] |= groupEntry[5];
+				}
+				if (th < tileRows - 1) {
+					aboveNextTileRow[tw] |= groupEntry[6];
+				}
+				const uint32_t spill = groupEntry[7];
+				if (spill) {
+					if (spill & 1) nextTileRow[tw - 1] |= 1;
+					if (spill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (spill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (spill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+				diedTiles = groupEntry[8];
+
+				// the group's tiles were skipped this generation
+				wasm_v128_store(skipNext + groupTile, wasm_v128_or(wasm_v128_load(skipNext + groupTile), wasm_v128_and(tileLaneVec, processedVec)));
+
+				// next tile columns
+				leftX += xSize << 4;
+			} else if (tiles) {
+				// the group's effects are collected locally, applied at the end and cached
+				uint32_t nextTiles = 0;
+				uint32_t belowNextTiles = 0;
+				uint32_t aboveNextTiles = 0;
+				uint32_t groupRow = 0;
+				uint32_t groupSpill = 0;
+				uint16_t groupCol[16] = {0};
+				const uint32_t groupPopBefore = population;
 
 				// compute next colour for each tile in the set
 				for (int32_t bit = 15; bit >= 0; bit--) {
@@ -10021,175 +13053,158 @@ void nextGenerationRuleTableHex(
 						// clear the edge flags
 						uint32_t neighbours = 0;
 
-						// process the bottom row of the tile
-						uint32_t y = bottomY;
-						uint32_t rowIndex = 32768;
+						// tile cache: [0] population, [1] colOccupied | rowOccupied << 16, [2] anyAlive
+						const uint32_t skipX = (tw << 4) + (15 - bit);
+						const uint32_t skipTile = th * tileCols + skipX;
+						uint32_t *const tileEntry = tileCache + SKIP_TILE_WORDS * skipTile;
 
-						// process each row of the tile
-						uint8_t *gridRow1 = grid + bottomY * colourGridWidth;
-						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth;
+						if (skipCur[skipTile] == SKIP_PROCESSED) {
+							// neither this tile nor its neighbours changed last generation so the tile cannot change, and the
+							// destination already holds its cells: replay the cached bookkeeping (there are no births or deaths)
+							population += tileEntry[0];
+							colOccupied = tileEntry[1] & 0xffff;
+							rowOccupied = tileEntry[1] >> 16;
+							anyAlive = tileEntry[2];
+							skipNext[skipTile] |= SKIP_PROCESSED;
+						} else {
+							// lanes in which any cell of this tile changed
+							v128_t changedVec = zeroVec;
+							const uint32_t popBefore = population;
 
-						while (y < topY) {
-							uint8_t *gridRow0 = blankColourRow;
-							uint8_t *gridRow2 = blankColourRow;
+							// process the bottom row of the tile
+							uint32_t rowIndex = 32768;
 
-							// deal with bottom row of the grid
-							if (y > 0) {
-								gridRow0 = gridRow1 - colourGridWidth;
-							}
-							// deal with top row of the grid
-							if (y < height - 1) {
-								gridRow2 = gridRow1 + colourGridWidth;
-							}
+							// whether the cell to the right of the tile is inside the grid
+							const uint32_t hasEast = (leftX + 16 < width);
 
-							// process each column in the row
-							uint32_t x = leftX;
+							const uint32_t hasWest = (leftX > 0);
 
-							// get original 16 cells
-							v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
+							// process each row of the tile
+							const uint8_t *gridRow1 = grid + bottomY * colourGridWidth + leftX;
+							uint8_t *nextRow = nextGrid + bottomY * colourGridWidth + leftX;
 
-							// get initial neighbours
-							if (x == 0) {
-								n = 0;
-								c = 0;
-								s = 0;
-							} else {
-								n = *(gridRow0 + x - 1);
-								c = *(gridRow1 + x - 1);
-								s = *(gridRow2 + x - 1);
-							}
-							e = *(gridRow1 + x);
-							se = *(gridRow2 + x);
+							// blank row aligned with this tile so the corner cells can be read at the grid edges
+							const uint8_t *blankRow = blankColourRow + leftX;
 
-							while (x < rightX - 1) {
-								// shift neighbourhood left
-								nw = n;
-								n = *(gridRow0 + x);
-								w = c;
-								c = e;
-								e = *(gridRow1 + x + 1);
-								s = se;
-								se = *(gridRow2 + x + 1);
-								uint8_t state = c;
+							for (uint32_t y = bottomY; y < topY; y++) {
+								// get the rows above and below handling the grid edges
+								const uint8_t *gridRow0 = (y > 0) ? gridRow1 - colourGridWidth : blankRow;
+								const uint8_t *gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankRow;
 
-								uint32_t *lutc = lut0 + c * nCompressed;
-								uint32_t *lutn = lut1 + n * nCompressed;
-								uint32_t *lute = lut2 + e * nCompressed;
-								uint32_t *lutse = lut3 + se * nCompressed;
-								uint32_t *luts = lut4 + s * nCompressed;
-								uint32_t *lutw = lut5 + w * nCompressed;
-								uint32_t *lutnw = lut6 + nw * nCompressed;
+								// get the 16 cells in this row and the rows above and below
+								const v128_t origCellsVec = wasm_v128_load(gridRow1);
+								const v128_t aboveCellsVec = wasm_v128_load(gridRow0);
+								const v128_t belowCellsVec = wasm_v128_load(gridRow2);
 
-								for (uint32_t iRuleC = 0; iRuleC < nCompressed; iRuleC++) {
-									uint32_t isMatch = lutc[iRuleC] & lutn[iRuleC];
-									if (isMatch) {
-										isMatch &= lute[iRuleC] & lutse[iRuleC];
-										if (isMatch) {
-											isMatch &= luts[iRuleC] & lutw[iRuleC] & lutnw[iRuleC];
-											if (isMatch) {
-												uint32_t iBit = 0;
-												uint32_t mask = 1;
-												while (!(isMatch & mask)) {
-													iBit++;
-													mask <<= 1;
-												}
-												state = output[(iRuleC << 5) + iBit];
-												break;
-											}
-										}
+								// get the cells either side of the three rows
+								const uint32_t westCell = hasWest ? gridRow1[-1] : 0;
+								const uint32_t eastCell = hasEast ? gridRow1[16] : 0;
+								const uint32_t aboveWestCell = hasWest ? gridRow0[-1] : 0;
+								const uint32_t aboveEastCell = hasEast ? gridRow0[16] : 0;
+								const uint32_t belowWestCell = hasWest ? gridRow2[-1] : 0;
+								const uint32_t belowEastCell = hasEast ? gridRow2[16] : 0;
+								const uint32_t edgeCells = westCell | eastCell | aboveWestCell | aboveEastCell | belowWestCell | belowEastCell;
+
+								if (skipEmpty && !(edgeCells || wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec)))) {
+									// every cell's neighbourhood is all zero so every next state is zero
+									// there are no births, deaths or population and no occupancy to record
+									wasm_v128_store(nextRow, zeroVec);
+								} else {
+									v128_t newCellsVec;
+
+									// compute the next state for each of the 16 cells
+									// (ne is only used to shift into n since the hexagonal neighbourhood has no ne or sw)
+									uint32_t nw = aboveWestCell, n = gridRow0[0];
+									uint32_t w = westCell, c = gridRow1[0];
+									uint32_t s = gridRow2[0];
+
+									for (uint32_t i = 0; i < 16; i++) {
+										const uint32_t ne = (i < 15) ? gridRow0[i + 1] : aboveEastCell;
+										const uint32_t e = (i < 15) ? gridRow1[i + 1] : eastCell;
+										const uint32_t se = (i < 15) ? gridRow2[i + 1] : belowEastCell;
+										nextRow[i] = ruleTableCellHex(lut0, lut1, lut2, lut3, lut4, lut5, lut6, output, nCompressed, c, n, e, se, s, w, nw);
+
+										// shift neighbourhood left
+										nw = n;
+										n = ne;
+										w = c;
+										c = e;
+										s = se;
+									}
+
+									// load new row
+									newCellsVec = wasm_v128_load(nextRow);
+
+									// note which cells in this row changed
+									changedVec = wasm_v128_or(changedVec, wasm_i8x16_ne(newCellsVec, origCellsVec));
+
+									// get original alive cells
+									v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+									uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
+
+									// get new alive cells
+									v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+									uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update births and deaths
+									births += __builtin_popcount(newAlive & ~origAlive);
+									deaths += __builtin_popcount(origAlive & ~newAlive);
+
+									// get new alive cells in correct order
+									newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+									newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update population
+									population += __builtin_popcount(newAlive);
+
+									// check if any cell was alive in the source
+									anyAlive |= origAlive;
+
+									if (newAlive) {
+										colOccupied |= newAlive;
+										rowOccupied |= rowIndex;
 									}
 								}
 
-								*(nextRow + x) = state;
-
-								// next column
-								x++;
+								// next row
+								rowIndex >>= 1;
+								gridRow1 += colourGridWidth;
+								nextRow += colourGridWidth;
 							}
 
-							// handle right edge
-							nw = n;
-							n = gridRow0[x];
-							w = c;
-							c = e;
-							s = se;
-							if (x == width - 1) {
-								e = 0;
-								se = 0;
+							// save the bookkeeping for when the tile is skipped
+							tileEntry[0] = population - popBefore;
+							tileEntry[1] = colOccupied | (rowOccupied << 16);
+							tileEntry[2] = anyAlive;
+
+							const uint32_t changed = wasm_i8x16_bitmask(changedVec);
+							if (changed) {
+								// which cells in the first and last rows changed
+								const uint32_t tileOffset = bottomY * colourGridWidth + leftX;
+								const uint32_t lastOffset = tileOffset + (ySize - 1) * colourGridWidth;
+								const uint32_t firstRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + tileOffset), wasm_v128_load(grid + tileOffset)));
+								const uint32_t lastRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + lastOffset), wasm_v128_load(grid + lastOffset)));
+
+								// mark this tile, and each neighbouring tile whose neighbourhood includes a changed cell, to be processed
+								// next generation
+								skipNext[skipTile] |= SKIP_PROCESSED | SKIP_DIRTY;
+								const uint32_t hasLeft = (skipX > 0), hasRight = (skipX < tileCols - 1);
+								const uint32_t hasBelow = (th > 0), hasAbove = (th < tileRows - 1);
+								if ((changed & 1) && hasLeft) skipNext[skipTile - 1] |= SKIP_DIRTY;
+								if ((changed & 0x8000) && hasRight) skipNext[skipTile + 1] |= SKIP_DIRTY;
+								if (firstRowChg && hasBelow) skipNext[skipTile - tileCols] |= SKIP_DIRTY;
+								if (lastRowChg && hasAbove) skipNext[skipTile + tileCols] |= SKIP_DIRTY;
+								// hexagonal: a cell's neighbourhood includes the cells at (x - 1, y - 1) and (x + 1, y + 1) but not the other
+								// two diagonals, so the bottom left corner affects the tile below left and the top right corner the tile above right
+								if ((firstRowChg & 1) && hasBelow && hasLeft) skipNext[skipTile - tileCols - 1] |= SKIP_DIRTY;
+								if ((lastRowChg & 0x8000) && hasAbove && hasRight) skipNext[skipTile + tileCols + 1] |= SKIP_DIRTY;
 							} else {
-								e = gridRow1[x + 1];
-								se = gridRow2[x + 1];
+								skipNext[skipTile] |= SKIP_PROCESSED;
 							}
-
-							uint32_t *lutc = lut0 + c * nCompressed;
-							uint32_t *lutn = lut1 + n * nCompressed;
-							uint32_t *lute = lut2 + e * nCompressed;
-							uint32_t *lutse = lut3 + se * nCompressed;
-							uint32_t *luts = lut4 + s * nCompressed;
-							uint32_t *lutw = lut5 + w * nCompressed;
-							uint32_t *lutnw = lut6 + nw * nCompressed;
-							uint8_t state = c;
-
-							for (uint32_t iRuleC = 0; iRuleC < nCompressed; iRuleC++) {
-								uint32_t isMatch = lutc[iRuleC] & lutn[iRuleC];
-								if (isMatch) {
-									isMatch &= lute[iRuleC] & lutse[iRuleC];
-									if (isMatch) {
-										isMatch &= luts[iRuleC] & lutw[iRuleC] & lutnw[iRuleC];
-										if (isMatch) {
-											uint32_t iBit = 0;
-											uint32_t mask = 1;
-											while (!(isMatch & mask)) {
-												iBit++;
-												mask <<= 1;
-											}
-											state = output[(iRuleC << 5) + iBit];
-											break;
-										}
-									}
-								}
-							}
-
-							*(nextRow + x) = state;
-
-							// load new row
-							v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
-
-							// get original alive cells
-							v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
-							uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
-
-							// get new alive cells
-							v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
-							uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update births and deaths
-							births += __builtin_popcount(newAlive & ~origAlive);
-							deaths += __builtin_popcount(origAlive & ~newAlive);
-
-							// get new alive cells in correct order
-							newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
-							newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update population
-							population += __builtin_popcount(newAlive);
-
-							// check if any cell was alive in the source
-							anyAlive |= origAlive;
-
-							if (newAlive) {
-								colOccupied |= newAlive;
-								rowOccupied |= rowIndex;
-							}
-
-							// next row
-							y++;
-							rowIndex >>= 1;
-							gridRow1 += colourGridWidth;
-							nextRow += colourGridWidth;
 						}
 
 						// update the column and row occupied cells
-						columnOccupied16[leftX >> 4] |= colOccupied;
+						groupCol[15 - bit] = colOccupied;
 
 						// update tile grid if any cells are set
 						if (colOccupied) {
@@ -10234,7 +13249,7 @@ void nextGenerationRuleTableHex(
 									} else {
 										// set in previous set if not at left edge
 										if ((tw > 0) && (leftX > 0)) {
-											nextTileRow[tw - 1] |= 1;
+											groupSpill |= 1;
 										}
 									}
 								}
@@ -10246,7 +13261,7 @@ void nextGenerationRuleTableHex(
 									} else {
 										// set carry over to go into next set if not at right edge
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											nextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 2;
 										}
 									}
 								}
@@ -10269,7 +13284,7 @@ void nextGenerationRuleTableHex(
 										belowNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											belowNextTileRow[tw - 1] |= 1;
+											groupSpill |= 4;
 										}
 									}
 								}
@@ -10280,7 +13295,7 @@ void nextGenerationRuleTableHex(
 										belowNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											belowNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 8;
 										}
 									}
 								}
@@ -10291,7 +13306,7 @@ void nextGenerationRuleTableHex(
 										aboveNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											aboveNextTileRow[tw - 1] |= 1;
+											groupSpill |= 16;
 										}
 									}
 								}
@@ -10302,7 +13317,7 @@ void nextGenerationRuleTableHex(
 										aboveNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											aboveNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 32;
 										}
 									}
 								}
@@ -10315,12 +13330,11 @@ void nextGenerationRuleTableHex(
 						}
 
 						// save the row occupied falgs
-						rowOccupied16[th] |= rowOccupied;
+						groupRow |= rowOccupied;
 					}
 
 					// next tile columns
 					leftX += xSize;
-					rightX += xSize;
 				}
 
 				// save the tile groups
@@ -10331,10 +13345,37 @@ void nextGenerationRuleTableHex(
 				if (th < tileRows - 1) {
 					aboveNextTileRow[tw] |= aboveNextTiles;
 				}
+
+				// apply the occupancy and the tiles set in the neighbouring groups
+				rowOccupied16[th] |= groupRow;
+				for (uint32_t k = 0; k < 16; k++) {
+					columnOccupied16[(tw << 4) + k] |= groupCol[k];
+				}
+				if (groupSpill) {
+					if (groupSpill & 1) nextTileRow[tw - 1] |= 1;
+					if (groupSpill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+
+				// cache the group's effects for when every tile in it is skipped
+				groupEntry[0] = 1;
+				groupEntry[1] = tiles;
+				groupEntry[2] = population - groupPopBefore;
+				groupEntry[3] = groupRow;
+				groupEntry[4] = nextTiles;
+				groupEntry[5] = belowNextTiles;
+				groupEntry[6] = aboveNextTiles;
+				groupEntry[7] = groupSpill;
+				groupEntry[8] = diedTiles;
+				for (uint32_t k = 0; k < 8; k++) {
+					groupEntry[9 + k] = groupCol[2 * k] | ((uint32_t)groupCol[2 * k + 1] << 16);
+				}
 			} else {
 				// skip tile set
 				leftX += xSize << 4;
-				rightX += xSize << 4;
 			}
 
 			// update tiles where all cells died
@@ -10357,6 +13398,9 @@ void nextGenerationRuleTableHex(
 		colourTileHistoryGrid[y] |= tileGrid[y] | nextTileGrid[y];
 	}
 
+	// the next call continues from this generation
+	skipState[0] = counter + 1;
+
 	// return data to JS
 	*shared++ = population;
 	*shared++ = births;
@@ -10366,6 +13410,31 @@ void nextGenerationRuleTableHex(
 	shared = updateBoundingBox(columnOccupied16, columnOccupiedWidth, rowOccupied16, rowOccupiedWidth, width, height, shared);
 }
 
+
+// compute the next state of one cell for a RuleTable rule with von Neumann neighbourhood
+static inline uint32_t ruleTableCellVN(
+	const uint32_t *const lut0, const uint32_t *const lut1, const uint32_t *const lut2, const uint32_t *const lut3, const uint32_t *const lut4,
+	const uint8_t *const output, const uint32_t nCompressed,
+	const uint32_t c, const uint32_t n, const uint32_t e, const uint32_t s, const uint32_t w
+) {
+	const uint32_t *const lutc = lut0 + c * nCompressed;
+	const uint32_t *const lutn = lut1 + n * nCompressed;
+	const uint32_t *const lute = lut2 + e * nCompressed;
+	const uint32_t *const luts = lut3 + s * nCompressed;
+	const uint32_t *const lutw = lut4 + w * nCompressed;
+
+	for (uint32_t iRuleC = 0; iRuleC < nCompressed; iRuleC++) {
+		uint32_t isMatch = lutc[iRuleC] & lutn[iRuleC];
+		if (isMatch) {
+			isMatch &= lute[iRuleC] & luts[iRuleC] & lutw[iRuleC];
+			if (isMatch) {
+				return output[(iRuleC << 5) + __builtin_ctz(isMatch)];
+			}
+		}
+	}
+
+	return c;
+}
 
 EMSCRIPTEN_KEEPALIVE
 // compute RuleTable rule next generation for von Neumann neighbourhood
@@ -10404,19 +13473,19 @@ void nextGenerationRuleTableVN(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const skipDirty,
+	uint32_t *const skipState
 ) {
-	uint32_t n, e, s, w, c;
-
 	// compute the offsets in the LUT array
-	uint32_t nOffset = lutSize / 5;
+	const uint32_t nOffset = lutSize / 5;
 
 	// get the pointers to the per neighbour LUTs
-	uint32_t *const lut0 = lut;
-	uint32_t *const lut1 = lut + nOffset;
-	uint32_t *const lut2 = lut + nOffset * 2;
-	uint32_t *const lut3 = lut + nOffset * 3;
-	uint32_t *const lut4 = lut + nOffset * 4;
+	const uint32_t *const lut0 = lut + nOffset * 0;
+	const uint32_t *const lut1 = lut + nOffset * 1;
+	const uint32_t *const lut2 = lut + nOffset * 2;
+	const uint32_t *const lut3 = lut + nOffset * 3;
+	const uint32_t *const lut4 = lut + nOffset * 4;
 
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
@@ -10430,6 +13499,48 @@ void nextGenerationRuleTableVN(
 	// constants
 	const v128_t zeroVec = wasm_u8x16_splat(0);
 	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+
+	// next state of a cell whose von Neumann neighbourhood is entirely state 0
+	// if this is 0 then any 16 cell row segment with no non-zero cells in or around it can be skipped
+	const uint32_t zeroState = ruleTableCellVN(lut0, lut1, lut2, lut3, lut4, output, nCompressed, 0, 0, 0, 0, 0);
+	const uint32_t skipEmpty = (zeroState == 0);
+
+	// change-driven tile skip
+	// a cell's next state depends only on its von Neumann neighbourhood, so a tile that was processed (or skipped) in the
+	// previous generation, and in which neither its own cells nor any neighbouring cell inside its neighbourhood changed,
+	// cannot change in this generation; the destination buffer then already holds its cells (they are the same as the source)
+	// so nothing is written and its bookkeeping is replayed from a cache
+	// skipDirty: 2 * tileRows * tileCols bytes, two maps used alternately by counter parity; each byte has SKIP_PROCESSED set
+	// if the tile was processed or skipped in the generation that wrote the map and SKIP_DIRTY set if it or a neighbour changed
+	// skipState: SKIP_HEADER words, then SKIP_TILE_WORDS per tile, then SKIP_GROUP_WORDS per 16 tile group
+	// header: [0] expected counter, [1] [2] [3] rule identity, [4] width, [5] height, [6] kernel, [7] rule identity
+	// any change to the grid made outside the iterator must set skipState[0] = 0xffffffff (or mark the affected tiles dirty)
+	const uint32_t numTiles = tileRows * tileCols;
+	const uint8_t *const skipCur = skipDirty + (counter & 1) * numTiles;
+	uint8_t *const skipNext = skipDirty + ((counter & 1) ^ 1) * numTiles;
+	uint32_t *const tileCache = skipState + SKIP_HEADER;
+	uint32_t *const groupCache = tileCache + SKIP_TILE_WORDS * numTiles;
+
+	if (skipState[0] != counter || skipState[1] != (uint32_t)lut || skipState[2] != (uint32_t)output || skipState[3] != nCompressed
+		|| skipState[4] != width || skipState[5] != height || skipState[6] != 6 || skipState[7] != lutSize) {
+		// not the generation after the last one processed, or the rule, iterator or grid changed: process every tile
+		memset((uint8_t *)skipCur, SKIP_DIRTY, numTiles);
+		memset(groupCache, 0, tileGridSize * SKIP_GROUP_WORDS * sizeof(*groupCache));
+		skipState[1] = (uint32_t)lut;
+		skipState[2] = (uint32_t)output;
+		skipState[3] = nCompressed;
+		skipState[4] = width;
+		skipState[5] = height;
+		skipState[6] = 6;
+		skipState[7] = lutSize;
+	}
+	memset(skipNext, 0, numTiles);
+
+	// lane i of a 16 tile group is tile bit 15 - i
+	const v128_t laneByteVec = wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+	const v128_t laneBitVec = wasm_u8x16_make(128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1);
+	const v128_t processedVec = wasm_u8x16_splat(SKIP_PROCESSED);
+
 
 	// grid
 	uint8_t *grid = nextColourGrid;
@@ -10462,7 +13573,6 @@ void nextGenerationRuleTableVN(
 	for (uint32_t th = 0; th < tileRows; th++) {
 		// set initial tile column
 		uint32_t leftX = 0;
-		uint32_t rightX = leftX + xSize;
 
 		// get the colour tile rows
 		uint16_t *tileRow = tileGrid + th * tileGridWidth;
@@ -10487,12 +13597,57 @@ void nextGenerationRuleTableVN(
 			uint32_t tiles = *(tileRow + tw);
 			uint32_t diedTiles = 0;
 
+			// the group's tiles that were processed or skipped last generation with no change in or around them
+			const uint32_t groupTile = th * tileCols + (tw << 4);
+			const v128_t tileLaneVec = wasm_v128_any_true(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec)) ?
+				wasm_i8x16_ne(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec), zeroVec) : zeroVec;
+			const uint32_t groupClean = wasm_i8x16_all_true(wasm_v128_or(wasm_i8x16_eq(wasm_v128_load(skipCur + groupTile), processedVec), wasm_v128_not(tileLaneVec)));
+
+			// group cache: [0] valid, [1] tiles, [2] population, [3] rowOccupied, [4] nextTiles, [5] belowNextTiles,
+			// [6] aboveNextTiles, [7] spill flags, [8] diedTiles, [9..16] columnOccupied pairs (16 x 16 bits)
+			uint32_t *const groupEntry = groupCache + (th * tileGridWidth + tw) * SKIP_GROUP_WORDS;
+
 			// check if any are occupied
-			if (tiles) {
-				// get the destination
-				uint32_t nextTiles = *(nextTileRow + tw);
-				uint32_t belowNextTiles = *(belowNextTileRow + tw);
-				uint32_t aboveNextTiles = *(aboveNextTileRow + tw);
+			if (tiles && groupClean && groupEntry[0] && groupEntry[1] == tiles) {
+				// no tile in the group can change: replay the group's cached effects
+				population += groupEntry[2];
+				rowOccupied16[th] |= groupEntry[3];
+				for (uint32_t k = 0; k < 8; k++) {
+					columnOccupied16[(tw << 4) + 2 * k] |= groupEntry[9 + k] & 0xffff;
+					columnOccupied16[(tw << 4) + 2 * k + 1] |= groupEntry[9 + k] >> 16;
+				}
+				nextTileRow[tw] |= groupEntry[4];
+				if (th > 0) {
+					belowNextTileRow[tw] |= groupEntry[5];
+				}
+				if (th < tileRows - 1) {
+					aboveNextTileRow[tw] |= groupEntry[6];
+				}
+				const uint32_t spill = groupEntry[7];
+				if (spill) {
+					if (spill & 1) nextTileRow[tw - 1] |= 1;
+					if (spill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (spill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (spill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+				diedTiles = groupEntry[8];
+
+				// the group's tiles were skipped this generation
+				wasm_v128_store(skipNext + groupTile, wasm_v128_or(wasm_v128_load(skipNext + groupTile), wasm_v128_and(tileLaneVec, processedVec)));
+
+				// next tile columns
+				leftX += xSize << 4;
+			} else if (tiles) {
+				// the group's effects are collected locally, applied at the end and cached
+				uint32_t nextTiles = 0;
+				uint32_t belowNextTiles = 0;
+				uint32_t aboveNextTiles = 0;
+				uint32_t groupRow = 0;
+				uint32_t groupSpill = 0;
+				uint16_t groupCol[16] = {0};
+				const uint32_t groupPopBefore = population;
 
 				// compute next colour for each tile in the set
 				for (int32_t bit = 15; bit >= 0; bit--) {
@@ -10510,155 +13665,135 @@ void nextGenerationRuleTableVN(
 						// clear the edge flags
 						uint32_t neighbours = 0;
 
-						// process the bottom row of the tile
-						uint32_t y = bottomY;
-						uint32_t rowIndex = 32768;
+						// tile cache: [0] population, [1] colOccupied | rowOccupied << 16, [2] anyAlive
+						const uint32_t skipX = (tw << 4) + (15 - bit);
+						const uint32_t skipTile = th * tileCols + skipX;
+						uint32_t *const tileEntry = tileCache + SKIP_TILE_WORDS * skipTile;
 
-						// process each row of the tile
-						uint8_t *gridRow1 = grid + bottomY * colourGridWidth;
-						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth;
+						if (skipCur[skipTile] == SKIP_PROCESSED) {
+							// neither this tile nor its neighbours changed last generation so the tile cannot change, and the
+							// destination already holds its cells: replay the cached bookkeeping (there are no births or deaths)
+							population += tileEntry[0];
+							colOccupied = tileEntry[1] & 0xffff;
+							rowOccupied = tileEntry[1] >> 16;
+							anyAlive = tileEntry[2];
+							skipNext[skipTile] |= SKIP_PROCESSED;
+						} else {
+							// lanes in which any cell of this tile changed
+							v128_t changedVec = zeroVec;
+							const uint32_t popBefore = population;
 
-						while (y < topY) {
-							uint8_t *gridRow0 = blankColourRow;
-							uint8_t *gridRow2 = blankColourRow;
+							// process the bottom row of the tile
+							uint32_t rowIndex = 32768;
 
-							// deal with bottom row of the grid
-							if (y > 0) {
-								gridRow0 = gridRow1 - colourGridWidth;
-							}
-							// deal with top row of the grid
-							if (y < height - 1) {
-								gridRow2 = gridRow1 + colourGridWidth;
-							}
+							// whether the cell to the right of the tile is inside the grid
+							const uint32_t hasEast = (leftX + 16 < width);
 
-							// process each column in the row
-							uint32_t x = leftX;
+							// process each row of the tile
+							const uint8_t *gridRow1 = grid + bottomY * colourGridWidth + leftX;
+							uint8_t *nextRow = nextGrid + bottomY * colourGridWidth + leftX;
 
-							// get original 16 cells
-							v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
+							for (uint32_t y = bottomY; y < topY; y++) {
+								// get the rows above and below handling the grid edges
+								const uint8_t *gridRow0 = (y > 0) ? gridRow1 - colourGridWidth : blankColourRow;
+								const uint8_t *gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankColourRow;
 
-							// get initial neighbours
-							if (x == 0) {
-								c = 0;
-							} else {
-								c = *(gridRow1 + x - 1);
-							}
-							e = *(gridRow1 + x);
+								// get the 16 cells in this row and the rows above and below
+								const v128_t origCellsVec = wasm_v128_load(gridRow1);
+								const v128_t aboveCellsVec = wasm_v128_load(gridRow0);
+								const v128_t belowCellsVec = wasm_v128_load(gridRow2);
 
-							while (x < rightX - 1) {
-								// shift neighbourhood left
-								n = *(gridRow0 + x);
-								w = c;
-								c = e;
-								e = *(gridRow1 + x + 1);
-								s = *(gridRow2 + x);
-								uint8_t state = c;
+								// get the cells either side of the row
+								const uint32_t westCell = leftX ? gridRow1[-1] : 0;
+								const uint32_t eastCell = hasEast ? gridRow1[16] : 0;
 
-								uint32_t *lutc = lut0 + c * nCompressed;
-								uint32_t *lutn = lut1 + n * nCompressed;
-								uint32_t *lute = lut2 + e * nCompressed;
-								uint32_t *luts = lut3 + s * nCompressed;
-								uint32_t *lutw = lut4 + w * nCompressed;
+								if (skipEmpty && !((westCell | eastCell) || wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec)))) {
+									// every cell's neighbourhood is all zero so every next state is zero
+									// there are no births, deaths or population and no occupancy to record
+									wasm_v128_store(nextRow, zeroVec);
+								} else {
+									v128_t newCellsVec;
 
-								for (uint32_t iRuleC = 0; iRuleC < nCompressed; iRuleC++) {
-									uint32_t isMatch = lutc[iRuleC] & lutn[iRuleC];
-									if (isMatch) {
-										isMatch &= lute[iRuleC] & luts[iRuleC] & lutw[iRuleC];
-										if (isMatch) {
-											uint32_t iBit = 0;
-											uint32_t mask = 1;
-											while (!(isMatch & mask)) {
-												iBit++;
-												mask <<= 1;
-											}
-											state = output[(iRuleC << 5) + iBit];
-											break;
-										}
+									// compute the next state for each of the 16 cells
+									uint32_t w = westCell;
+									uint32_t c = gridRow1[0];
+
+									for (uint32_t i = 0; i < 16; i++) {
+										const uint32_t e = (i < 15) ? gridRow1[i + 1] : eastCell;
+										nextRow[i] = ruleTableCellVN(lut0, lut1, lut2, lut3, lut4, output, nCompressed, c, gridRow0[i], e, gridRow2[i], w);
+										w = c;
+										c = e;
+									}
+
+									// load new row
+									newCellsVec = wasm_v128_load(nextRow);
+
+									// note which cells in this row changed
+									changedVec = wasm_v128_or(changedVec, wasm_i8x16_ne(newCellsVec, origCellsVec));
+
+									// get original alive cells
+									v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+									uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
+
+									// get new alive cells
+									v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+									uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update births and deaths
+									births += __builtin_popcount(newAlive & ~origAlive);
+									deaths += __builtin_popcount(origAlive & ~newAlive);
+
+									// get new alive cells in correct order
+									newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+									newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update population
+									population += __builtin_popcount(newAlive);
+
+									// check if any cell was alive in the source
+									anyAlive |= origAlive;
+
+									if (newAlive) {
+										colOccupied |= newAlive;
+										rowOccupied |= rowIndex;
 									}
 								}
 
-								*(nextRow + x) = state;
-
-								// next column
-								x++;
+								// next row
+								rowIndex >>= 1;
+								gridRow1 += colourGridWidth;
+								nextRow += colourGridWidth;
 							}
 
-							// handle right edge
-							w = c;
-							c = e;
-							n = gridRow0[x];
-							if (x == width - 1) {
-								e = 0;
+							// save the bookkeeping for when the tile is skipped
+							tileEntry[0] = population - popBefore;
+							tileEntry[1] = colOccupied | (rowOccupied << 16);
+							tileEntry[2] = anyAlive;
+
+							const uint32_t changed = wasm_i8x16_bitmask(changedVec);
+							if (changed) {
+								// which cells in the first and last rows changed
+								const uint32_t tileOffset = bottomY * colourGridWidth + leftX;
+								const uint32_t lastOffset = tileOffset + (ySize - 1) * colourGridWidth;
+								const uint32_t firstRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + tileOffset), wasm_v128_load(grid + tileOffset)));
+								const uint32_t lastRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + lastOffset), wasm_v128_load(grid + lastOffset)));
+
+								// mark this tile, and each neighbouring tile whose neighbourhood includes a changed cell, to be processed
+								// next generation
+								skipNext[skipTile] |= SKIP_PROCESSED | SKIP_DIRTY;
+								const uint32_t hasLeft = (skipX > 0), hasRight = (skipX < tileCols - 1);
+								const uint32_t hasBelow = (th > 0), hasAbove = (th < tileRows - 1);
+								if ((changed & 1) && hasLeft) skipNext[skipTile - 1] |= SKIP_DIRTY;
+								if ((changed & 0x8000) && hasRight) skipNext[skipTile + 1] |= SKIP_DIRTY;
+								if (firstRowChg && hasBelow) skipNext[skipTile - tileCols] |= SKIP_DIRTY;
+								if (lastRowChg && hasAbove) skipNext[skipTile + tileCols] |= SKIP_DIRTY;
 							} else {
-								e = gridRow1[x + 1];
+								skipNext[skipTile] |= SKIP_PROCESSED;
 							}
-							s = gridRow2[x];
-
-							uint32_t *lutc = lut0 + c * nCompressed;
-							uint32_t *lutn = lut1 + n * nCompressed;
-							uint32_t *lute = lut2 + e * nCompressed;
-							uint32_t *luts = lut3 + s * nCompressed;
-							uint32_t *lutw = lut4 + w * nCompressed;
-							uint8_t state = c;
-
-							for (uint32_t iRuleC = 0; iRuleC < nCompressed; iRuleC++) {
-								uint32_t isMatch = lutc[iRuleC] & lutn[iRuleC];
-								if (isMatch) {
-									isMatch &= lute[iRuleC] & luts[iRuleC] & lutw[iRuleC];
-									if (isMatch) {
-										uint32_t iBit = 0;
-										uint32_t mask = 1;
-										while (!(isMatch & mask)) {
-											iBit++;
-											mask <<= 1;
-										}
-										state = output[(iRuleC << 5) + iBit];
-										break;
-									}
-								}
-							}
-
-							*(nextRow + x) = state;
-
-							// load new row
-							v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
-
-							// get original alive cells
-							v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
-							uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
-
-							// get new alive cells
-							v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
-							uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update births and deaths
-							births += __builtin_popcount(newAlive & ~origAlive);
-							deaths += __builtin_popcount(origAlive & ~newAlive);
-
-							// get new alive cells in correct order
-							newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
-							newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update population
-							population += __builtin_popcount(newAlive);
-
-							// check if any cell was alive in the source
-							anyAlive |= origAlive;
-
-							if (newAlive) {
-								colOccupied |= newAlive;
-								rowOccupied |= rowIndex;
-							}
-
-							// next row
-							y++;
-							rowIndex >>= 1;
-							gridRow1 += colourGridWidth;
-							nextRow += colourGridWidth;
 						}
 
 						// update the column and row occupied cells
-						columnOccupied16[leftX >> 4] |= colOccupied;
+						groupCol[15 - bit] = colOccupied;
 
 						// update tile grid if any cells are set
 						if (colOccupied) {
@@ -10703,7 +13838,7 @@ void nextGenerationRuleTableVN(
 									} else {
 										// set in previous set if not at left edge
 										if ((tw > 0) && (leftX > 0)) {
-											nextTileRow[tw - 1] |= 1;
+											groupSpill |= 1;
 										}
 									}
 								}
@@ -10715,7 +13850,7 @@ void nextGenerationRuleTableVN(
 									} else {
 										// set carry over to go into next set if not at right edge
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											nextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 2;
 										}
 									}
 								}
@@ -10738,7 +13873,7 @@ void nextGenerationRuleTableVN(
 										belowNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											belowNextTileRow[tw - 1] |= 1;
+											groupSpill |= 4;
 										}
 									}
 								}
@@ -10749,7 +13884,7 @@ void nextGenerationRuleTableVN(
 										belowNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											belowNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 8;
 										}
 									}
 								}
@@ -10760,7 +13895,7 @@ void nextGenerationRuleTableVN(
 										aboveNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											aboveNextTileRow[tw - 1] |= 1;
+											groupSpill |= 16;
 										}
 									}
 								}
@@ -10771,7 +13906,7 @@ void nextGenerationRuleTableVN(
 										aboveNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											aboveNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 32;
 										}
 									}
 								}
@@ -10784,12 +13919,11 @@ void nextGenerationRuleTableVN(
 						}
 
 						// save the row occupied falgs
-						rowOccupied16[th] |= rowOccupied;
+						groupRow |= rowOccupied;
 					}
 
 					// next tile columns
 					leftX += xSize;
-					rightX += xSize;
 				}
 
 				// save the tile groups
@@ -10800,10 +13934,37 @@ void nextGenerationRuleTableVN(
 				if (th < tileRows - 1) {
 					aboveNextTileRow[tw] |= aboveNextTiles;
 				}
+
+				// apply the occupancy and the tiles set in the neighbouring groups
+				rowOccupied16[th] |= groupRow;
+				for (uint32_t k = 0; k < 16; k++) {
+					columnOccupied16[(tw << 4) + k] |= groupCol[k];
+				}
+				if (groupSpill) {
+					if (groupSpill & 1) nextTileRow[tw - 1] |= 1;
+					if (groupSpill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+
+				// cache the group's effects for when every tile in it is skipped
+				groupEntry[0] = 1;
+				groupEntry[1] = tiles;
+				groupEntry[2] = population - groupPopBefore;
+				groupEntry[3] = groupRow;
+				groupEntry[4] = nextTiles;
+				groupEntry[5] = belowNextTiles;
+				groupEntry[6] = aboveNextTiles;
+				groupEntry[7] = groupSpill;
+				groupEntry[8] = diedTiles;
+				for (uint32_t k = 0; k < 8; k++) {
+					groupEntry[9 + k] = groupCol[2 * k] | ((uint32_t)groupCol[2 * k + 1] << 16);
+				}
 			} else {
 				// skip tile set
 				leftX += xSize << 4;
-				rightX += xSize << 4;
 			}
 
 			// update tiles where all cells died
@@ -10826,6 +13987,9 @@ void nextGenerationRuleTableVN(
 		colourTileHistoryGrid[y] |= tileGrid[y] | nextTileGrid[y];
 	}
 
+	// the next call continues from this generation
+	skipState[0] = counter + 1;
+
 	// return data to JS
 	*shared++ = population;
 	*shared++ = births;
@@ -10837,7 +14001,7 @@ void nextGenerationRuleTableVN(
 
 
 EMSCRIPTEN_KEEPALIVE
-// compute RuleLoader rule next generation for Hexagonal neighbourhood using 1 bit lookup
+// compute RuleLoader rule next generation for hexagonal neighbourhood using 1 bit lookup
 void nextGenerationRuleLoaderHexLookup1(
 	uint8_t *const colourGrid,
 	uint8_t *const nextColourGrid,
@@ -10870,10 +14034,10 @@ void nextGenerationRuleLoaderHexLookup1(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const skipDirty,
+	uint32_t *const skipState
 ) {
-	uint32_t nw, n, w, c, e, s, se;
-
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
 
@@ -10887,7 +14051,49 @@ void nextGenerationRuleLoaderHexLookup1(
 	const v128_t zeroVec = wasm_u8x16_splat(0);
 	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
 
-	// switch buffers each generation
+	// next state of a cell whose hexagonal neighbourhood is entirely state 0
+	// if this is 0 then any 16 cell row segment with no non-zero cells in or around it can be skipped
+	const uint32_t zeroState = lookup[0];
+	const uint32_t skipEmpty = (zeroState == 0);
+
+	// change-driven tile skip
+	// a cell's next state depends only on its hexagonal neighbourhood, so a tile that was processed (or skipped) in the
+	// previous generation, and in which neither its own cells nor any neighbouring cell inside its neighbourhood changed,
+	// cannot change in this generation; the destination buffer then already holds its cells (they are the same as the source)
+	// so nothing is written and its bookkeeping is replayed from a cache
+	// skipDirty: 2 * tileRows * tileCols bytes, two maps used alternately by counter parity; each byte has SKIP_PROCESSED set
+	// if the tile was processed or skipped in the generation that wrote the map and SKIP_DIRTY set if it or a neighbour changed
+	// skipState: SKIP_HEADER words, then SKIP_TILE_WORDS per tile, then SKIP_GROUP_WORDS per 16 tile group
+	// header: [0] expected counter, [1] [2] [3] rule identity, [4] width, [5] height, [6] kernel, [7] rule identity
+	// any change to the grid made outside the iterator must set skipState[0] = 0xffffffff (or mark the affected tiles dirty)
+	const uint32_t numTiles = tileRows * tileCols;
+	const uint8_t *const skipCur = skipDirty + (counter & 1) * numTiles;
+	uint8_t *const skipNext = skipDirty + ((counter & 1) ^ 1) * numTiles;
+	uint32_t *const tileCache = skipState + SKIP_HEADER;
+	uint32_t *const groupCache = tileCache + SKIP_TILE_WORDS * numTiles;
+
+	if (skipState[0] != counter || skipState[1] != (uint32_t)lookup || skipState[2] != 0 || skipState[3] != 0
+		|| skipState[4] != width || skipState[5] != height || skipState[6] != 15 || skipState[7] != 0) {
+		// not the generation after the last one processed, or the rule, iterator or grid changed: process every tile
+		memset((uint8_t *)skipCur, SKIP_DIRTY, numTiles);
+		memset(groupCache, 0, tileGridSize * SKIP_GROUP_WORDS * sizeof(*groupCache));
+		skipState[1] = (uint32_t)lookup;
+		skipState[2] = 0;
+		skipState[3] = 0;
+		skipState[4] = width;
+		skipState[5] = height;
+		skipState[6] = 15;
+		skipState[7] = 0;
+	}
+	memset(skipNext, 0, numTiles);
+
+	// lane i of a 16 tile group is tile bit 15 - i
+	const v128_t laneByteVec = wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+	const v128_t laneBitVec = wasm_u8x16_make(128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1);
+	const v128_t processedVec = wasm_u8x16_splat(SKIP_PROCESSED);
+
+
+	// grid
 	uint8_t *grid = nextColourGrid;
 	uint8_t *nextGrid = colourGrid;
 	uint16_t *tileGrid = nextTileGrid16;
@@ -10918,7 +14124,6 @@ void nextGenerationRuleLoaderHexLookup1(
 	for (uint32_t th = 0; th < tileRows; th++) {
 		// set initial tile column
 		uint32_t leftX = 0;
-		uint32_t rightX = leftX + xSize;
 
 		// get the colour tile rows
 		uint16_t *tileRow = tileGrid + th * tileGridWidth;
@@ -10943,12 +14148,57 @@ void nextGenerationRuleLoaderHexLookup1(
 			uint32_t tiles = *(tileRow + tw);
 			uint32_t diedTiles = 0;
 
+			// the group's tiles that were processed or skipped last generation with no change in or around them
+			const uint32_t groupTile = th * tileCols + (tw << 4);
+			const v128_t tileLaneVec = wasm_v128_any_true(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec)) ?
+				wasm_i8x16_ne(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec), zeroVec) : zeroVec;
+			const uint32_t groupClean = wasm_i8x16_all_true(wasm_v128_or(wasm_i8x16_eq(wasm_v128_load(skipCur + groupTile), processedVec), wasm_v128_not(tileLaneVec)));
+
+			// group cache: [0] valid, [1] tiles, [2] population, [3] rowOccupied, [4] nextTiles, [5] belowNextTiles,
+			// [6] aboveNextTiles, [7] spill flags, [8] diedTiles, [9..16] columnOccupied pairs (16 x 16 bits)
+			uint32_t *const groupEntry = groupCache + (th * tileGridWidth + tw) * SKIP_GROUP_WORDS;
+
 			// check if any are occupied
-			if (tiles) {
-				// get the destination
-				uint32_t nextTiles = *(nextTileRow + tw);
-				uint32_t belowNextTiles = *(belowNextTileRow + tw);
-				uint32_t aboveNextTiles = *(aboveNextTileRow + tw);
+			if (tiles && groupClean && groupEntry[0] && groupEntry[1] == tiles) {
+				// no tile in the group can change: replay the group's cached effects
+				population += groupEntry[2];
+				rowOccupied16[th] |= groupEntry[3];
+				for (uint32_t k = 0; k < 8; k++) {
+					columnOccupied16[(tw << 4) + 2 * k] |= groupEntry[9 + k] & 0xffff;
+					columnOccupied16[(tw << 4) + 2 * k + 1] |= groupEntry[9 + k] >> 16;
+				}
+				nextTileRow[tw] |= groupEntry[4];
+				if (th > 0) {
+					belowNextTileRow[tw] |= groupEntry[5];
+				}
+				if (th < tileRows - 1) {
+					aboveNextTileRow[tw] |= groupEntry[6];
+				}
+				const uint32_t spill = groupEntry[7];
+				if (spill) {
+					if (spill & 1) nextTileRow[tw - 1] |= 1;
+					if (spill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (spill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (spill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+				diedTiles = groupEntry[8];
+
+				// the group's tiles were skipped this generation
+				wasm_v128_store(skipNext + groupTile, wasm_v128_or(wasm_v128_load(skipNext + groupTile), wasm_v128_and(tileLaneVec, processedVec)));
+
+				// next tile columns
+				leftX += xSize << 4;
+			} else if (tiles) {
+				// the group's effects are collected locally, applied at the end and cached
+				uint32_t nextTiles = 0;
+				uint32_t belowNextTiles = 0;
+				uint32_t aboveNextTiles = 0;
+				uint32_t groupRow = 0;
+				uint32_t groupSpill = 0;
+				uint16_t groupCol[16] = {0};
+				const uint32_t groupPopBefore = population;
 
 				// compute next colour for each tile in the set
 				for (int32_t bit = 15; bit >= 0; bit--) {
@@ -10966,130 +14216,160 @@ void nextGenerationRuleLoaderHexLookup1(
 						// clear the edge flags
 						uint32_t neighbours = 0;
 
-						// process the bottom row of the tile
-						uint32_t y = bottomY;
-						uint32_t rowIndex = 32768;
+						// tile cache: [0] population, [1] colOccupied | rowOccupied << 16, [2] anyAlive
+						const uint32_t skipX = (tw << 4) + (15 - bit);
+						const uint32_t skipTile = th * tileCols + skipX;
+						uint32_t *const tileEntry = tileCache + SKIP_TILE_WORDS * skipTile;
 
-						// process each row of the tile
-						uint8_t *gridRow1 = grid + bottomY * colourGridWidth;
-						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth;
+						if (skipCur[skipTile] == SKIP_PROCESSED) {
+							// neither this tile nor its neighbours changed last generation so the tile cannot change, and the
+							// destination already holds its cells: replay the cached bookkeeping (there are no births or deaths)
+							population += tileEntry[0];
+							colOccupied = tileEntry[1] & 0xffff;
+							rowOccupied = tileEntry[1] >> 16;
+							anyAlive = tileEntry[2];
+							skipNext[skipTile] |= SKIP_PROCESSED;
+						} else {
+							// lanes in which any cell of this tile changed
+							v128_t changedVec = zeroVec;
+							const uint32_t popBefore = population;
 
-						while (y < topY) {
-							uint8_t *gridRow0 = blankColourRow;
-							uint8_t *gridRow2 = blankColourRow;
+							// process the bottom row of the tile
+							uint32_t rowIndex = 32768;
 
-							// deal with bottom row of the grid
-							if (y > 0) {
-								gridRow0 = gridRow1 - colourGridWidth;
+							// whether the cell to the right of the tile is inside the grid
+							const uint32_t hasEast = (leftX + 16 < width);
+
+							const uint32_t hasWest = (leftX > 0);
+
+							// process each row of the tile
+							const uint8_t *gridRow1 = grid + bottomY * colourGridWidth + leftX;
+							uint8_t *nextRow = nextGrid + bottomY * colourGridWidth + leftX;
+
+							// blank row aligned with this tile so the corner cells can be read at the grid edges
+							const uint8_t *blankRow = blankColourRow + leftX;
+
+							for (uint32_t y = bottomY; y < topY; y++) {
+								// get the rows above and below handling the grid edges
+								const uint8_t *gridRow0 = (y > 0) ? gridRow1 - colourGridWidth : blankRow;
+								const uint8_t *gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankRow;
+
+								// get the 16 cells in this row and the rows above and below
+								const v128_t origCellsVec = wasm_v128_load(gridRow1);
+								const v128_t aboveCellsVec = wasm_v128_load(gridRow0);
+								const v128_t belowCellsVec = wasm_v128_load(gridRow2);
+
+								// get the cells either side of the three rows
+								const uint32_t westCell = hasWest ? gridRow1[-1] : 0;
+								const uint32_t eastCell = hasEast ? gridRow1[16] : 0;
+								const uint32_t aboveWestCell = hasWest ? gridRow0[-1] : 0;
+								const uint32_t aboveEastCell = hasEast ? gridRow0[16] : 0;
+								const uint32_t belowWestCell = hasWest ? gridRow2[-1] : 0;
+								const uint32_t belowEastCell = hasEast ? gridRow2[16] : 0;
+								const uint32_t edgeCells = westCell | eastCell | aboveWestCell | aboveEastCell | belowWestCell | belowEastCell;
+
+								if (skipEmpty && !(edgeCells || wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec)))) {
+									// every cell's neighbourhood is all zero so every next state is zero
+									// there are no births, deaths or population and no occupancy to record
+									wasm_v128_store(nextRow, zeroVec);
+								} else {
+									v128_t newCellsVec;
+
+									// compute the next state for each of the 16 cells
+									// (ne is only used to shift into n since the hexagonal neighbourhood has no ne or sw)
+									// the loop is fully unrolled with no branches so the 16 independent lookups can overlap
+									uint32_t nw = aboveWestCell, n = gridRow0[0];
+									uint32_t w = westCell, c = gridRow1[0];
+									uint32_t s = gridRow2[0];
+
+									#pragma clang loop unroll(full)
+									for (uint32_t i = 0; i < 16; i++) {
+										const uint32_t ne = (i < 15) ? gridRow0[i + 1] : aboveEastCell;
+										const uint32_t e = (i < 15) ? gridRow1[i + 1] : eastCell;
+										const uint32_t se = (i < 15) ? gridRow2[i + 1] : belowEastCell;
+										nextRow[i] = lookup[c | (s << 1) | (e << 2) | (w << 3) | (n << 4) | (se << 5) | (nw << 6)];
+
+										// shift neighbourhood left
+										nw = n;
+										n = ne;
+										w = c;
+										c = e;
+										s = se;
+									}
+
+									// load new row
+									newCellsVec = wasm_v128_load(nextRow);
+
+									// note which cells in this row changed
+									changedVec = wasm_v128_or(changedVec, wasm_i8x16_ne(newCellsVec, origCellsVec));
+
+									// get original alive cells
+									v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+									uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
+
+									// get new alive cells
+									v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+									uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update births and deaths
+									births += __builtin_popcount(newAlive & ~origAlive);
+									deaths += __builtin_popcount(origAlive & ~newAlive);
+
+									// get new alive cells in correct order
+									newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+									newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update population
+									population += __builtin_popcount(newAlive);
+
+									// check if any cell was alive in the source
+									anyAlive |= origAlive;
+
+									if (newAlive) {
+										colOccupied |= newAlive;
+										rowOccupied |= rowIndex;
+									}
+								}
+
+								// next row
+								rowIndex >>= 1;
+								gridRow1 += colourGridWidth;
+								nextRow += colourGridWidth;
 							}
-							// deal with top row of the grid
-							if (y < height - 1) {
-								gridRow2 = gridRow1 + colourGridWidth;
-							}
 
-							// process each column in the row
-							uint32_t x = leftX;
-							uint32_t index;
+							// save the bookkeeping for when the tile is skipped
+							tileEntry[0] = population - popBefore;
+							tileEntry[1] = colOccupied | (rowOccupied << 16);
+							tileEntry[2] = anyAlive;
 
-							// get original 16 cells
-							v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
+							const uint32_t changed = wasm_i8x16_bitmask(changedVec);
+							if (changed) {
+								// which cells in the first and last rows changed
+								const uint32_t tileOffset = bottomY * colourGridWidth + leftX;
+								const uint32_t lastOffset = tileOffset + (ySize - 1) * colourGridWidth;
+								const uint32_t firstRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + tileOffset), wasm_v128_load(grid + tileOffset)));
+								const uint32_t lastRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + lastOffset), wasm_v128_load(grid + lastOffset)));
 
-							// process each cell along the tile row
-							e = gridRow1[x + 1];
-							se = gridRow2[x + 1];
-							n = gridRow0[x];
-							c = gridRow1[x];
-							s = gridRow2[x];
-							if (x == 0) {
-								// handle left edge of grid
-								index = c | (s << 1) | (e << 2) | (n << 4) | (se << 5);
+								// mark this tile, and each neighbouring tile whose neighbourhood includes a changed cell, to be processed
+								// next generation
+								skipNext[skipTile] |= SKIP_PROCESSED | SKIP_DIRTY;
+								const uint32_t hasLeft = (skipX > 0), hasRight = (skipX < tileCols - 1);
+								const uint32_t hasBelow = (th > 0), hasAbove = (th < tileRows - 1);
+								if ((changed & 1) && hasLeft) skipNext[skipTile - 1] |= SKIP_DIRTY;
+								if ((changed & 0x8000) && hasRight) skipNext[skipTile + 1] |= SKIP_DIRTY;
+								if (firstRowChg && hasBelow) skipNext[skipTile - tileCols] |= SKIP_DIRTY;
+								if (lastRowChg && hasAbove) skipNext[skipTile + tileCols] |= SKIP_DIRTY;
+								// hexagonal: a cell's neighbourhood includes the cells at (x - 1, y - 1) and (x + 1, y + 1) but not the other
+								// two diagonals, so the bottom left corner affects the tile below left and the top right corner the tile above right
+								if ((firstRowChg & 1) && hasBelow && hasLeft) skipNext[skipTile - tileCols - 1] |= SKIP_DIRTY;
+								if ((lastRowChg & 0x8000) && hasAbove && hasRight) skipNext[skipTile + tileCols + 1] |= SKIP_DIRTY;
 							} else {
-								index = (gridRow0[x - 1] << 6) | (gridRow1[x - 1] << 3) | c | (s << 1) | (e << 2) | (n << 4) | (se << 5);
+								skipNext[skipTile] |= SKIP_PROCESSED;
 							}
-
-							uint8_t state = lookup[index];
-							*(nextRow + x) = state;
-
-							// next column
-							x++;
-
-							// handle middle cells
-							while (x < rightX - 1) {
-								// shift neighbourhood left
-								nw = n;
-								n = *(gridRow0 + x);
-								w = c;
-								c = e;
-								e = *(gridRow1 + x + 1);
-								s = se;
-								se = *(gridRow2 + x + 1);
-								index = c | (s << 1) | (e << 2) | (w << 3) | (n << 4) | (se << 5) | (nw << 6);
-
-								state = lookup[index];
-								*(nextRow + x) = state;
-
-								// next column
-								x++;
-							}
-
-							// handle right edge
-							nw = n;
-							n = *(gridRow0 + x);
-							w = c;
-							c = e;
-							s = se;
-							if (x == width - 1) {
-								e = 0;
-								se = 0;
-							} else {
-								e = *(gridRow1 + x + 1);
-								se = *(gridRow2 + x + 1);
-							}
-
-							index = c | (s << 1) | (e << 2) | (w << 3) | (n << 4) | (se << 5) | (nw << 6);
-
-							state = lookup[index];
-							*(nextRow + x) = state;
-
-							// load new row
-							v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
-
-							// get original alive cells
-							v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
-							uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
-
-							// get new alive cells
-							v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
-							uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update births and deaths
-							births += __builtin_popcount(newAlive & ~origAlive);
-							deaths += __builtin_popcount(origAlive & ~newAlive);
-
-							// get new alive cells in correct order
-							newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
-							newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update population
-							population += __builtin_popcount(newAlive);
-
-							// check if any cell was alive in the source
-							anyAlive |= origAlive;
-
-							if (newAlive) {
-								colOccupied |= newAlive;
-								rowOccupied |= rowIndex;
-							}
-
-							// next row
-							y++;
-							rowIndex >>= 1;
-							gridRow1 += colourGridWidth;
-							nextRow += colourGridWidth;
 						}
 
 						// update the column and row occupied cells
-						columnOccupied16[leftX >> 4] |= colOccupied;
+						groupCol[15 - bit] = colOccupied;
 
 						// update tile grid if any cells are set
 						if (colOccupied) {
@@ -11134,7 +14414,7 @@ void nextGenerationRuleLoaderHexLookup1(
 									} else {
 										// set in previous set if not at left edge
 										if ((tw > 0) && (leftX > 0)) {
-											nextTileRow[tw - 1] |= 1;
+											groupSpill |= 1;
 										}
 									}
 								}
@@ -11146,7 +14426,7 @@ void nextGenerationRuleLoaderHexLookup1(
 									} else {
 										// set carry over to go into next set if not at right edge
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											nextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 2;
 										}
 									}
 								}
@@ -11169,7 +14449,7 @@ void nextGenerationRuleLoaderHexLookup1(
 										belowNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											belowNextTileRow[tw - 1] |= 1;
+											groupSpill |= 4;
 										}
 									}
 								}
@@ -11180,7 +14460,7 @@ void nextGenerationRuleLoaderHexLookup1(
 										belowNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											belowNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 8;
 										}
 									}
 								}
@@ -11191,7 +14471,7 @@ void nextGenerationRuleLoaderHexLookup1(
 										aboveNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											aboveNextTileRow[tw - 1] |= 1;
+											groupSpill |= 16;
 										}
 									}
 								}
@@ -11202,7 +14482,7 @@ void nextGenerationRuleLoaderHexLookup1(
 										aboveNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											aboveNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 32;
 										}
 									}
 								}
@@ -11215,12 +14495,11 @@ void nextGenerationRuleLoaderHexLookup1(
 						}
 
 						// save the row occupied falgs
-						rowOccupied16[th] |= rowOccupied;
+						groupRow |= rowOccupied;
 					}
 
 					// next tile columns
 					leftX += xSize;
-					rightX += xSize;
 				}
 
 				// save the tile groups
@@ -11231,10 +14510,37 @@ void nextGenerationRuleLoaderHexLookup1(
 				if (th < tileRows - 1) {
 					aboveNextTileRow[tw] |= aboveNextTiles;
 				}
+
+				// apply the occupancy and the tiles set in the neighbouring groups
+				rowOccupied16[th] |= groupRow;
+				for (uint32_t k = 0; k < 16; k++) {
+					columnOccupied16[(tw << 4) + k] |= groupCol[k];
+				}
+				if (groupSpill) {
+					if (groupSpill & 1) nextTileRow[tw - 1] |= 1;
+					if (groupSpill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+
+				// cache the group's effects for when every tile in it is skipped
+				groupEntry[0] = 1;
+				groupEntry[1] = tiles;
+				groupEntry[2] = population - groupPopBefore;
+				groupEntry[3] = groupRow;
+				groupEntry[4] = nextTiles;
+				groupEntry[5] = belowNextTiles;
+				groupEntry[6] = aboveNextTiles;
+				groupEntry[7] = groupSpill;
+				groupEntry[8] = diedTiles;
+				for (uint32_t k = 0; k < 8; k++) {
+					groupEntry[9 + k] = groupCol[2 * k] | ((uint32_t)groupCol[2 * k + 1] << 16);
+				}
 			} else {
 				// skip tile set
 				leftX += xSize << 4;
-				rightX += xSize << 4;
 			}
 
 			// update tiles where all cells died
@@ -11257,6 +14563,9 @@ void nextGenerationRuleLoaderHexLookup1(
 		colourTileHistoryGrid[y] |= tileGrid[y] | nextTileGrid[y];
 	}
 
+	// the next call continues from this generation
+	skipState[0] = counter + 1;
+
 	// return data to JS
 	*shared++ = population;
 	*shared++ = births;
@@ -11268,7 +14577,7 @@ void nextGenerationRuleLoaderHexLookup1(
 
 
 EMSCRIPTEN_KEEPALIVE
-// compute RuleLoader rule next generation for Hexagonal neighbourhood using 2 bit lookup
+// compute RuleLoader rule next generation for hexagonal neighbourhood using 2 bit lookup
 void nextGenerationRuleLoaderHexLookup2(
 	uint8_t *const colourGrid,
 	uint8_t *const nextColourGrid,
@@ -11301,10 +14610,10 @@ void nextGenerationRuleLoaderHexLookup2(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const skipDirty,
+	uint32_t *const skipState
 ) {
-	uint32_t nw, n, w, c, e, s, se;
-
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
 
@@ -11318,7 +14627,49 @@ void nextGenerationRuleLoaderHexLookup2(
 	const v128_t zeroVec = wasm_u8x16_splat(0);
 	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
 
-	// switch buffers each generation
+	// next state of a cell whose hexagonal neighbourhood is entirely state 0
+	// if this is 0 then any 16 cell row segment with no non-zero cells in or around it can be skipped
+	const uint32_t zeroState = lookup[0];
+	const uint32_t skipEmpty = (zeroState == 0);
+
+	// change-driven tile skip
+	// a cell's next state depends only on its hexagonal neighbourhood, so a tile that was processed (or skipped) in the
+	// previous generation, and in which neither its own cells nor any neighbouring cell inside its neighbourhood changed,
+	// cannot change in this generation; the destination buffer then already holds its cells (they are the same as the source)
+	// so nothing is written and its bookkeeping is replayed from a cache
+	// skipDirty: 2 * tileRows * tileCols bytes, two maps used alternately by counter parity; each byte has SKIP_PROCESSED set
+	// if the tile was processed or skipped in the generation that wrote the map and SKIP_DIRTY set if it or a neighbour changed
+	// skipState: SKIP_HEADER words, then SKIP_TILE_WORDS per tile, then SKIP_GROUP_WORDS per 16 tile group
+	// header: [0] expected counter, [1] [2] [3] rule identity, [4] width, [5] height, [6] kernel, [7] rule identity
+	// any change to the grid made outside the iterator must set skipState[0] = 0xffffffff (or mark the affected tiles dirty)
+	const uint32_t numTiles = tileRows * tileCols;
+	const uint8_t *const skipCur = skipDirty + (counter & 1) * numTiles;
+	uint8_t *const skipNext = skipDirty + ((counter & 1) ^ 1) * numTiles;
+	uint32_t *const tileCache = skipState + SKIP_HEADER;
+	uint32_t *const groupCache = tileCache + SKIP_TILE_WORDS * numTiles;
+
+	if (skipState[0] != counter || skipState[1] != (uint32_t)lookup || skipState[2] != 0 || skipState[3] != 0
+		|| skipState[4] != width || skipState[5] != height || skipState[6] != 16 || skipState[7] != 0) {
+		// not the generation after the last one processed, or the rule, iterator or grid changed: process every tile
+		memset((uint8_t *)skipCur, SKIP_DIRTY, numTiles);
+		memset(groupCache, 0, tileGridSize * SKIP_GROUP_WORDS * sizeof(*groupCache));
+		skipState[1] = (uint32_t)lookup;
+		skipState[2] = 0;
+		skipState[3] = 0;
+		skipState[4] = width;
+		skipState[5] = height;
+		skipState[6] = 16;
+		skipState[7] = 0;
+	}
+	memset(skipNext, 0, numTiles);
+
+	// lane i of a 16 tile group is tile bit 15 - i
+	const v128_t laneByteVec = wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+	const v128_t laneBitVec = wasm_u8x16_make(128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1);
+	const v128_t processedVec = wasm_u8x16_splat(SKIP_PROCESSED);
+
+
+	// grid
 	uint8_t *grid = nextColourGrid;
 	uint8_t *nextGrid = colourGrid;
 	uint16_t *tileGrid = nextTileGrid16;
@@ -11349,7 +14700,6 @@ void nextGenerationRuleLoaderHexLookup2(
 	for (uint32_t th = 0; th < tileRows; th++) {
 		// set initial tile column
 		uint32_t leftX = 0;
-		uint32_t rightX = leftX + xSize;
 
 		// get the colour tile rows
 		uint16_t *tileRow = tileGrid + th * tileGridWidth;
@@ -11374,12 +14724,57 @@ void nextGenerationRuleLoaderHexLookup2(
 			uint32_t tiles = *(tileRow + tw);
 			uint32_t diedTiles = 0;
 
+			// the group's tiles that were processed or skipped last generation with no change in or around them
+			const uint32_t groupTile = th * tileCols + (tw << 4);
+			const v128_t tileLaneVec = wasm_v128_any_true(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec)) ?
+				wasm_i8x16_ne(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec), zeroVec) : zeroVec;
+			const uint32_t groupClean = wasm_i8x16_all_true(wasm_v128_or(wasm_i8x16_eq(wasm_v128_load(skipCur + groupTile), processedVec), wasm_v128_not(tileLaneVec)));
+
+			// group cache: [0] valid, [1] tiles, [2] population, [3] rowOccupied, [4] nextTiles, [5] belowNextTiles,
+			// [6] aboveNextTiles, [7] spill flags, [8] diedTiles, [9..16] columnOccupied pairs (16 x 16 bits)
+			uint32_t *const groupEntry = groupCache + (th * tileGridWidth + tw) * SKIP_GROUP_WORDS;
+
 			// check if any are occupied
-			if (tiles) {
-				// get the destination
-				uint32_t nextTiles = *(nextTileRow + tw);
-				uint32_t belowNextTiles = *(belowNextTileRow + tw);
-				uint32_t aboveNextTiles = *(aboveNextTileRow + tw);
+			if (tiles && groupClean && groupEntry[0] && groupEntry[1] == tiles) {
+				// no tile in the group can change: replay the group's cached effects
+				population += groupEntry[2];
+				rowOccupied16[th] |= groupEntry[3];
+				for (uint32_t k = 0; k < 8; k++) {
+					columnOccupied16[(tw << 4) + 2 * k] |= groupEntry[9 + k] & 0xffff;
+					columnOccupied16[(tw << 4) + 2 * k + 1] |= groupEntry[9 + k] >> 16;
+				}
+				nextTileRow[tw] |= groupEntry[4];
+				if (th > 0) {
+					belowNextTileRow[tw] |= groupEntry[5];
+				}
+				if (th < tileRows - 1) {
+					aboveNextTileRow[tw] |= groupEntry[6];
+				}
+				const uint32_t spill = groupEntry[7];
+				if (spill) {
+					if (spill & 1) nextTileRow[tw - 1] |= 1;
+					if (spill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (spill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (spill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+				diedTiles = groupEntry[8];
+
+				// the group's tiles were skipped this generation
+				wasm_v128_store(skipNext + groupTile, wasm_v128_or(wasm_v128_load(skipNext + groupTile), wasm_v128_and(tileLaneVec, processedVec)));
+
+				// next tile columns
+				leftX += xSize << 4;
+			} else if (tiles) {
+				// the group's effects are collected locally, applied at the end and cached
+				uint32_t nextTiles = 0;
+				uint32_t belowNextTiles = 0;
+				uint32_t aboveNextTiles = 0;
+				uint32_t groupRow = 0;
+				uint32_t groupSpill = 0;
+				uint16_t groupCol[16] = {0};
+				const uint32_t groupPopBefore = population;
 
 				// compute next colour for each tile in the set
 				for (int32_t bit = 15; bit >= 0; bit--) {
@@ -11397,130 +14792,160 @@ void nextGenerationRuleLoaderHexLookup2(
 						// clear the edge flags
 						uint32_t neighbours = 0;
 
-						// process the bottom row of the tile
-						uint32_t y = bottomY;
-						uint32_t rowIndex = 32768;
+						// tile cache: [0] population, [1] colOccupied | rowOccupied << 16, [2] anyAlive
+						const uint32_t skipX = (tw << 4) + (15 - bit);
+						const uint32_t skipTile = th * tileCols + skipX;
+						uint32_t *const tileEntry = tileCache + SKIP_TILE_WORDS * skipTile;
 
-						// process each row of the tile
-						uint8_t *gridRow1 = grid + bottomY * colourGridWidth;
-						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth;
+						if (skipCur[skipTile] == SKIP_PROCESSED) {
+							// neither this tile nor its neighbours changed last generation so the tile cannot change, and the
+							// destination already holds its cells: replay the cached bookkeeping (there are no births or deaths)
+							population += tileEntry[0];
+							colOccupied = tileEntry[1] & 0xffff;
+							rowOccupied = tileEntry[1] >> 16;
+							anyAlive = tileEntry[2];
+							skipNext[skipTile] |= SKIP_PROCESSED;
+						} else {
+							// lanes in which any cell of this tile changed
+							v128_t changedVec = zeroVec;
+							const uint32_t popBefore = population;
 
-						while (y < topY) {
-							uint8_t *gridRow0 = blankColourRow;
-							uint8_t *gridRow2 = blankColourRow;
+							// process the bottom row of the tile
+							uint32_t rowIndex = 32768;
 
-							// deal with bottom row of the grid
-							if (y > 0) {
-								gridRow0 = gridRow1 - colourGridWidth;
+							// whether the cell to the right of the tile is inside the grid
+							const uint32_t hasEast = (leftX + 16 < width);
+
+							const uint32_t hasWest = (leftX > 0);
+
+							// process each row of the tile
+							const uint8_t *gridRow1 = grid + bottomY * colourGridWidth + leftX;
+							uint8_t *nextRow = nextGrid + bottomY * colourGridWidth + leftX;
+
+							// blank row aligned with this tile so the corner cells can be read at the grid edges
+							const uint8_t *blankRow = blankColourRow + leftX;
+
+							for (uint32_t y = bottomY; y < topY; y++) {
+								// get the rows above and below handling the grid edges
+								const uint8_t *gridRow0 = (y > 0) ? gridRow1 - colourGridWidth : blankRow;
+								const uint8_t *gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankRow;
+
+								// get the 16 cells in this row and the rows above and below
+								const v128_t origCellsVec = wasm_v128_load(gridRow1);
+								const v128_t aboveCellsVec = wasm_v128_load(gridRow0);
+								const v128_t belowCellsVec = wasm_v128_load(gridRow2);
+
+								// get the cells either side of the three rows
+								const uint32_t westCell = hasWest ? gridRow1[-1] : 0;
+								const uint32_t eastCell = hasEast ? gridRow1[16] : 0;
+								const uint32_t aboveWestCell = hasWest ? gridRow0[-1] : 0;
+								const uint32_t aboveEastCell = hasEast ? gridRow0[16] : 0;
+								const uint32_t belowWestCell = hasWest ? gridRow2[-1] : 0;
+								const uint32_t belowEastCell = hasEast ? gridRow2[16] : 0;
+								const uint32_t edgeCells = westCell | eastCell | aboveWestCell | aboveEastCell | belowWestCell | belowEastCell;
+
+								if (skipEmpty && !(edgeCells || wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec)))) {
+									// every cell's neighbourhood is all zero so every next state is zero
+									// there are no births, deaths or population and no occupancy to record
+									wasm_v128_store(nextRow, zeroVec);
+								} else {
+									v128_t newCellsVec;
+
+									// compute the next state for each of the 16 cells
+									// (ne is only used to shift into n since the hexagonal neighbourhood has no ne or sw)
+									// the loop is fully unrolled with no branches so the 16 independent lookups can overlap
+									uint32_t nw = aboveWestCell, n = gridRow0[0];
+									uint32_t w = westCell, c = gridRow1[0];
+									uint32_t s = gridRow2[0];
+
+									#pragma clang loop unroll(full)
+									for (uint32_t i = 0; i < 16; i++) {
+										const uint32_t ne = (i < 15) ? gridRow0[i + 1] : aboveEastCell;
+										const uint32_t e = (i < 15) ? gridRow1[i + 1] : eastCell;
+										const uint32_t se = (i < 15) ? gridRow2[i + 1] : belowEastCell;
+										nextRow[i] = lookup[c | (s << 2) | (e << 4) | (w << 6) | (n << 8) | (se << 10) | (nw << 12)];
+
+										// shift neighbourhood left
+										nw = n;
+										n = ne;
+										w = c;
+										c = e;
+										s = se;
+									}
+
+									// load new row
+									newCellsVec = wasm_v128_load(nextRow);
+
+									// note which cells in this row changed
+									changedVec = wasm_v128_or(changedVec, wasm_i8x16_ne(newCellsVec, origCellsVec));
+
+									// get original alive cells
+									v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+									uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
+
+									// get new alive cells
+									v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+									uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update births and deaths
+									births += __builtin_popcount(newAlive & ~origAlive);
+									deaths += __builtin_popcount(origAlive & ~newAlive);
+
+									// get new alive cells in correct order
+									newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+									newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update population
+									population += __builtin_popcount(newAlive);
+
+									// check if any cell was alive in the source
+									anyAlive |= origAlive;
+
+									if (newAlive) {
+										colOccupied |= newAlive;
+										rowOccupied |= rowIndex;
+									}
+								}
+
+								// next row
+								rowIndex >>= 1;
+								gridRow1 += colourGridWidth;
+								nextRow += colourGridWidth;
 							}
-							// deal with top row of the grid
-							if (y < height - 1) {
-								gridRow2 = gridRow1 + colourGridWidth;
-							}
 
-							// process each column in the row
-							uint32_t x = leftX;
-							uint32_t index;
+							// save the bookkeeping for when the tile is skipped
+							tileEntry[0] = population - popBefore;
+							tileEntry[1] = colOccupied | (rowOccupied << 16);
+							tileEntry[2] = anyAlive;
 
-							// get original 16 cells
-							v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
+							const uint32_t changed = wasm_i8x16_bitmask(changedVec);
+							if (changed) {
+								// which cells in the first and last rows changed
+								const uint32_t tileOffset = bottomY * colourGridWidth + leftX;
+								const uint32_t lastOffset = tileOffset + (ySize - 1) * colourGridWidth;
+								const uint32_t firstRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + tileOffset), wasm_v128_load(grid + tileOffset)));
+								const uint32_t lastRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + lastOffset), wasm_v128_load(grid + lastOffset)));
 
-							// process each cell along the tile row
-							e = gridRow1[x + 1];
-							se = gridRow2[x + 1];
-							n = gridRow0[x];
-							c = gridRow1[x];
-							s = gridRow2[x];
-							if (x == 0) {
-								// handle left edge of grid
-								index = c | (s << 2) | (e << 4) | (n << 8) | (se << 10);
+								// mark this tile, and each neighbouring tile whose neighbourhood includes a changed cell, to be processed
+								// next generation
+								skipNext[skipTile] |= SKIP_PROCESSED | SKIP_DIRTY;
+								const uint32_t hasLeft = (skipX > 0), hasRight = (skipX < tileCols - 1);
+								const uint32_t hasBelow = (th > 0), hasAbove = (th < tileRows - 1);
+								if ((changed & 1) && hasLeft) skipNext[skipTile - 1] |= SKIP_DIRTY;
+								if ((changed & 0x8000) && hasRight) skipNext[skipTile + 1] |= SKIP_DIRTY;
+								if (firstRowChg && hasBelow) skipNext[skipTile - tileCols] |= SKIP_DIRTY;
+								if (lastRowChg && hasAbove) skipNext[skipTile + tileCols] |= SKIP_DIRTY;
+								// hexagonal: a cell's neighbourhood includes the cells at (x - 1, y - 1) and (x + 1, y + 1) but not the other
+								// two diagonals, so the bottom left corner affects the tile below left and the top right corner the tile above right
+								if ((firstRowChg & 1) && hasBelow && hasLeft) skipNext[skipTile - tileCols - 1] |= SKIP_DIRTY;
+								if ((lastRowChg & 0x8000) && hasAbove && hasRight) skipNext[skipTile + tileCols + 1] |= SKIP_DIRTY;
 							} else {
-								index = (gridRow0[x - 1] << 12) | (gridRow1[x - 1] << 6) | c | (s << 2) | (e << 4) | (n << 8) | (se << 10);
+								skipNext[skipTile] |= SKIP_PROCESSED;
 							}
-
-							uint8_t state = lookup[index];
-							*(nextRow + x) = state;
-
-							// next column
-							x++;
-
-							// handle middle cells
-							while (x < rightX - 1) {
-								// shift neighbourhood left
-								nw = n;
-								n = *(gridRow0 + x);
-								w = c;
-								c = e;
-								e = *(gridRow1 + x + 1);
-								s = se;
-								se = *(gridRow2 + x + 1);
-								index = c | (s << 2) | (e << 4) | (w << 6) | (n << 8) | (se << 10) | (nw << 12);
-
-								state = lookup[index];
-								*(nextRow + x) = state;
-
-								// next column
-								x++;
-							}
-
-							// handle right edge
-							nw = n;
-							n = *(gridRow0 + x);
-							w = c;
-							c = e;
-							s = se;
-							if (x == width - 1) {
-								e = 0;
-								se = 0;
-							} else {
-								e = *(gridRow1 + x + 1);
-								se = *(gridRow2 + x + 1);
-							}
-
-							index = c | (s << 2) | (e << 4) | (w << 6) | (n << 8) | (se << 10) | (nw << 12);
-
-							state = lookup[index];
-							*(nextRow + x) = state;
-
-							// load new row
-							v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
-
-							// get original alive cells
-							v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
-							uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
-
-							// get new alive cells
-							v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
-							uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update births and deaths
-							births += __builtin_popcount(newAlive & ~origAlive);
-							deaths += __builtin_popcount(origAlive & ~newAlive);
-
-							// get new alive cells in correct order
-							newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
-							newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update population
-							population += __builtin_popcount(newAlive);
-
-							// check if any cell was alive in the source
-							anyAlive |= origAlive;
-
-							if (newAlive) {
-								colOccupied |= newAlive;
-								rowOccupied |= rowIndex;
-							}
-
-							// next row
-							y++;
-							rowIndex >>= 1;
-							gridRow1 += colourGridWidth;
-							nextRow += colourGridWidth;
 						}
 
 						// update the column and row occupied cells
-						columnOccupied16[leftX >> 4] |= colOccupied;
+						groupCol[15 - bit] = colOccupied;
 
 						// update tile grid if any cells are set
 						if (colOccupied) {
@@ -11565,7 +14990,7 @@ void nextGenerationRuleLoaderHexLookup2(
 									} else {
 										// set in previous set if not at left edge
 										if ((tw > 0) && (leftX > 0)) {
-											nextTileRow[tw - 1] |= 1;
+											groupSpill |= 1;
 										}
 									}
 								}
@@ -11577,7 +15002,7 @@ void nextGenerationRuleLoaderHexLookup2(
 									} else {
 										// set carry over to go into next set if not at right edge
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											nextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 2;
 										}
 									}
 								}
@@ -11600,7 +15025,7 @@ void nextGenerationRuleLoaderHexLookup2(
 										belowNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											belowNextTileRow[tw - 1] |= 1;
+											groupSpill |= 4;
 										}
 									}
 								}
@@ -11611,7 +15036,7 @@ void nextGenerationRuleLoaderHexLookup2(
 										belowNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											belowNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 8;
 										}
 									}
 								}
@@ -11622,7 +15047,7 @@ void nextGenerationRuleLoaderHexLookup2(
 										aboveNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											aboveNextTileRow[tw - 1] |= 1;
+											groupSpill |= 16;
 										}
 									}
 								}
@@ -11633,7 +15058,7 @@ void nextGenerationRuleLoaderHexLookup2(
 										aboveNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											aboveNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 32;
 										}
 									}
 								}
@@ -11646,12 +15071,11 @@ void nextGenerationRuleLoaderHexLookup2(
 						}
 
 						// save the row occupied falgs
-						rowOccupied16[th] |= rowOccupied;
+						groupRow |= rowOccupied;
 					}
 
 					// next tile columns
 					leftX += xSize;
-					rightX += xSize;
 				}
 
 				// save the tile groups
@@ -11662,10 +15086,37 @@ void nextGenerationRuleLoaderHexLookup2(
 				if (th < tileRows - 1) {
 					aboveNextTileRow[tw] |= aboveNextTiles;
 				}
+
+				// apply the occupancy and the tiles set in the neighbouring groups
+				rowOccupied16[th] |= groupRow;
+				for (uint32_t k = 0; k < 16; k++) {
+					columnOccupied16[(tw << 4) + k] |= groupCol[k];
+				}
+				if (groupSpill) {
+					if (groupSpill & 1) nextTileRow[tw - 1] |= 1;
+					if (groupSpill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+
+				// cache the group's effects for when every tile in it is skipped
+				groupEntry[0] = 1;
+				groupEntry[1] = tiles;
+				groupEntry[2] = population - groupPopBefore;
+				groupEntry[3] = groupRow;
+				groupEntry[4] = nextTiles;
+				groupEntry[5] = belowNextTiles;
+				groupEntry[6] = aboveNextTiles;
+				groupEntry[7] = groupSpill;
+				groupEntry[8] = diedTiles;
+				for (uint32_t k = 0; k < 8; k++) {
+					groupEntry[9 + k] = groupCol[2 * k] | ((uint32_t)groupCol[2 * k + 1] << 16);
+				}
 			} else {
 				// skip tile set
 				leftX += xSize << 4;
-				rightX += xSize << 4;
 			}
 
 			// update tiles where all cells died
@@ -11688,6 +15139,9 @@ void nextGenerationRuleLoaderHexLookup2(
 		colourTileHistoryGrid[y] |= tileGrid[y] | nextTileGrid[y];
 	}
 
+	// the next call continues from this generation
+	skipState[0] = counter + 1;
+
 	// return data to JS
 	*shared++ = population;
 	*shared++ = births;
@@ -11699,7 +15153,7 @@ void nextGenerationRuleLoaderHexLookup2(
 
 
 EMSCRIPTEN_KEEPALIVE
-// compute RuleLoader rule next generation for Hexagonal neighbourhood using 3 bit lookup
+// compute RuleLoader rule next generation for hexagonal neighbourhood using 3 bit lookup
 void nextGenerationRuleLoaderHexLookup3(
 	uint8_t *const colourGrid,
 	uint8_t *const nextColourGrid,
@@ -11732,10 +15186,10 @@ void nextGenerationRuleLoaderHexLookup3(
 	const uint32_t topLeftSet,
 	const uint32_t leftSet,
 	const uint32_t rightSet,
-	uint32_t *shared
+	uint32_t *shared,
+	uint8_t *const skipDirty,
+	uint32_t *const skipState
 ) {
-	uint32_t nw, n, w, c, e, s, se;
-
 	// population statistics
 	uint32_t population = 0, births = 0, deaths = 0;
 
@@ -11749,7 +15203,49 @@ void nextGenerationRuleLoaderHexLookup3(
 	const v128_t zeroVec = wasm_u8x16_splat(0);
 	const v128_t reverseVec = wasm_u8x16_make(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
 
-	// switch buffers each generation
+	// next state of a cell whose hexagonal neighbourhood is entirely state 0
+	// if this is 0 then any 16 cell row segment with no non-zero cells in or around it can be skipped
+	const uint32_t zeroState = lookup[0];
+	const uint32_t skipEmpty = (zeroState == 0);
+
+	// change-driven tile skip
+	// a cell's next state depends only on its hexagonal neighbourhood, so a tile that was processed (or skipped) in the
+	// previous generation, and in which neither its own cells nor any neighbouring cell inside its neighbourhood changed,
+	// cannot change in this generation; the destination buffer then already holds its cells (they are the same as the source)
+	// so nothing is written and its bookkeeping is replayed from a cache
+	// skipDirty: 2 * tileRows * tileCols bytes, two maps used alternately by counter parity; each byte has SKIP_PROCESSED set
+	// if the tile was processed or skipped in the generation that wrote the map and SKIP_DIRTY set if it or a neighbour changed
+	// skipState: SKIP_HEADER words, then SKIP_TILE_WORDS per tile, then SKIP_GROUP_WORDS per 16 tile group
+	// header: [0] expected counter, [1] [2] [3] rule identity, [4] width, [5] height, [6] kernel, [7] rule identity
+	// any change to the grid made outside the iterator must set skipState[0] = 0xffffffff (or mark the affected tiles dirty)
+	const uint32_t numTiles = tileRows * tileCols;
+	const uint8_t *const skipCur = skipDirty + (counter & 1) * numTiles;
+	uint8_t *const skipNext = skipDirty + ((counter & 1) ^ 1) * numTiles;
+	uint32_t *const tileCache = skipState + SKIP_HEADER;
+	uint32_t *const groupCache = tileCache + SKIP_TILE_WORDS * numTiles;
+
+	if (skipState[0] != counter || skipState[1] != (uint32_t)lookup || skipState[2] != 0 || skipState[3] != 0
+		|| skipState[4] != width || skipState[5] != height || skipState[6] != 17 || skipState[7] != 0) {
+		// not the generation after the last one processed, or the rule, iterator or grid changed: process every tile
+		memset((uint8_t *)skipCur, SKIP_DIRTY, numTiles);
+		memset(groupCache, 0, tileGridSize * SKIP_GROUP_WORDS * sizeof(*groupCache));
+		skipState[1] = (uint32_t)lookup;
+		skipState[2] = 0;
+		skipState[3] = 0;
+		skipState[4] = width;
+		skipState[5] = height;
+		skipState[6] = 17;
+		skipState[7] = 0;
+	}
+	memset(skipNext, 0, numTiles);
+
+	// lane i of a 16 tile group is tile bit 15 - i
+	const v128_t laneByteVec = wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+	const v128_t laneBitVec = wasm_u8x16_make(128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1);
+	const v128_t processedVec = wasm_u8x16_splat(SKIP_PROCESSED);
+
+
+	// grid
 	uint8_t *grid = nextColourGrid;
 	uint8_t *nextGrid = colourGrid;
 	uint16_t *tileGrid = nextTileGrid16;
@@ -11780,7 +15276,6 @@ void nextGenerationRuleLoaderHexLookup3(
 	for (uint32_t th = 0; th < tileRows; th++) {
 		// set initial tile column
 		uint32_t leftX = 0;
-		uint32_t rightX = leftX + xSize;
 
 		// get the colour tile rows
 		uint16_t *tileRow = tileGrid + th * tileGridWidth;
@@ -11805,12 +15300,57 @@ void nextGenerationRuleLoaderHexLookup3(
 			uint32_t tiles = *(tileRow + tw);
 			uint32_t diedTiles = 0;
 
+			// the group's tiles that were processed or skipped last generation with no change in or around them
+			const uint32_t groupTile = th * tileCols + (tw << 4);
+			const v128_t tileLaneVec = wasm_v128_any_true(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec)) ?
+				wasm_i8x16_ne(wasm_v128_and(wasm_i8x16_swizzle(wasm_i16x8_splat(tiles), laneByteVec), laneBitVec), zeroVec) : zeroVec;
+			const uint32_t groupClean = wasm_i8x16_all_true(wasm_v128_or(wasm_i8x16_eq(wasm_v128_load(skipCur + groupTile), processedVec), wasm_v128_not(tileLaneVec)));
+
+			// group cache: [0] valid, [1] tiles, [2] population, [3] rowOccupied, [4] nextTiles, [5] belowNextTiles,
+			// [6] aboveNextTiles, [7] spill flags, [8] diedTiles, [9..16] columnOccupied pairs (16 x 16 bits)
+			uint32_t *const groupEntry = groupCache + (th * tileGridWidth + tw) * SKIP_GROUP_WORDS;
+
 			// check if any are occupied
-			if (tiles) {
-				// get the destination
-				uint32_t nextTiles = *(nextTileRow + tw);
-				uint32_t belowNextTiles = *(belowNextTileRow + tw);
-				uint32_t aboveNextTiles = *(aboveNextTileRow + tw);
+			if (tiles && groupClean && groupEntry[0] && groupEntry[1] == tiles) {
+				// no tile in the group can change: replay the group's cached effects
+				population += groupEntry[2];
+				rowOccupied16[th] |= groupEntry[3];
+				for (uint32_t k = 0; k < 8; k++) {
+					columnOccupied16[(tw << 4) + 2 * k] |= groupEntry[9 + k] & 0xffff;
+					columnOccupied16[(tw << 4) + 2 * k + 1] |= groupEntry[9 + k] >> 16;
+				}
+				nextTileRow[tw] |= groupEntry[4];
+				if (th > 0) {
+					belowNextTileRow[tw] |= groupEntry[5];
+				}
+				if (th < tileRows - 1) {
+					aboveNextTileRow[tw] |= groupEntry[6];
+				}
+				const uint32_t spill = groupEntry[7];
+				if (spill) {
+					if (spill & 1) nextTileRow[tw - 1] |= 1;
+					if (spill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (spill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (spill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (spill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+				diedTiles = groupEntry[8];
+
+				// the group's tiles were skipped this generation
+				wasm_v128_store(skipNext + groupTile, wasm_v128_or(wasm_v128_load(skipNext + groupTile), wasm_v128_and(tileLaneVec, processedVec)));
+
+				// next tile columns
+				leftX += xSize << 4;
+			} else if (tiles) {
+				// the group's effects are collected locally, applied at the end and cached
+				uint32_t nextTiles = 0;
+				uint32_t belowNextTiles = 0;
+				uint32_t aboveNextTiles = 0;
+				uint32_t groupRow = 0;
+				uint32_t groupSpill = 0;
+				uint16_t groupCol[16] = {0};
+				const uint32_t groupPopBefore = population;
 
 				// compute next colour for each tile in the set
 				for (int32_t bit = 15; bit >= 0; bit--) {
@@ -11828,130 +15368,160 @@ void nextGenerationRuleLoaderHexLookup3(
 						// clear the edge flags
 						uint32_t neighbours = 0;
 
-						// process the bottom row of the tile
-						uint32_t y = bottomY;
-						uint32_t rowIndex = 32768;
+						// tile cache: [0] population, [1] colOccupied | rowOccupied << 16, [2] anyAlive
+						const uint32_t skipX = (tw << 4) + (15 - bit);
+						const uint32_t skipTile = th * tileCols + skipX;
+						uint32_t *const tileEntry = tileCache + SKIP_TILE_WORDS * skipTile;
 
-						// process each row of the tile
-						uint8_t *gridRow1 = grid + bottomY * colourGridWidth;
-						uint8_t *nextRow = nextGrid + bottomY * colourGridWidth;
+						if (skipCur[skipTile] == SKIP_PROCESSED) {
+							// neither this tile nor its neighbours changed last generation so the tile cannot change, and the
+							// destination already holds its cells: replay the cached bookkeeping (there are no births or deaths)
+							population += tileEntry[0];
+							colOccupied = tileEntry[1] & 0xffff;
+							rowOccupied = tileEntry[1] >> 16;
+							anyAlive = tileEntry[2];
+							skipNext[skipTile] |= SKIP_PROCESSED;
+						} else {
+							// lanes in which any cell of this tile changed
+							v128_t changedVec = zeroVec;
+							const uint32_t popBefore = population;
 
-						while (y < topY) {
-							uint8_t *gridRow0 = blankColourRow;
-							uint8_t *gridRow2 = blankColourRow;
+							// process the bottom row of the tile
+							uint32_t rowIndex = 32768;
 
-							// deal with bottom row of the grid
-							if (y > 0) {
-								gridRow0 = gridRow1 - colourGridWidth;
+							// whether the cell to the right of the tile is inside the grid
+							const uint32_t hasEast = (leftX + 16 < width);
+
+							const uint32_t hasWest = (leftX > 0);
+
+							// process each row of the tile
+							const uint8_t *gridRow1 = grid + bottomY * colourGridWidth + leftX;
+							uint8_t *nextRow = nextGrid + bottomY * colourGridWidth + leftX;
+
+							// blank row aligned with this tile so the corner cells can be read at the grid edges
+							const uint8_t *blankRow = blankColourRow + leftX;
+
+							for (uint32_t y = bottomY; y < topY; y++) {
+								// get the rows above and below handling the grid edges
+								const uint8_t *gridRow0 = (y > 0) ? gridRow1 - colourGridWidth : blankRow;
+								const uint8_t *gridRow2 = (y < height - 1) ? gridRow1 + colourGridWidth : blankRow;
+
+								// get the 16 cells in this row and the rows above and below
+								const v128_t origCellsVec = wasm_v128_load(gridRow1);
+								const v128_t aboveCellsVec = wasm_v128_load(gridRow0);
+								const v128_t belowCellsVec = wasm_v128_load(gridRow2);
+
+								// get the cells either side of the three rows
+								const uint32_t westCell = hasWest ? gridRow1[-1] : 0;
+								const uint32_t eastCell = hasEast ? gridRow1[16] : 0;
+								const uint32_t aboveWestCell = hasWest ? gridRow0[-1] : 0;
+								const uint32_t aboveEastCell = hasEast ? gridRow0[16] : 0;
+								const uint32_t belowWestCell = hasWest ? gridRow2[-1] : 0;
+								const uint32_t belowEastCell = hasEast ? gridRow2[16] : 0;
+								const uint32_t edgeCells = westCell | eastCell | aboveWestCell | aboveEastCell | belowWestCell | belowEastCell;
+
+								if (skipEmpty && !(edgeCells || wasm_v128_any_true(wasm_v128_or(wasm_v128_or(aboveCellsVec, origCellsVec), belowCellsVec)))) {
+									// every cell's neighbourhood is all zero so every next state is zero
+									// there are no births, deaths or population and no occupancy to record
+									wasm_v128_store(nextRow, zeroVec);
+								} else {
+									v128_t newCellsVec;
+
+									// compute the next state for each of the 16 cells
+									// (ne is only used to shift into n since the hexagonal neighbourhood has no ne or sw)
+									// the loop is fully unrolled with no branches so the 16 independent lookups can overlap
+									uint32_t nw = aboveWestCell, n = gridRow0[0];
+									uint32_t w = westCell, c = gridRow1[0];
+									uint32_t s = gridRow2[0];
+
+									#pragma clang loop unroll(full)
+									for (uint32_t i = 0; i < 16; i++) {
+										const uint32_t ne = (i < 15) ? gridRow0[i + 1] : aboveEastCell;
+										const uint32_t e = (i < 15) ? gridRow1[i + 1] : eastCell;
+										const uint32_t se = (i < 15) ? gridRow2[i + 1] : belowEastCell;
+										nextRow[i] = lookup[c | (s << 3) | (e << 6) | (w << 9) | (n << 12) | (se << 15) | (nw << 18)];
+
+										// shift neighbourhood left
+										nw = n;
+										n = ne;
+										w = c;
+										c = e;
+										s = se;
+									}
+
+									// load new row
+									newCellsVec = wasm_v128_load(nextRow);
+
+									// note which cells in this row changed
+									changedVec = wasm_v128_or(changedVec, wasm_i8x16_ne(newCellsVec, origCellsVec));
+
+									// get original alive cells
+									v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
+									uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
+
+									// get new alive cells
+									v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
+									uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update births and deaths
+									births += __builtin_popcount(newAlive & ~origAlive);
+									deaths += __builtin_popcount(origAlive & ~newAlive);
+
+									// get new alive cells in correct order
+									newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
+									newAlive = wasm_i8x16_bitmask(newAliveVec);
+
+									// update population
+									population += __builtin_popcount(newAlive);
+
+									// check if any cell was alive in the source
+									anyAlive |= origAlive;
+
+									if (newAlive) {
+										colOccupied |= newAlive;
+										rowOccupied |= rowIndex;
+									}
+								}
+
+								// next row
+								rowIndex >>= 1;
+								gridRow1 += colourGridWidth;
+								nextRow += colourGridWidth;
 							}
-							// deal with top row of the grid
-							if (y < height - 1) {
-								gridRow2 = gridRow1 + colourGridWidth;
-							}
 
-							// process each column in the row
-							uint32_t x = leftX;
-							uint32_t index;
+							// save the bookkeeping for when the tile is skipped
+							tileEntry[0] = population - popBefore;
+							tileEntry[1] = colOccupied | (rowOccupied << 16);
+							tileEntry[2] = anyAlive;
 
-							// get original 16 cells
-							v128_t origCellsVec = wasm_v128_load(gridRow1 + leftX);
+							const uint32_t changed = wasm_i8x16_bitmask(changedVec);
+							if (changed) {
+								// which cells in the first and last rows changed
+								const uint32_t tileOffset = bottomY * colourGridWidth + leftX;
+								const uint32_t lastOffset = tileOffset + (ySize - 1) * colourGridWidth;
+								const uint32_t firstRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + tileOffset), wasm_v128_load(grid + tileOffset)));
+								const uint32_t lastRowChg = wasm_i8x16_bitmask(wasm_i8x16_ne(wasm_v128_load(nextGrid + lastOffset), wasm_v128_load(grid + lastOffset)));
 
-							// process each cell along the tile row
-							e = gridRow1[x + 1];
-							se = gridRow2[x + 1];
-							n = gridRow0[x];
-							c = gridRow1[x];
-							s = gridRow2[x];
-							if (x == 0) {
-								// handle left edge of grid
-								index = c | (s << 3) | (e << 6) | (n << 12) | (se << 15);
+								// mark this tile, and each neighbouring tile whose neighbourhood includes a changed cell, to be processed
+								// next generation
+								skipNext[skipTile] |= SKIP_PROCESSED | SKIP_DIRTY;
+								const uint32_t hasLeft = (skipX > 0), hasRight = (skipX < tileCols - 1);
+								const uint32_t hasBelow = (th > 0), hasAbove = (th < tileRows - 1);
+								if ((changed & 1) && hasLeft) skipNext[skipTile - 1] |= SKIP_DIRTY;
+								if ((changed & 0x8000) && hasRight) skipNext[skipTile + 1] |= SKIP_DIRTY;
+								if (firstRowChg && hasBelow) skipNext[skipTile - tileCols] |= SKIP_DIRTY;
+								if (lastRowChg && hasAbove) skipNext[skipTile + tileCols] |= SKIP_DIRTY;
+								// hexagonal: a cell's neighbourhood includes the cells at (x - 1, y - 1) and (x + 1, y + 1) but not the other
+								// two diagonals, so the bottom left corner affects the tile below left and the top right corner the tile above right
+								if ((firstRowChg & 1) && hasBelow && hasLeft) skipNext[skipTile - tileCols - 1] |= SKIP_DIRTY;
+								if ((lastRowChg & 0x8000) && hasAbove && hasRight) skipNext[skipTile + tileCols + 1] |= SKIP_DIRTY;
 							} else {
-								index = (gridRow0[x - 1] << 18) | (gridRow1[x - 1] << 9) | c | (s << 3) | (e << 6) | (n << 12) | (se << 15);
+								skipNext[skipTile] |= SKIP_PROCESSED;
 							}
-
-							uint8_t state = lookup[index];
-							*(nextRow + x) = state;
-
-							// next column
-							x++;
-
-							// handle middle cells
-							while (x < rightX - 1) {
-								// shift neighbourhood left
-								nw = n;
-								n = *(gridRow0 + x);
-								w = c;
-								c = e;
-								e = *(gridRow1 + x + 1);
-								s = se;
-								se = *(gridRow2 + x + 1);
-								index = c | (s << 3) | (e << 6) | (w << 9) | (n << 12) | (se << 15) | (nw << 18);
-
-								state = lookup[index];
-								*(nextRow + x) = state;
-
-								// next column
-								x++;
-							}
-
-							// handle right edge
-							nw = n;
-							n = *(gridRow0 + x);
-							w = c;
-							c = e;
-							s = se;
-							if (x == width - 1) {
-								e = 0;
-								se = 0;
-							} else {
-								e = *(gridRow1 + x + 1);
-								se = *(gridRow2 + x + 1);
-							}
-
-							index = c | (s << 3) | (e << 6) | (w << 9) | (n << 12) | (se << 15) | (nw << 18);
-
-							state = lookup[index];
-							*(nextRow + x) = state;
-
-							// load new row
-							v128_t newCellsVec = wasm_v128_load(nextRow + leftX);
-
-							// get original alive cells
-							v128_t origAliveVec = wasm_u8x16_gt(origCellsVec, zeroVec);
-							uint32_t origAlive = wasm_i8x16_bitmask(origAliveVec);
-
-							// get new alive cells
-							v128_t newAliveVec = wasm_u8x16_gt(newCellsVec, zeroVec);
-							uint32_t newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update births and deaths
-							births += __builtin_popcount(newAlive & ~origAlive);
-							deaths += __builtin_popcount(origAlive & ~newAlive);
-
-							// get new alive cells in correct order
-							newAliveVec = wasm_i8x16_swizzle(newAliveVec, reverseVec);
-							newAlive = wasm_i8x16_bitmask(newAliveVec);
-
-							// update population
-							population += __builtin_popcount(newAlive);
-
-							// check if any cell was alive in the source
-							anyAlive |= origAlive;
-
-							if (newAlive) {
-								colOccupied |= newAlive;
-								rowOccupied |= rowIndex;
-							}
-
-							// next row
-							y++;
-							rowIndex >>= 1;
-							gridRow1 += colourGridWidth;
-							nextRow += colourGridWidth;
 						}
 
 						// update the column and row occupied cells
-						columnOccupied16[leftX >> 4] |= colOccupied;
+						groupCol[15 - bit] = colOccupied;
 
 						// update tile grid if any cells are set
 						if (colOccupied) {
@@ -11996,7 +15566,7 @@ void nextGenerationRuleLoaderHexLookup3(
 									} else {
 										// set in previous set if not at left edge
 										if ((tw > 0) && (leftX > 0)) {
-											nextTileRow[tw - 1] |= 1;
+											groupSpill |= 1;
 										}
 									}
 								}
@@ -12008,7 +15578,7 @@ void nextGenerationRuleLoaderHexLookup3(
 									} else {
 										// set carry over to go into next set if not at right edge
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											nextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 2;
 										}
 									}
 								}
@@ -12031,7 +15601,7 @@ void nextGenerationRuleLoaderHexLookup3(
 										belowNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											belowNextTileRow[tw - 1] |= 1;
+											groupSpill |= 4;
 										}
 									}
 								}
@@ -12042,7 +15612,7 @@ void nextGenerationRuleLoaderHexLookup3(
 										belowNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											belowNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 8;
 										}
 									}
 								}
@@ -12053,7 +15623,7 @@ void nextGenerationRuleLoaderHexLookup3(
 										aboveNextTiles |= (1 << (bit + 1));
 									} else {
 										if ((tw > 0) && (leftX > 0)) {
-											aboveNextTileRow[tw - 1] |= 1;
+											groupSpill |= 16;
 										}
 									}
 								}
@@ -12064,7 +15634,7 @@ void nextGenerationRuleLoaderHexLookup3(
 										aboveNextTiles |= (1 << (bit - 1));
 									} else {
 										if ((tw < tileCols16 - 1) && (leftX < width - 1)) {
-											aboveNextTileRow[tw + 1] |= (1 << 15);
+											groupSpill |= 32;
 										}
 									}
 								}
@@ -12077,12 +15647,11 @@ void nextGenerationRuleLoaderHexLookup3(
 						}
 
 						// save the row occupied falgs
-						rowOccupied16[th] |= rowOccupied;
+						groupRow |= rowOccupied;
 					}
 
 					// next tile columns
 					leftX += xSize;
-					rightX += xSize;
 				}
 
 				// save the tile groups
@@ -12093,10 +15662,37 @@ void nextGenerationRuleLoaderHexLookup3(
 				if (th < tileRows - 1) {
 					aboveNextTileRow[tw] |= aboveNextTiles;
 				}
+
+				// apply the occupancy and the tiles set in the neighbouring groups
+				rowOccupied16[th] |= groupRow;
+				for (uint32_t k = 0; k < 16; k++) {
+					columnOccupied16[(tw << 4) + k] |= groupCol[k];
+				}
+				if (groupSpill) {
+					if (groupSpill & 1) nextTileRow[tw - 1] |= 1;
+					if (groupSpill & 2) nextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 4) belowNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 8) belowNextTileRow[tw + 1] |= (1 << 15);
+					if (groupSpill & 16) aboveNextTileRow[tw - 1] |= 1;
+					if (groupSpill & 32) aboveNextTileRow[tw + 1] |= (1 << 15);
+				}
+
+				// cache the group's effects for when every tile in it is skipped
+				groupEntry[0] = 1;
+				groupEntry[1] = tiles;
+				groupEntry[2] = population - groupPopBefore;
+				groupEntry[3] = groupRow;
+				groupEntry[4] = nextTiles;
+				groupEntry[5] = belowNextTiles;
+				groupEntry[6] = aboveNextTiles;
+				groupEntry[7] = groupSpill;
+				groupEntry[8] = diedTiles;
+				for (uint32_t k = 0; k < 8; k++) {
+					groupEntry[9 + k] = groupCol[2 * k] | ((uint32_t)groupCol[2 * k + 1] << 16);
+				}
 			} else {
 				// skip tile set
 				leftX += xSize << 4;
-				rightX += xSize << 4;
 			}
 
 			// update tiles where all cells died
@@ -12118,6 +15714,9 @@ void nextGenerationRuleLoaderHexLookup3(
 	for (uint32_t y = 0; y < tileGridSize; y++) {
 		colourTileHistoryGrid[y] |= tileGrid[y] | nextTileGrid[y];
 	}
+
+	// the next call continues from this generation
+	skipState[0] = counter + 1;
 
 	// return data to JS
 	*shared++ = population;

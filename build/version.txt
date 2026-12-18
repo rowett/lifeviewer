@@ -1,3 +1,6 @@
+Build 1390
+- many LifeViewer Pro performance improvements
+
 Build 1389
 - fixed issue with LifeViewer Pro RuleTable VN iterator for rules with > 32 states
 - fixed issue with LifeViewer Pro Super iterator
