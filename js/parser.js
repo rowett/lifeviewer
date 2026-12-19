@@ -111,6 +111,7 @@ This file is part of LifeViewer
 			case Keywords.labelTrackWord:
 			case Keywords.labelViewWord:
 			case Keywords.labelAlignWord:
+			case Keywords.tDivWord:
 			case Keywords.labelShadowWord:
 			case Keywords.noHistoryWord:
 			case Keywords.noReportWord:
@@ -2261,6 +2262,22 @@ This file is part of LifeViewer
 										peekToken = scriptReader.getNextToken();
 										currentLabelAngleFixed = true;
 									}
+									itemValid = true;
+								}
+							}
+							break;
+
+						// divisor for the #Q label variable
+						case Keywords.tDivWord:
+							if (scriptReader.nextTokenIsNumeric()) {
+								isNumeric = true;
+
+								// get the divisor
+								numberValue = scriptReader.getNextTokenAsNumber();
+
+								// check it is a whole number in range
+								if (numberValue >= ViewConstants.minTDiv && numberValue <= ViewConstants.maxTDiv && numberValue === Math.floor(numberValue)) {
+									view.tDivisor = numberValue;
 									itemValid = true;
 								}
 							}

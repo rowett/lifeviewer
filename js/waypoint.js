@@ -542,6 +542,9 @@ This file is part of LifeViewer
 		// whether message has population substitution
 		/** @type {number} */ this.popSub = -1;
 
+		// whether message has generation divided by TDIV (#Q) substitution
+		/** @type {number} */ this.tDivSub = -1;
+
 		// whether message has generation substitution
 		/** @type {number} */ this.genSub = -1;
 
@@ -729,6 +732,7 @@ This file is part of LifeViewer
 		label.relRevSub = label.message.indexOf("#J");
 		label.birSub = label.message.indexOf("#F");
 		label.dthSub = label.message.indexOf("#E");
+		label.tDivSub = label.message.indexOf("#Q");
 
 		// add to label list
 		this.labelList[this.labelList.length] = label;
@@ -1846,6 +1850,11 @@ This file is part of LifeViewer
 							} else {
 								message = message.substring(0, current.relRevSub) + (view.engine.counter + view.genOffset) + message.substring(current.relRevSub + 2);
 							}
+						}
+
+						// add generation divided by TDIV if required (done last, so the positions found above are unaffected)
+						if (current.tDivSub !== -1) {
+							message = message.split("#Q").join(String(Math.floor(view.engine.counter / view.tDivisor)));
 						}
 
 						index = message.indexOf("\\n");

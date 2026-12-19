@@ -1146,6 +1146,7 @@ This file is part of LifeViewer
 		y = this.renderHelpLine(view, " " + Keywords.variablePrefixSymbol + "Z", "program edition", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, " " + Keywords.variablePrefixSymbol + "S", "random seed", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, " " + Keywords.variablePrefixSymbol + "G", "current generation (Labels)", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " " + Keywords.variablePrefixSymbol + "Q", "current generation / " + Keywords.tDivWord + " (Labels)", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, " " + Keywords.variablePrefixSymbol + "H", "reversible generation (Labels)", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, " " + Keywords.variablePrefixSymbol + "I", "current generation relative (Labels)", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, " " + Keywords.variablePrefixSymbol + "J", "reversible generation relative (Labels)", ctx, x, y, height, helpLine);
@@ -1255,6 +1256,7 @@ This file is part of LifeViewer
 		y = this.renderHelpLine(view, Keywords.labelTrackWord + " DX DY|" + Keywords.fixedWord, "label move per generation", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.labelShadowWord + " (" + Keywords.offWord + ")", "turn label shadow on or off", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.labelAlignWord + " " + Keywords.labelAlignCenterWord + "|" + Keywords.labelAlignLeftWord + "|" + Keywords.labelAlignRightWord, "set label text alignment", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, Keywords.tDivWord + " <" + ViewConstants.minTDiv + "..>", "set divisor for " + Keywords.variablePrefixSymbol + "Q (current " + view.tDivisor + ")", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.arrowWord + " X1 Y1 X2 Y2 ZOOM", "define arrow at position", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, " (" + Keywords.fixedWord + ")", "... fix position", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.arrowSizeWord + " <" + ViewConstants.minLineSize + ".." + ViewConstants.maxLineSize + "> <0.0..1.0>", "line width and head multiple", ctx, x, y, height, helpLine);

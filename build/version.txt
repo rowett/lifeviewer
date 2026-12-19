@@ -1,3 +1,9 @@
+Build 1392
+- added variable substitution #Q which shows the current generation divided by the TDIV value as an integer
+- added script command [[ TDIV <number> ]] which sets the divisor for the #Q variable substitutions (defaults to 1)
+- the playback top speed is now "Max" and runs as fast as possible
+- fixed an issue with died tiles in LifeViewer Pro
+
 Build 1391
 - fixed an allocation issue in LifeViewr Pro
 

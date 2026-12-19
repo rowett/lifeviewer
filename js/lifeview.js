@@ -355,7 +355,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1391,
+		/** @const {number} */ versionBuild : 1392,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -428,6 +428,14 @@ This file is part of LifeViewer
 		/** @const {number} */ minStepSpeed : 1,
 		/** @const {number} */ maxStepSpeed : 64,
 		/** @const {number} */ wasmMaxStepSpeed: 96,
+
+		// range of the TDIV script command (divisor for the #Q label variable)
+		/** @const {number} */ minTDiv : 1,
+		/** @const {number} */ maxTDiv : 2147483647,
+
+		// at the top playback speed (Max) the number of generations computed per frame is only limited by the frame time budget
+		// (this caps how far ahead the generation target is set; it is kept small so the target stays well inside 32 bits)
+		/** @const {number} */ maxSpeedGensPerFrame : 1 << 20,
 
 		// dead zone factor in speed control
 		/** @const {number} */ deadZoneSpeed : 0.1,
@@ -1578,6 +1586,9 @@ This file is part of LifeViewer
 
 		// generation offset from CXRLE Gen command
 		/** @type {number} */ this.genOffset = 0;
+
+		// divisor for the #Q label variable (set by the TDIV script command)
+		/** @type {number} */ this.tDivisor = 1;
 		/** @type {boolean} */ this.genDefined = false;
 
 		// x and y offset from CXRLE Pos command
@@ -6982,7 +6993,10 @@ This file is part of LifeViewer
 			/** @type {number} */ frameTargetTime = (1000 / me.refreshRate),
 
 			// flag if Life was empty before step started
-			/** @type {boolean} */ wasEmpty = false;
+			/** @type {boolean} */ wasEmpty = false,
+
+			// whether playing at Max speed (as many generations as fit in the frame time budget)
+			/** @type {boolean} */ maxSpeed = false;
 
 		// unlock controls
 		me.controlsLocked = false;
@@ -7020,7 +7034,14 @@ This file is part of LifeViewer
 
 			// update fixed point counters
 			if (me.generationOn && !(me.waypointsDefined && !me.waypointsDisabled)) {
-				me.fixedPointCounter += me.genSpeed * me.gensPerStep;
+				if (me.isMaxSpeed()) {
+					// Max speed: aim far ahead and let the frame time budget decide how many generations are computed
+					// (the steps not taken are removed from the counter below)
+					maxSpeed = true;
+					me.fixedPointCounter = (currentGen + ViewConstants.maxSpeedGensPerFrame) * me.refreshRate;
+				} else {
+					me.fixedPointCounter += me.genSpeed * me.gensPerStep;
+				}
 				targetGen = (me.fixedPointCounter / me.refreshRate) | 0;
 				if (targetGen > currentGen) {
 					me.nextStep = true;
@@ -7242,8 +7263,8 @@ This file is part of LifeViewer
 					if (me.engine.counter === me.stopGeneration - 1 && !me.stopDisabled) {
 						bailout = true;
 					} else {
-						// if lagging then bailout if enabled
-						bailout = me.canBailOut;
+						// if lagging then bailout if enabled (always at Max speed, which is limited only by the time budget)
+						bailout = me.canBailOut || maxSpeed;
 					}
 				}
 
@@ -7292,7 +7313,8 @@ This file is part of LifeViewer
 			// save elapsed time for each step actually taken
 			for (i = 1; i <= stepsTaken; i += 1) {
 				// add the time increment as if all steps could be taken (time will slow when throttled)
-				me.saveElapsedTime(timeSinceLastUpdate, stepsToTake);
+				// (at Max speed the steps taken are the whole frame)
+				me.saveElapsedTime(timeSinceLastUpdate, maxSpeed ? stepsTaken : stepsToTake);
 			}
 
 			// check if life just stopped
@@ -7323,8 +7345,8 @@ This file is part of LifeViewer
 				me.fixedPointCounter = 0;
 			}
 
-			// if not enough steps taken then display actual number
-			if ((stepsTaken < stepsToTake) && ((me.engine.counter !== me.stopGeneration) || me.stopDisabled) && me.perfWarning) {
+			// if not enough steps taken then display actual number (not at Max speed, which never reaches its target)
+			if (!maxSpeed && (stepsTaken < stepsToTake) && ((me.engine.counter !== me.stopGeneration) || me.stopDisabled) && me.perfWarning) {
 				me.updateStepLabel(stepsTaken);
 			} else {
 				me.clearStepSamples();
@@ -9603,6 +9625,12 @@ This file is part of LifeViewer
 		}
 	};
 
+	// whether playback is at the top speed (Max): as many generations per frame as fit in the frame time budget
+	/** @returns {boolean} */
+	View.prototype.isMaxSpeed = function() {
+		return this.gensPerStep >= this.maxStepSpeed && this.genSpeed >= ViewConstants.defaultRefreshRate;
+	};
+
 	// convert playback speed to range index
 	/** @returns {number} */
 	View.prototype.speedIndex = function() {
@@ -9675,7 +9703,11 @@ This file is part of LifeViewer
 		if (Math.round(me.genSpeed) < ViewConstants.defaultRefreshRate) {
 			label = String(Math.round(me.genSpeed)) + "/s";
 		} else {
-			label = String(Math.round(me.gensPerStep)) + "\u00D7";
+			if (me.isMaxSpeed()) {
+				label = "Max";
+			} else {
+				label = String(Math.round(me.gensPerStep)) + "\u00D7";
+			}
 		}
 
 		return [value, label];
@@ -21730,6 +21762,7 @@ This file is part of LifeViewer
 		me.thumbnailEverOn = false;
 		me.menuManager.thumbnail = false;
 		me.thumbnailDivisor = ViewConstants.defaultThumbSize;
+		me.tDivisor = 1;
 		me.thumbLaunch = false;
 		me.menuManager.thumbLaunch = false;
 		me.thumbZoomDefined = false;

@@ -1198,10 +1198,11 @@ This file is part of LifeViewer
 		// rule arrays the skip state was built for (tree a and b, table LUT and output, RuleLoader lookup, 2-state lookups)
 		/** @type {Array<Object>} */ this.ruleTreeSkipRules = [null, null, null, null, null, null, null];
 
-		// RuleTree von Neumann row-level skip buffers (row masks are 16 bits per tile so these are separate from the above)
+		// row-level skip buffers for the RuleTree, RuleLoader lookup and RuleTable iterators (von Neumann and Moore; row masks are
+		// 16 bits per tile so these are separate from the above, which the Hex and Partial4 iterators still use)
 		/** @type {Uint16Array} */ this.ruleTreeVNSkipDirty = null;
 		/** @type {Uint32Array} */ this.ruleTreeVNSkipState = null;
-		/** @type {Array<Object>} */ this.ruleTreeVNSkipRules = [null, null];
+		/** @type {Array<Object>} */ this.ruleTreeVNSkipRules = [null, null, null, null, null];
 
 		// Investigator and Super WASM unchanged neighbourhood reuse buffers
 		/** @type {Uint8Array} */ this.ruleTreeMemoIn = null;
@@ -32394,7 +32395,7 @@ This file is part of LifeViewer
 					// pick appropriate algo for state bits
 					switch (this.ruleLoaderLookupBits) {
 					case 1:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleLoaderVNLookup1(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32428,13 +32429,13 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 						break;
 
 					case 2:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleLoaderVNLookup2(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32468,13 +32469,13 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 						break;
 
 					case 3:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleLoaderVNLookup3(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32508,13 +32509,13 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 						break;
 
 					case 4:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleLoaderVNLookup4(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32548,13 +32549,13 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 						break;
 
 					case 5:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleLoaderVNLookup5(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32588,13 +32589,13 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 						break;
 
 					default:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleTableVN(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32631,13 +32632,13 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 						break;
 					}
 				} else {
-					skipState = this.setupRuleTreeSkip();
+					skipState = this.setupRuleTreeVNSkip();
 					WASM.nextGenerationRuleTableVN(
 						this.colourGrid.whole.byteOffset | 0,
 						this.nextColourGrid.whole.byteOffset | 0,
@@ -32674,7 +32675,7 @@ This file is part of LifeViewer
 						LifeConstants.leftSet | 0,
 						LifeConstants.rightSet | 0,
 						this.sharedBuffer.byteOffset | 0,
-						this.ruleTreeSkipDirty.byteOffset | 0,
+						this.ruleTreeVNSkipDirty.byteOffset | 0,
 						skipState | 0
 					);
 				}
@@ -32720,7 +32721,7 @@ This file is part of LifeViewer
 				if (this.ruleLoaderLookup !== null && this.ruleLoaderLookupEnabled && this.ruleLoaderStep === -1) {
 					switch (this.ruleLoaderLookupBits) {
 					case 1:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleLoaderMooreLookup1(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32754,13 +32755,13 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 						break;
 
 					case 2:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleLoaderMooreLookup2(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32794,13 +32795,13 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 						break;
 
 					case 3:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleLoaderMooreLookup3(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32834,13 +32835,13 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 						break;
 
 					default:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleTableMoore(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -32877,12 +32878,12 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 					}
 				} else {
-					skipState = this.setupRuleTreeSkip();
+					skipState = this.setupRuleTreeVNSkip();
 					WASM.nextGenerationRuleTableMoore(
 						this.colourGrid.whole.byteOffset | 0,
 						this.nextColourGrid.whole.byteOffset | 0,
@@ -32919,7 +32920,7 @@ This file is part of LifeViewer
 						LifeConstants.leftSet | 0,
 						LifeConstants.rightSet | 0,
 						this.sharedBuffer.byteOffset | 0,
-						this.ruleTreeSkipDirty.byteOffset | 0,
+						this.ruleTreeVNSkipDirty.byteOffset | 0,
 						skipState | 0
 					);
 				}
@@ -35392,16 +35393,18 @@ This file is part of LifeViewer
 		return this.ruleTreeSkipState.byteOffset;
 	};
 
-	// allocate or invalidate the buffers the WASM RuleTree von Neumann iterator uses to compute only the cells whose
-	// neighbourhood changed
+	// allocate or invalidate the buffers the WASM row skip iterators (RuleTree, RuleLoader lookup and RuleTable, von Neumann and
+	// Moore) use to compute only the cells whose neighbourhood changed (the iterators also record which kernel and rule
+	// wrote the state, and rebuild it when either changes)
 	// skipDirty: 2 * tiles uint16 (two maps of per-tile row masks used alternately by generation parity)
 	// skipState: 8 header words, 3 words per tile, 17 words per 16 tile group, 8 words per tile (row alive cache),
-	// 2 x 8 words per tile (two maps of per-row cell masks, by generation parity; an empty mask means the whole row)
+	// 2 x 8 words per tile (two maps of per-row cell masks, by generation parity; an empty mask means the whole row),
+	// 4 words per tile (each tile's contribution to its group: population, occupancy, next tile bits)
 	// returns the byte offset of the state buffer
 	/** @returns {number} */
 	Life.prototype.setupRuleTreeVNSkip = function() {
 		var	/** @type {number} */ numTiles = this.tileRows * this.tileCols,
-			/** @type {number} */ stateSize = 8 + 27 * numTiles + 17 * this.tileGrid.whole.length,
+			/** @type {number} */ stateSize = 8 + 31 * numTiles + 17 * this.tileGrid.whole.length,
 			/** @type {Array<Object>} */ rules = this.ruleTreeVNSkipRules;
 
 		// allocate the buffers if needed or the tile grid size changed
@@ -35411,11 +35414,14 @@ This file is part of LifeViewer
 			this.ruleTreeVNSkipState[0] = 0xffffffff;
 		}
 
-		// invalidate the skip state if the rule changed
-		// (the WASM iterator also invalidates it if the generation counter, grid size, rule pointers or base change)
-		if (rules[0] !== this.ruleTreeA || rules[1] !== this.ruleTreeB) {
+		// invalidate the skip state if the rule changed (a new rule can reuse the memory of the old one, so the rule arrays are
+		// compared here; the WASM iterator also invalidates it if the generation counter, grid size, kernel or rule pointers change)
+		if (rules[0] !== this.ruleTreeA || rules[1] !== this.ruleTreeB || rules[2] !== this.flatRuleTableLUT || rules[3] !== this.ruleTableOutput || rules[4] !== this.ruleLoaderLookup) {
 			rules[0] = this.ruleTreeA;
 			rules[1] = this.ruleTreeB;
+			rules[2] = this.flatRuleTableLUT;
+			rules[3] = this.ruleTableOutput;
+			rules[4] = this.ruleLoaderLookup;
 			this.ruleTreeVNSkipState[0] = 0xffffffff;
 		}
 
@@ -35472,7 +35478,7 @@ This file is part of LifeViewer
 		y0 = Math.max(0, (bottomY - 1) >> this.tilePower);
 		y1 = Math.min(this.tileRows - 1, (topY + 1) >> this.tilePower);
 
-		// RuleTree von Neumann skip: set every row of the tiles to dirty, with empty cell masks (= whole rows)
+		// row skip iterators: set every row of the tiles to dirty, with empty cell masks (= whole rows)
 		if (dirtyVN !== null && dirtyVN.length === 2 * numTiles && this.ruleTreeVNSkipState[0] !== 0xffffffff) {
 			stateVN = this.ruleTreeVNSkipState;
 			masksVN = new Uint16Array(stateVN.buffer, stateVN.byteOffset, stateVN.length * 2);
@@ -35597,7 +35603,7 @@ This file is part of LifeViewer
 					// pick appropriate algo for state bits
 					switch (this.ruleLoaderLookupBits) {
 					case 1:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleLoaderVNLookup1(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35631,13 +35637,13 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 						break;
 
 					case 2:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleLoaderVNLookup2(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35671,13 +35677,13 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 						break;
 
 					case 3:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleLoaderVNLookup3(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35711,13 +35717,13 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 						break;
 
 					case 4:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleLoaderVNLookup4(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35751,13 +35757,13 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 						break;
 
 					case 5:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleLoaderVNLookup5(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35791,7 +35797,7 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 						break;
@@ -35917,7 +35923,7 @@ This file is part of LifeViewer
 				if (this.ruleLoaderLookup !== null && this.ruleLoaderLookupEnabled && this.ruleLoaderStep === -1) {
 					switch (this.ruleLoaderLookupBits) {
 					case 1:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleLoaderMooreLookup1(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35951,13 +35957,13 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 						break;
 
 					case 2:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleLoaderMooreLookup2(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -35991,13 +35997,13 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 						break;
 
 					case 3:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleLoaderMooreLookup3(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -36031,13 +36037,13 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 						break;
 
 					default:
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleTreeMoore(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -36073,7 +36079,7 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 						break;
@@ -36120,7 +36126,7 @@ This file is part of LifeViewer
 							skipState | 0
 						);
 					} else {
-						skipState = this.setupRuleTreeSkip();
+						skipState = this.setupRuleTreeVNSkip();
 						WASM.nextGenerationRuleTreeMoore(
 							this.colourGrid.whole.byteOffset | 0,
 							this.nextColourGrid.whole.byteOffset | 0,
@@ -36156,7 +36162,7 @@ This file is part of LifeViewer
 							LifeConstants.leftSet | 0,
 							LifeConstants.rightSet | 0,
 							this.sharedBuffer.byteOffset | 0,
-							this.ruleTreeSkipDirty.byteOffset | 0,
+							this.ruleTreeVNSkipDirty.byteOffset | 0,
 							skipState | 0
 						);
 					}

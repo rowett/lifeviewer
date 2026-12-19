@@ -269,6 +269,9 @@ This file is part of LifeViewer
 		// label text alignment
 		/** @const {string} */ labelAlignWord : "LABELALIGN",
 
+		// divisor for the #Q label variable (generation divided by this, rounded down)
+		/** @const {string} */ tDivWord : "TDIV",
+
 		// label left alignment
 		/** @const {string} */ labelAlignLeftWord : "LEFT",
 
