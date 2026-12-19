@@ -68,6 +68,17 @@ This file is part of LifeViewer
 #define SKIP_LIFE_MIN_CLEAN 3
 
 
+// the end of the module's static data and stack (the linker's __heap_base): JavaScript allocations must start above it
+extern unsigned char __heap_base;
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t getHeapBase(
+	void
+) {
+	return (uint32_t)(uintptr_t)&__heap_base;
+}
+
+
 // expand 16 cells from the bit grid (bit 15 is the leftmost cell) to 16 lanes: 255 for an alive cell, 0 for a dead one
 static inline v128_t expandBits16(const uint32_t bits) {
 	const v128_t bytes = wasm_i8x16_swizzle(wasm_i16x8_splat(bits), wasm_u8x16_make(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0));

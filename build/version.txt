@@ -1,3 +1,6 @@
+Build 1391
+- fixed an allocation issue in LifeViewr Pro
+
 Build 1390
 - many LifeViewer Pro performance improvements
 

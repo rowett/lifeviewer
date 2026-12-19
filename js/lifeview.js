@@ -355,7 +355,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1390,
+		/** @const {number} */ versionBuild : 1391,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -24191,6 +24191,16 @@ This file is part of LifeViewer
 
 			// get the heap
 			WASM.memory = result.instance.exports.memory;
+
+			// start allocating above the module's static data and stack, which the linker places at the bottom of
+			// memory (from 1024 up); allocating from the bottom let the renderer's static arrays overwrite iterator state
+			if (WASM.getHeapBase) {
+				WASM.allocator.setHeapPointer(Math.max(WASM.allocator.getHeapPointer(), (WASM.getHeapBase() + 15) & ~15));
+			} else {
+				// module built without getHeapBase: use a safe fixed offset
+				WASM.allocator.setHeapPointer(Math.max(WASM.allocator.getHeapPointer(), 16 << 20));
+				console.warn("WebAssembly getHeapBase not available: heap starts at " + (16 << 20));
+			}
 
 			// output stats
 			console.log("WebAssembly instantiated: " + count + " functions (" + wasmBuffer.length + " bytes), " + (WASM.memory.buffer.byteLength >> 20) + "Mb heap, time " + (performance.now() - startTime).toFixed(1) + "ms");

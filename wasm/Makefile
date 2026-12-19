@@ -13,7 +13,7 @@ CC = emcc
 CFLAGS = --no-entry -msimd128 -O3 -Wall -Wextra
 
 # WebAssembly settings (heap size, standalone output, exported functions)
-SETTINGS = -s INITIAL_MEMORY=1792MB -s STANDALONE_WASM=1 -s EXPORTED_FUNCTIONS="[ \
+SETTINGS = -s INITIAL_MEMORY=1792MB -s STANDALONE_WASM=1 -Wl, -s EXPORTED_FUNCTIONS="[ \
 	'_nextGenerationWeightedStates2', '_nextGenerationWeighted2', '_nextGenerationGaussian2', '_nextGenerationCustom2', \
 	'_nextGenerationTriangular2', '_nextGenerationTripod2', '_nextGenerationAsterisk2', '_nextGenerationHexagonal2', \
 	'_nextGenerationShaped2', '_nextGenerationCheckerboard2', '_nextGenerationAlignedCheckerboard2', '_nextGenerationStar2', \
@@ -43,7 +43,7 @@ SETTINGS = -s INITIAL_MEMORY=1792MB -s STANDALONE_WASM=1 -s EXPORTED_FUNCTIONS="
 	'_create16x16ColourGridSuper', '_create32x32ColourGridSuper', \
 	'_create2x2ColourGrid', '_create4x4ColourGrid', '_create8x8ColourGrid', \
 	'_create16x16ColourGrid', '_create32x32ColourGrid', \
-	'_resetColourGridNormal', '_resetPopulationBit', '_resetBoxesBit', '_shrinkTileGrid']"
+	'_resetColourGridNormal', '_resetPopulationBit', '_resetBoxesBit', '_shrinkTileGrid', '_getHeapBase']"
 
 # C sources
 SOURCES = $(REPO)/wasm/HROT.c $(REPO)/wasm/render.c $(REPO)/wasm/identify.c $(REPO)/wasm/iterator.c
