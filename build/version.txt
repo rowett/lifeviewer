@@ -1,5 +1,6 @@
 Build 1394
-- fixed an issue with the RuleTree iterator (Pro)
+- fixed RuleTable rules evolving incorrectly or stopping when loaded after another pattern (Pro)
+- fixed RuleLoader Moore lookup rules reading past the edge of the grid (Pro)
 
 Build 1393
 - added Hexagonal editing
