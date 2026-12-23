@@ -230,7 +230,9 @@ This file is part of LifeViewer
 		// copy the weighted states if specified
 		if (weightedStates) {
 			if (weightedStates.length > 0) {
-				this.weightedStates = /** @type {!Uint8Array} */ (this.allocator.allocate(Type.Uint8, weightedStates.length, "HROT.weightedStates", Controller.useWASM));
+				// the array is padded with the dead state's weight so any history colour can be looked up (see createStateWeights)
+				this.weightedStates = /** @type {!Uint8Array} */ (this.allocator.allocate(Type.Uint8, 257, "HROT.weightedStates", Controller.useWASM));
+				this.weightedStates.fill(weightedStates[0]);
 				for (i = 0; i < weightedStates.length; i += 1) {
 					this.weightedStates[i] = weightedStates[i];
 				}
@@ -1080,16 +1082,12 @@ This file is part of LifeViewer
 			/** @type {number} */ xm1,
 			/** @type {number} */ xp1,
 			/** @type {number} */ count,
-			/** @type {number} */ state,
-			/** @const {number} */ mgsp1 = this.engine.multiNumStates + this.engine.historyStates,
-			/** @const {number} */ deadState = this.engine.historyStates,
 			/** @type {Int8Array} */ weightedNeighbourhood = this.weightedNeighbourhood,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid,
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Int32Array>} */ counts = this.counts,
 			/** @type {Int32Array} */ countRow = null,
-			/** @type {Uint8Array} */ weightedStates = this.weightedStates,
-			/** @const {number} */ deadWeight = weightedStates[0],
+			/** @type {Uint8Array} */ stateWeights = this.createStateWeights(this.engine.multiNumStates + this.engine.historyStates - 1),
 			/** @const {number} */ w0 = weightedNeighbourhood[0],
 			/** @const {number} */ w1 = weightedNeighbourhood[1],
 			/** @const {number} */ w2 = weightedNeighbourhood[2],
@@ -1108,80 +1106,17 @@ This file is part of LifeViewer
 			while (x <= rightX + range) {
 				count = 0;
 				colourRow = colourGrid[y - 1];
-				state = colourRow[xm1];
-				if (state > deadState) {
-					count += w0 * weightedStates[mgsp1 - state];
-				} else {
-					if (deadWeight > 0) {
-						count += w0 * deadWeight;
-					}
-				}
-				state = colourRow[x];
-				if (state > deadState) {
-					count += w1 * weightedStates[mgsp1 - state];
-				} else {
-					if (deadWeight > 0) {
-						count += w1 * deadWeight;
-					}
-				}
-				state = colourRow[xp1];
-				if (state > deadState) {
-					count += w2 * weightedStates[mgsp1 - state];
-				} else {
-					if (deadWeight > 0) {
-						count += w2 * deadWeight;
-					}
-				}
+				count += w0 * stateWeights[colourRow[xm1]];
+				count += w1 * stateWeights[colourRow[x]];
+				count += w2 * stateWeights[colourRow[xp1]];
 				colourRow = colourGrid[y];
-				state = colourRow[xm1];
-				if (state > deadState) {
-					count += w3 * weightedStates[mgsp1 - state];
-				} else {
-					if (deadWeight > 0) {
-						count += w3 * deadWeight;
-					}
-				}
-				state = colourRow[x];
-				if (state > deadState) {
-					count += w4 * weightedStates[mgsp1 - state];
-				} else {
-					if (deadWeight > 0) {
-						count += w4 * deadWeight;
-					}
-				}
-				state = colourRow[xp1];
-				if (state > deadState) {
-					count += w5 * weightedStates[mgsp1 - state];
-				} else {
-					if (deadWeight > 0) {
-						count += w5 * deadWeight;
-					}
-				}
+				count += w3 * stateWeights[colourRow[xm1]];
+				count += w4 * stateWeights[colourRow[x]];
+				count += w5 * stateWeights[colourRow[xp1]];
 				colourRow = colourGrid[y + 1];
-				state = colourRow[xm1];
-				if (state > deadState) {
-					count += w6 * weightedStates[mgsp1 - state];
-				} else {
-					if (deadWeight > 0) {
-						count += w6 * deadWeight;
-					}
-				}
-				state = colourRow[x];
-				if (state > deadState) {
-					count += w7 * weightedStates[mgsp1 - state];
-				} else {
-					if (deadWeight > 0) {
-						count += w7 * deadWeight;
-					}
-				}
-				state = colourRow[xp1];
-				if (state > deadState) {
-					count += w8 * weightedStates[mgsp1 - state];
-				} else {
-					if (deadWeight > 0) {
-						count += w8 * deadWeight;
-					}
-				}
+				count += w6 * stateWeights[colourRow[xm1]];
+				count += w7 * stateWeights[colourRow[x]];
+				count += w8 * stateWeights[colourRow[xp1]];
 				countRow[x] = count;
 				x += 1;
 				xm1 += 1;
@@ -4242,6 +4177,20 @@ This file is part of LifeViewer
 		}
 	}
 
+	// create the lookup from colour to state weight for [R]Generations (each state has its own weight, history and boundary
+	// cells have the dead state's weight)
+	/** @returns {Uint8Array} */
+	HROT.prototype.createStateWeights = function(/** @type {number} */ maxGenState) {
+		var	/** @type {Uint8Array} */ result = new Uint8Array(256),
+			/** @type {number} */ i = 0;
+
+		for (i = 0; i < 256; i += 1) {
+			result[i] = this.weightedStates[i > maxGenState ? 0 : maxGenState + 1 - i];
+		}
+
+		return result;
+	};
+
 	// n-state weighted Javascript version
 	HROT.prototype.nextGenerationWeightedNJS = function(/** @type {number} */ leftX, /** @type {number} */ bottomY, /** @type {number} */ rightX, /** @type {number} */ topY, /** @type {number} */ xrange, /** @type {number} */ yrange) {
 		var	/** @type {Array<Int32Array>} */ counts = this.counts,
@@ -4251,10 +4200,9 @@ This file is part of LifeViewer
 			/** @type {number} */ j,
 			/** @type {number} */ k,
 			/** @type {number} */ l,
-			/** @type {number} */ deadWeight,
-			/** @type {number} */ aliveWeight,
 			/** @type {number} */ count,
 			/** @const {number} */ maxGenState = this.engine.multiNumStates + this.engine.historyStates - 1,
+			/** @type {Uint8Array} */ stateWeights = null,
 			/** @type {Int32Array} */ countRow = null,
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
@@ -4294,8 +4242,7 @@ This file is part of LifeViewer
 			if (xrange === 1 && yrange === 1 && !this.isTriangular) {
 				this.nextGenerationWeightedGenerations(bottomY, topY, leftX, rightX, xrange);
 			} else {
-				deadWeight = this.weightedStates[0];
-				aliveWeight = this.weightedStates[1];
+				stateWeights = this.createStateWeights(maxGenState);
 				for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
 					countRow = counts[y];
 					x = leftX - xrange;
@@ -4312,11 +4259,7 @@ This file is part of LifeViewer
 						for (j = -yrange; j <= yrange; j += 1) {
 							colourRow = colourGrid[y + j];
 							for (i = -xrange; i <= xrange; i += 1) {
-								if (colourRow[x + i] === maxGenState) {
-									count += this.weightedNeighbourhood[k] * aliveWeight;
-								} else {
-									count += this.weightedNeighbourhood[k] * deadWeight;
-								}
+								count += this.weightedNeighbourhood[k] * stateWeights[colourRow[x + i]];
 								k += 1;
 							}
 							k += l;

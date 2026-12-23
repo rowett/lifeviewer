@@ -1205,8 +1205,8 @@ This file is part of LifeViewer
 					} else {
 						// check for shift key
 						if (shiftKey) {
-							// only enabled for [R]History
-							if (me.engine.isLifeHistory) {
+							// only enabled for [R]History, [R]Super and [R]Investigator
+							if (me.engine.isLifeHistory || me.engine.isSuper || me.engine.isExtended) {
 								// toggle state 1 fit mode
 								me.state1Fit = !me.state1Fit;
 								me.menuManager.notification.notify("AutoFit State 1 Mode " + (me.state1Fit ? "On" : "Off"), 15, 40, 15, true);

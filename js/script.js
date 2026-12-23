@@ -532,6 +532,21 @@ This file is part of LifeViewer
 		return result;
 	};
 
+	// get the next token as an integer
+	// (values outside the 32 bit signed range are returned unchanged so range checks reject them rather than wrapping)
+	/** @returns {number} */
+	Script.prototype.getNextTokenAsInteger = function() {
+		var	/** @type {number} */ result = this.getNextTokenAsNumber();
+
+		if (result >= -2147483648 && result <= 2147483647) {
+			result |= 0;
+		} else {
+			result = (result < 0) ? Math.ceil(result) : Math.floor(result);
+		}
+
+		return result;
+	};
+
 	// check if a token is a number (including a fraction)
 	/** @returns {boolean} */
 	Script.prototype.nextTokenIsNumeric = function() {

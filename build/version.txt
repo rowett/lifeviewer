@@ -1,3 +1,82 @@
+Build 1393
+- added Hexagonal editing
+	- drag to select a rectangle on screen rather than a parallelogram
+	- Select All and Shrink Selection select the rectangle on screen around the cells
+	- rotate selections in 60 degree steps and flip along the hexagonal lattice
+	- selection and paste operations only affect the cells inside the selected shape
+- significant performance improvements for RuleTree, RuleTable and RuleLoader lookup rules, von Neumann and Moore (Pro)
+- patterns are now placed where Golly places them and cell coordinates match Golly
+- major grid lines are now drawn where Golly draws them in all renderers (including Icons)
+- Change Rule with a selection now asks for confirmation since the new pattern only contains the selection and undo history is lost
+- STATE1FIT (hotkey Shift S) now works with [R]Super and [R]Investigator
+- drawing, selection and paste
+	- fixed Nudge Selection at the grid edge and in partially Bounded Grids
+	- fixed drawing start position in Margolus and partially Bounded Grids
+	- fixed Shrink Selection near the grid edge for HROT rules
+	- fixed selection box being offset from the cells by a pixel
+	- fixed PASTEMODE COPY for [R]History and [R]Super
+	- fixed XOR and AND paste for Generations rules
+	- fixed history cells after paste
+	- prevent flip or rotate splitting HROT patterns that extend into the grid border
+- load and save
+	- fixed Margolus patterns in Bounded Grids
+	- fixed saving Margolus patterns at odd generations
+	- fixed saving triangular patterns in Bounded Grids
+	- fixed RuleTable rules not saving canonical Bounded Grid definitions or reporting invalid ones
+	- Bounded Grid definitions with missing numbers or -0 are now invalid
+	- 2-state HROT rules now ignore extra states in patterns rather than failing to load
+	- fixed illegal states removing other cells
+	- fixed Save Pattern losing cells next to the edge of Bounded Grids
+	- fixed Save Pattern saving an empty pattern for [R]Super and [R]Investigator with an infinite Bounded Grid dimension
+	- fixed [R]History state 2 cells being loaded outside Bounded Grids
+	- Save Pattern now updates #CXRLE Pos and Gen, if specified, to the current position and generation
+- playback and camera
+	- fixed TRACK and AutoFit being jumpy at some refresh rates
+	- fixed TRACK at Max speed
+	- AutoFit no longer bounces with oscillators and moves smoothly to the target at STOP or when paused
+	- fixed AutoFit and Fit Pattern using different zooms
+	- fixed AutoFit when paused for Generations rules
+	- fixed HISTORYFIT when paused and after PASTE or Kill Gliders
+	- fixed TRACKLOOP when the Theme changes
+	- fixed "Life ended at" not being reported a second time
+- rendering
+	- fixed Neighbour shader in Bounded Grids and on hexagonal and triangular grids
+	- fixed Margolus partition lines
+	- fixed cells being drawn outside of grid lines when rotated
+	- fixed boundary cells not being drawn when partly off screen
+	- fixed stars and cell borders with hexagonal and triangular grids
+	- fixed Layers for HROT and PCA rules, and cell height when there is no history
+	- Theme change speed is now independent of monitor refresh rate and includes grid lines
+	- fixed HISTORYSTATES and AGESTATES using more states than requested
+- Identify and Kill Gliders
+	- fixed incorrect Mods for spaceships
+	- fixed Margolus diagonal spaceship not being identified
+	- fixed slow detection for [R]History and [R]Super
+	- Identify now stops Waypoints, TRACK, LOOP and STOP
+	- fixed bounding box for HROT rules when using Kill Gliders
+	- fixed Kill Gliders with gliders that are close together or heading for [R]History or [R]Super state 6 cells
+- rules and statistics
+	- LtL M0 and M1 are now ignored for weighted neighbourhoods (as in Golly) since they define the center cell's weight
+	- fixed Weighted Generations rules with state weights: every state now uses its own weight at every range (as in Golly)
+	- fixed range 1 Weighted Generations rules with state weights at the edge of Bounded Grids
+	- fixed Margolus and PCA statistics at the grid boundary
+	- fixed births and deaths in Bounded Grids
+	- fixed births and deaths for Moore RuleLoader rules with 5 to 8 states
+	- fixed PCA cells persisting at the grid boundary
+	- fixed [R]Investigator checking the [R]Super WASM setting (Pro)
+	- fixed timing display showing [R]Investigator cell counts and occupancy as WASM (Pro)
+- scripts and UI
+	- COLOR now reports elements that have no effect, and an invalid element no longer clears the custom Theme
+	- script integers outside of the 32bit range are now invalid
+	- fixed crash when XOFFSET or YOFFSET is not a whole number
+	- fixed pattern size check when YOFFSET is used with #CXRLE Pos
+	- markup in pattern comments is now escaped when the pattern is written to the page
+	- fixed Help listing Dead, DeadRamp and AliveRamp when not used
+	- fixed State Number for history cells in Generations, HROT and PCA rules
+	- fixed blank PCA state names with an invalid Bounded Grid
+	- fixed Grid button icons overlapping the border and marker
+	- fixed Settings buttons flashing when a resize closes Settings
+
 Build 1392
 - added variable substitution #Q which shows the current generation divided by the TDIV value as an integer
 - added script command [[ TDIV <number> ]] which sets the divisor for the #Q variable substitutions (defaults to 1)

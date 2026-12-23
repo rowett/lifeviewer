@@ -144,6 +144,7 @@ This file is part of LifeViewer
 						request.pattern[j].manager.failureReason = "";
 						request.pattern[j].manager.executable = true;
 						request.pattern[j].manager.extendedFormat = false;
+						request.pattern[j].manager.ruleTableFound(request.pattern[j]);
 						request.succeedCallback[j](request.pattern[j], request.args[j], request.view[j]);
 					}
 				}
@@ -884,6 +885,9 @@ This file is part of LifeViewer
 
 		// bounded grid definition
 		/** @type {string} */ this.boundedGridDef = "";
+
+		// error message if the bounded grid definition was invalid
+		/** @type {string} */ this.boundedGridError = "";
 
 		// is Margolus rule
 		/** @type {boolean} */ this.isMargolus = false;
@@ -6099,7 +6103,8 @@ This file is part of LifeViewer
 									}
 
 									// adjust the survival range if the center cell is not included
-									if (pattern.middleLTL === 0) {
+									// (ignored for weighted neighborhoods, as in Golly, since they define the center cell's weight)
+									if (pattern.middleLTL === 0 && pattern.neighborhoodLTL !== this.weightedHROT) {
 										pattern.SminLTL += 1;
 										pattern.SmaxLTL += 1;
 									}
@@ -7314,14 +7319,14 @@ This file is part of LifeViewer
 		return endIndex + 1 - index;
 	};
 
-	// read value from string
+	// read value from string (returns -1 if there are no digits)
 	/** @returns {number} */
 	PatternManager.prototype.readValueFromString = function(/** @type {string} */ source) {
 		// digit value
 		var	/** @type {number} */ digit = 0,
 
 			// total value
-			/** @type {number} */ value = 0;
+			/** @type {number} */ value = -1;
 
 		// add space for peekahead
 		source += " ";
@@ -7789,6 +7794,7 @@ This file is part of LifeViewer
 				// clear grid type
 				pattern.gridType = -1;
 				this.failureReason = "Invalid bounded grid definition '" + source.toUpperCase() + "'";
+				pattern.boundedGridError = this.failureReason;
 			}
 		}
 
@@ -8260,7 +8266,7 @@ This file is part of LifeViewer
 						state = multiStateMapRow[x];
 						if (state >= maxStates) {
 							multiStateMapRow[x] = 0;
-							stateMapRow[x >> 2] &= ~(1 << (~x & 15));
+							stateMapRow[x >> 4] &= ~(1 << (~x & 15));
 							if (this.stateCount[state] > 0) {
 								this.stateCount[state] = 0;
 								pattern.numUsedStates -= 1;
@@ -8862,7 +8868,13 @@ This file is part of LifeViewer
 						// check for other rules
 						if (pattern.multiNumStates !== -1) {
 							maxStates = pattern.multiNumStates;
-							if (pattern.numStates > maxStates) {
+							if (pattern.numStates > maxStates && (pattern.isHROT || pattern.isLTL) && maxStates === 2) {
+								// 2-state rules ignore cells in other states (as in the range-1 algorithm)
+								if (!checkOnly) {
+									pattern.numStates = maxStates;
+									this.clearIllegalStates(pattern, maxStates);
+								}
+							} else if (pattern.numStates > maxStates) {
 								if (pattern.isLTL) {
 									this.failureReason = "Illegal state in pattern for LtL";
 									this.illegalState = true;
@@ -9564,7 +9576,7 @@ This file is part of LifeViewer
 				valid = false;
 				if (reader.getNextToken() === ":") {
 					if (reader.nextTokenIsNumeric()) {
-						states = reader.getNextTokenAsNumber() | 0;
+						states = reader.getNextTokenAsInteger();
 						if (states >= 2 && states <= 256) {
 							valid = true;
 						} else {
@@ -10033,7 +10045,7 @@ This file is part of LifeViewer
 				valid = false;
 				if (reader.getNextToken() === "=") {
 					if (reader.nextTokenIsNumeric()) {
-						states = reader.getNextTokenAsNumber() | 0;
+						states = reader.getNextTokenAsInteger();
 						if (states >= 2 && states <= 256) {
 							valid = true;
 						} else {
@@ -10052,7 +10064,7 @@ This file is part of LifeViewer
 				valid = false;
 				if (reader.getNextToken() === "=") {
 					if (reader.nextTokenIsNumeric()) {
-						neighbours = reader.getNextTokenAsNumber() | 0;
+						neighbours = reader.getNextTokenAsInteger();
 						if (neighbours === 4 || neighbours === 8) {
 							valid = true;
 						} else {
@@ -10071,7 +10083,7 @@ This file is part of LifeViewer
 				valid = false;
 				if (reader.getNextToken() === "=") {
 					if (reader.nextTokenIsNumeric()) {
-						nodes = reader.getNextTokenAsNumber() | 0;
+						nodes = reader.getNextTokenAsInteger();
 						if (nodes >= neighbours && nodes <= 100000000) {
 							valid = true;
 						} else {
@@ -10320,51 +10332,68 @@ This file is part of LifeViewer
 					pattern.manager.ruleLoaderDefinition = reader.getStringSection(startIndex, endIndex);
 
 					// create canonical bounded grid name
-					if (pattern.gridType !== -1) {
-						// add grid type
-						pattern.boundedGridDef = ":" + this.boundedGridTypes[pattern.gridType].toUpperCase();
+					this.setCanonicalBoundedGridDef(pattern);
+				}
+			}
+		}
+	};
 
-						// add width
-						pattern.boundedGridDef += pattern.gridWidth;
+	// a rule table was found for the pattern: an invalid bounded grid definition is still an error (as it is for
+	// other rules) and a valid one is saved in canonical form (as for embedded rule tables)
+	PatternManager.prototype.ruleTableFound = function(/** @type {Pattern} */ pattern) {
+		if (pattern.boundedGridError !== "") {
+			this.failureReason = pattern.boundedGridError;
+			this.executable = false;
+			pattern.boundedGridDef = "";
+		} else {
+			this.setCanonicalBoundedGridDef(pattern);
+		}
+	};
 
-						// check for sphere axis
-						if (!pattern.gridSphereAxisTopLeft) {
-							pattern.boundedGridDef += "*";
-						}
+	// set the canonical bounded grid definition from the decoded bounded grid
+	PatternManager.prototype.setCanonicalBoundedGridDef = function(/** @type {Pattern} */ pattern) {
+		if (pattern.gridType !== -1) {
+			// add grid type
+			pattern.boundedGridDef = ":" + this.boundedGridTypes[pattern.gridType].toUpperCase();
 
-						// check for horizontal twist
-						if (pattern.gridHorizontalTwist) {
-							pattern.boundedGridDef += "*";
-						}
+			// add width
+			pattern.boundedGridDef += pattern.gridWidth;
 
-						// check for horizontal shift
-						if (pattern.gridHorizontalShift) {
-							if (pattern.gridHorizontalShift < 0) {
-								pattern.boundedGridDef += pattern.gridHorizontalShift;
-							} else {
-								pattern.boundedGridDef += "+" + pattern.gridHorizontalShift;
-							}
-						}
+			// check for sphere axis
+			if (!pattern.gridSphereAxisTopLeft) {
+				pattern.boundedGridDef += "*";
+			}
 
-						// add more if the grid type is not Sphere
-						if (pattern.gridType !== 4) {
-							// add the height
-							pattern.boundedGridDef += "," + pattern.gridHeight;
+			// check for horizontal twist
+			if (pattern.gridHorizontalTwist) {
+				pattern.boundedGridDef += "*";
+			}
 
-							// check for horizontal twist
-							if (pattern.gridVerticalTwist) {
-								pattern.boundedGridDef += "*";
-							}
+			// check for horizontal shift
+			if (pattern.gridHorizontalShift) {
+				if (pattern.gridHorizontalShift < 0) {
+					pattern.boundedGridDef += pattern.gridHorizontalShift;
+				} else {
+					pattern.boundedGridDef += "+" + pattern.gridHorizontalShift;
+				}
+			}
 
-							// check for horizontal shift
-							if (pattern.gridVerticalShift) {
-								if (pattern.gridVerticalShift < 0) {
-									pattern.boundedGridDef += pattern.gridVerticalShift;
-								} else {
-									pattern.boundedGridDef += "+" + pattern.gridVerticalShift;
-								}
-							}
-						}
+			// add more if the grid type is not Sphere
+			if (pattern.gridType !== 4) {
+				// add the height
+				pattern.boundedGridDef += "," + pattern.gridHeight;
+
+				// check for horizontal twist
+				if (pattern.gridVerticalTwist) {
+					pattern.boundedGridDef += "*";
+				}
+
+				// check for horizontal shift
+				if (pattern.gridVerticalShift) {
+					if (pattern.gridVerticalShift < 0) {
+						pattern.boundedGridDef += pattern.gridVerticalShift;
+					} else {
+						pattern.boundedGridDef += "+" + pattern.gridVerticalShift;
 					}
 				}
 			}
@@ -10631,7 +10660,9 @@ This file is part of LifeViewer
 				} else {
 					newPattern.originalFailure = this.failureReason;
 					newPattern.originalRuleName = newPattern.ruleName;
-					if (newPattern.gridType !== -1) {
+					if (newPattern.gridType !== -1 || newPattern.boundedGridError !== "") {
+						// remove the bounded grid definition (even if invalid so the rule table can be found and the
+						// definition reported as invalid)
 						index = newPattern.ruleName.lastIndexOf(":");
 						if (index !== -1) {
 							newPattern.boundedGridDef = newPattern.ruleName.substring(index);
@@ -10676,6 +10707,7 @@ This file is part of LifeViewer
 						this.executable = true;
 						this.extendedFormat = false;
 						newPattern.isNone = false;
+						this.ruleTableFound(newPattern);
 					} else {
 						// no rule found so attempt to load rule table from repository
 						this.loadRuleTable(newPattern, succeedCallback, failCallback, args, view);

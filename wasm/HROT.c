@@ -3569,8 +3569,13 @@ void nextGenerationWeightedStatesN(
 
 	const int32_t rowChunk = xrange + xrange + 1;
 
-	const uint32_t deadWeight = weightedStates[0];
-	const uint32_t aliveWeight = weightedStates[1];
+	// create the lookup from colour to state weight (each state has its own weight, history and boundary cells have the dead
+	// state's weight: weightedStates is padded to 257 entries with the dead state's weight)
+	uint8_t stateWeights[256];
+	for (i = 0; i < 256; i++)
+	{
+		stateWeights[i] = weightedStates[i > maxGenState ? 0 : maxGenState + 1 - i];
+	}
 
 	// Weighted States
 	int32_t *countRow = counts + (bottomY - yrange) * countsWidth;
@@ -3603,14 +3608,7 @@ void nextGenerationWeightedStatesN(
 				{
 					for (i = -xrange; i <= xrange; i++)
 					{
-						if (*(colourRow + i) == maxGenState)
-						{
-							count += weightedNeighbourhood[k] * aliveWeight;
-						}
-						else
-						{
-							count += weightedNeighbourhood[k] * deadWeight;
-						}
+						count += weightedNeighbourhood[k] * stateWeights[*(colourRow + i)];
 						k++;
 					}
 					k += l;
@@ -3641,14 +3639,7 @@ void nextGenerationWeightedStatesN(
 				{
 					for (i = -xrange; i <= xrange; i++)
 					{
-						if (*(colourRow + i) == maxGenState)
-						{
-							count += weightedNeighbourhood[k] * aliveWeight;
-						}
-						else
-						{
-							count += weightedNeighbourhood[k] * deadWeight;
-						}
+						count += weightedNeighbourhood[k] * stateWeights[*(colourRow + i)];
 						k++;
 					}
 

@@ -3810,6 +3810,16 @@ This file is part of LifeViewer
 			currentMenu.mouseDown = this.mouseDown;
 			currentMenu.clickHappened = this.clickHappened;
 
+			// apply any toggle changes made outside the menu (for example Settings closed because the window got too
+			// short) before drawing so items that are now hidden are not drawn for one more frame
+			if (this.toggleRequired) {
+				for (i = 0; i < currentMenu.numMenuItems; i += 1) {
+					currentItem = currentMenu.menuItems[i];
+					currentMenu.toggleMenu(currentItem);
+				}
+				this.toggleRequired = false;
+			}
+
 			// draw and update the menu and check if we need to toggle
 			if (currentMenu.drawMenu() || this.toggleRequired) {
 				for (i = 0; i < currentMenu.numMenuItems; i += 1) {

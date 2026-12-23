@@ -22,7 +22,10 @@ This file is part of LifeViewer
 	// singleton
 	var ScriptParser = {
 		/** @type {string} */ BSnType : "",
-		/** @type {number} */ BSnValue : 0
+		/** @type {number} */ BSnValue : 0,
+
+		// the command that set each custom theme element
+		/** @type {Array<string>} */ themeElementSource : []
 	};
 
 	// convert a string to camel case
@@ -291,7 +294,7 @@ This file is part of LifeViewer
 		// read the red value
 		if (scriptReader.nextTokenIsNumeric()) {
 			// get the red
-			redValue = scriptReader.getNextTokenAsNumber() | 0;
+			redValue = scriptReader.getNextTokenAsInteger();
 
 			// check it is in range
 			if (redValue < 0 || redValue > 255) {
@@ -386,6 +389,9 @@ This file is part of LifeViewer
 
 			// save the custom colour
 			view.customThemeValue[customThemeElement] = (redValue << 16) | (greenValue << 8) | blueValue;
+
+			// remember the command that set it for later validation
+			this.themeElementSource[customThemeElement] = whichColour + " " + elementName;
 
 			// process the colour
 			switch (customThemeElement) {
@@ -815,10 +821,66 @@ This file is part of LifeViewer
 		scriptErrors[scriptErrors.length] = [errorSource, errorReason];
 	};
 
+	// remove custom theme elements that have no effect with the rule and settings in use (once the whole script
+	// has been read, since HISTORYSTATES, AGESTATES and GRIDMAJOR can come after the COLOR command)
+	ScriptParser.validateThemeElements = function(/** @type {View} */ view, /** @type {Array} */ scriptErrors) {
+		var	/** @type {Life} */ engine = view.engine,
+			/** @type {Array<number>} */ forcing = [ViewConstants.customThemeBackground, ViewConstants.customThemeAlive, ViewConstants.customThemeAliveRamp, ViewConstants.customThemeDead, ViewConstants.customThemeDeadRamp, ViewConstants.customThemeDying, ViewConstants.customThemeDyingRamp],
+			/** @type {boolean} */ removed = false,
+			/** @type {boolean} */ historyRule = !(engine.isLifeHistory || engine.isPCA || engine.isRuleTree || engine.isSuper || engine.isExtended || engine.isNone),
+			/** @type {number} */ i = 0,
+			/** @type {string} */ historyText = view.historyStates + " history state" + (view.historyStates === 1 ? "" : "s"),
+			me = this;
+
+		// remove an element and report it
+		var remove = function(/** @type {number} */ element, /** @type {string} */ reason) {
+			if (view.customThemeValue[element] !== -1) {
+				scriptErrors[scriptErrors.length] = [me.themeElementSource[element] || "", reason];
+				view.customThemeValue[element] = -1;
+				removed = true;
+			}
+		};
+
+		// major grid lines are not drawn on hexagonal or triangular grids or with an interval of 0
+		if (engine.isHex || engine.isTriangular) {
+			remove(ViewConstants.customThemeGridMajor, "not valid for this rule");
+		} else {
+			if (view.customGridMajor && engine.gridLineMajor === 0) {
+				remove(ViewConstants.customThemeGridMajor, "not used with " + Keywords.gridMajorWord + " 0");
+			}
+		}
+		if (view.customThemeValue[ViewConstants.customThemeGridMajor] === -1) {
+			view.customGridMajorColour = -1;
+		}
+
+		// history colours run from DEADRAMP (oldest) to DEAD (newest) so DEAD needs two history states and DEADRAMP one
+		if (historyRule) {
+			if (view.historyStates < 2) {
+				remove(ViewConstants.customThemeDead, "not used with " + historyText);
+			}
+			if (view.historyStates < 1) {
+				remove(ViewConstants.customThemeDeadRamp, "not used with " + historyText);
+			}
+		}
+
+		// ALIVERAMP needs at least one age state
+		if (view.aliveStates === 0 && engine.multiNumStates <= 2) {
+			remove(ViewConstants.customThemeAliveRamp, "not used with " + Keywords.aliveStatesWord + " 0");
+		}
+
+		// if anything was removed check whether a custom theme is still needed
+		if (removed) {
+			view.customTheme = false;
+			for (i = 0; i < forcing.length; i += 1) {
+				if (view.customThemeValue[forcing[i]] !== -1) {
+					view.customTheme = true;
+				}
+			}
+		}
+	};
+
 	// add a colour error
 	ScriptParser.addColourError = function(/** @type {Script} */ scriptReader, /** @type {Array} */ scriptErrors, /** @type {string} */ errorSource, /** @type {string} */ errorReason, /** @type {boolean} */ discardNext) {
-		var	/** @type {string} */ peekToken;
-
 		// add the error to the list
 		scriptErrors[scriptErrors.length] = [errorSource, errorReason];
 
@@ -828,6 +890,13 @@ This file is part of LifeViewer
 		}
 
 		// discard colour definition
+		this.discardColour(scriptReader);
+	};
+
+	// discard a colour definition (red green blue numbers, a hex value or a colour name)
+	ScriptParser.discardColour = function(/** @type {Script} */ scriptReader) {
+		var	/** @type {string} */ peekToken = "";
+
 		if (scriptReader.nextTokenIsNumeric()) {
 			scriptReader.getNextTokenAsNumber();
 			if (scriptReader.nextTokenIsNumeric()) {
@@ -859,7 +928,7 @@ This file is part of LifeViewer
 		// read the red value
 		if (scriptReader.nextTokenIsNumeric()) {
 			// get the red
-			redValue = scriptReader.getNextTokenAsNumber() | 0;
+			redValue = scriptReader.getNextTokenAsInteger();
 
 			// check it is in range
 			if (redValue < 0 || redValue > 255) {
@@ -869,7 +938,7 @@ This file is part of LifeViewer
 				// read the green value
 				if (scriptReader.nextTokenIsNumeric()) {
 					// get the green
-					greenValue = scriptReader.getNextTokenAsNumber() | 0;
+					greenValue = scriptReader.getNextTokenAsInteger();
 
 					// check it is in range
 					if (greenValue < 0 || greenValue > 255) {
@@ -879,7 +948,7 @@ This file is part of LifeViewer
 						// read the blue value
 						if (scriptReader.nextTokenIsNumeric()) {
 							// get the blue
-							blueValue = scriptReader.getNextTokenAsNumber() | 0;
+							blueValue = scriptReader.getNextTokenAsInteger();
 							// check it is in range
 							if (blueValue < 0 || blueValue > 255) {
 								scriptErrors[scriptErrors.length] = [nextToken + " " + colName + " " + redValue + " " + greenValue + " " + blueValue, "BLUE out of range"];
@@ -1459,6 +1528,7 @@ This file is part of LifeViewer
 		view.customGridMajor = false;
 		view.customTheme = false;
 		view.customThemeValue.fill(-1);
+		this.themeElementSource = [];
 
 		// clear custom colours
 		view.customColours = null;
@@ -1694,19 +1764,19 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the T1 value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= 0) {
 									x = numberValue;
 									if (scriptReader.nextTokenIsNumeric()) {
 										// get the T2 value
-										numberValue = scriptReader.getNextTokenAsNumber() | 0;
+										numberValue = scriptReader.getNextTokenAsInteger();
 										if (numberValue >= x) {
 											y = numberValue;
 											if (scriptReader.nextTokenIsNumeric()) {
 												// get the Fade value
-												numberValue = scriptReader.getNextTokenAsNumber() | 0;
+												numberValue = scriptReader.getNextTokenAsInteger();
 												if (numberValue >= 0 && numberValue <= ((y - x) >> 1)) {
 													currentPolygonT1 = x;
 													currentPolygonT2 = y;
@@ -1972,19 +2042,19 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the T1 value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= 0) {
 									x = numberValue;
 									if (scriptReader.nextTokenIsNumeric()) {
 										// get the T2 value
-										numberValue = scriptReader.getNextTokenAsNumber() | 0;
+										numberValue = scriptReader.getNextTokenAsInteger();
 										if (numberValue >= x) {
 											y = numberValue;
 											if (scriptReader.nextTokenIsNumeric()) {
 												// get the Fade value
-												numberValue = scriptReader.getNextTokenAsNumber() | 0;
+												numberValue = scriptReader.getNextTokenAsInteger();
 												if (numberValue >= 0 && numberValue <= ((y - x) >> 1)) {
 													currentArrowT1 = x;
 													currentArrowT2 = y;
@@ -2316,19 +2386,19 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the T1 value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= 0) {
 									x = numberValue;
 									if (scriptReader.nextTokenIsNumeric()) {
 										// get the T2 value
-										numberValue = scriptReader.getNextTokenAsNumber() | 0;
+										numberValue = scriptReader.getNextTokenAsInteger();
 										if (numberValue >= x) {
 											y = numberValue;
 											if (scriptReader.nextTokenIsNumeric()) {
 												// get the Fade value
-												numberValue = scriptReader.getNextTokenAsNumber() | 0;
+												numberValue = scriptReader.getNextTokenAsInteger();
 												if (numberValue >= 0 && numberValue <= ((y - x) >> 1)) {
 													currentLabelT1 = x;
 													currentLabelT2 = y;
@@ -3185,7 +3255,7 @@ This file is part of LifeViewer
 										isNumeric = true;
 
 										// get the value
-										numberValue = scriptReader.getNextTokenAsNumber() | 0;
+										numberValue = scriptReader.getNextTokenAsInteger();
 
 										// check it is in range
 										if (numberValue >= 0 && numberValue <= 15) {
@@ -3239,7 +3309,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= ViewConstants.minGridPower && numberValue <= ViewConstants.maxGridPower) {
@@ -3305,7 +3375,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= 0 && numberValue <= view.maxHistoryStates) {
@@ -3325,7 +3395,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= 0 && numberValue <= view.maxHistoryStates) {
@@ -3377,7 +3447,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= ViewConstants.minBoldGridInterval && numberValue <= ViewConstants.maxBoldGridInterval) {
@@ -3398,7 +3468,7 @@ This file is part of LifeViewer
 							// read the colour number
 							if (scriptReader.nextTokenIsNumeric()) {
 								// get the value
-								colNum = scriptReader.getNextTokenAsNumber() | 0;
+								colNum = scriptReader.getNextTokenAsInteger();
 
 								// check it is an allowed state colour index
 								numberValue = (view.engine.multiNumStates === -1 ? 2 : view.engine.multiNumStates);
@@ -3426,7 +3496,6 @@ This file is part of LifeViewer
 									if (!view.engine.isLifeHistory) {
 										this.addColourError(scriptReader, scriptErrors, nextToken + " " + Keywords.offColorWord, "not valid for this rule", true);
 										badColour = true;
-										view.customTheme = false;
 									} else {
 										this.readCustomThemeElement(view, scriptReader, scriptErrors, ViewConstants.customThemeBackground, whichColour);
 									}
@@ -3436,7 +3505,6 @@ This file is part of LifeViewer
 									if (!view.engine.isLifeHistory) {
 										this.addColourError(scriptReader, scriptErrors, nextToken + " " + Keywords.onColorWord, "not valid for this rule", true);
 										badColour = true;
-										view.customTheme = false;
 									} else {
 										this.readCustomThemeElement(view, scriptReader, scriptErrors, ViewConstants.customThemeAlive, whichColour);
 									}
@@ -3446,7 +3514,6 @@ This file is part of LifeViewer
 									if (!view.engine.isLifeHistory) {
 										this.addColourError(scriptReader, scriptErrors, nextToken + " " + Keywords.historyColorWord, "not valid for this rule", true);
 										badColour = true;
-										view.customTheme = false;
 									} else {
 										this.readCustomThemeElement(view, scriptReader, scriptErrors, ViewConstants.customThemeDead, whichColour);
 									}
@@ -3457,7 +3524,6 @@ This file is part of LifeViewer
 									if (!view.engine.isLifeHistory) {
 										this.addColourError(scriptReader, scriptErrors, nextToken + " " + Keywords.mark1ColorWord, "not valid for this rule", false);
 										badColour = true;
-										view.customTheme = false;
 									} else {
 										this.decodeRGB(view, scriptReader, scriptErrors, ViewConstants.mark1State, nextToken, false, peekToken);
 									}
@@ -3468,7 +3534,6 @@ This file is part of LifeViewer
 									if (!view.engine.isLifeHistory) {
 										this.addColourError(scriptReader, scriptErrors, nextToken + " " + Keywords.markOffColorWord, "not valid for this rule", false);
 										badColour = true;
-										view.customTheme = false;
 									} else {
 										this.decodeRGB(view, scriptReader, scriptErrors, ViewConstants.markOffState, nextToken, false, peekToken);
 									}
@@ -3479,7 +3544,6 @@ This file is part of LifeViewer
 									if (!view.engine.isLifeHistory) {
 										this.addColourError(scriptReader, scriptErrors, nextToken + " " + Keywords.mark2ColorWord, "not valid for this rule", false);
 										badColour = true;
-										view.customTheme = false;
 									} else {
 										this.decodeRGB(view, scriptReader, scriptErrors, ViewConstants.mark2State, nextToken, false, peekToken);
 									}
@@ -3490,7 +3554,6 @@ This file is part of LifeViewer
 									if (!view.engine.isLifeHistory) {
 										this.addColourError(scriptReader, scriptErrors, nextToken + " " + Keywords.killColorWord, "not valid for this rule", false);
 										badColour = true;
-										view.customTheme = false;
 									} else {
 										this.decodeRGB(view, scriptReader, scriptErrors, ViewConstants.killState, nextToken, false, peekToken);
 									}
@@ -3506,7 +3569,6 @@ This file is part of LifeViewer
 									if (view.engine.isPCA || view.engine.isSuper || view.engine.isExtended || view.engine.isRuleTree || view.engine.isNone) {
 										this.addColourError(scriptReader, scriptErrors, nextToken + " " + Keywords.themeAliveWord, "not valid for this rule", true);
 										badColour = true;
-										view.customTheme = false;
 									} else {
 										this.readCustomThemeElement(view, scriptReader, scriptErrors, ViewConstants.customThemeAlive, whichColour);
 									}
@@ -3517,7 +3579,6 @@ This file is part of LifeViewer
 									if (view.engine.multiNumStates > 2 || view.engine.isNone) {
 										this.addColourError(scriptReader, scriptErrors, nextToken + " " + Keywords.themeAliveRampWord, "not valid for this rule", true);
 										badColour = true;
-										view.customTheme = false;
 									} else {
 										this.readCustomThemeElement(view, scriptReader, scriptErrors, ViewConstants.customThemeAliveRamp, whichColour);
 									}
@@ -3528,7 +3589,6 @@ This file is part of LifeViewer
 									if (view.engine.isRuleTree || view.engine.isSuper || view.engine.isExtended || view.engine.isNone) {
 										this.addColourError(scriptReader, scriptErrors, nextToken + " " + Keywords.themeDeadWord, "not valid for this rule", true);
 										badColour = true;
-										view.customTheme = false;
 									} else {
 										this.readCustomThemeElement(view, scriptReader, scriptErrors, ViewConstants.customThemeDead, whichColour);
 									}
@@ -3539,7 +3599,6 @@ This file is part of LifeViewer
 									if (view.engine.isRuleTree || view.engine.isSuper || view.engine.isExtended || view.engine.isNone) {
 										this.addColourError(scriptReader, scriptErrors, nextToken + " " + Keywords.themeDeadRampWord, "not valid for this rule", true);
 										badColour = true;
-										view.customTheme = false;
 									} else {
 										this.readCustomThemeElement(view, scriptReader, scriptErrors, ViewConstants.customThemeDeadRamp, whichColour);
 									}
@@ -3550,7 +3609,6 @@ This file is part of LifeViewer
 									if (view.engine.multiNumStates <= 2 || view.engine.isPCA || view.engine.isRuleTree || view.engine.isMargolus || view.engine.isSuper || view.engine.isExtended || view.engine.isLifeHistory || view.engine.isNone) {
 										this.addColourError(scriptReader, scriptErrors, nextToken + " " + Keywords.themeDyingWord, "not valid for this rule", true);
 										badColour = true;
-										view.customTheme = false;
 									} else {
 										this.readCustomThemeElement(view, scriptReader, scriptErrors, ViewConstants.customThemeDying, whichColour);
 									}
@@ -3561,7 +3619,6 @@ This file is part of LifeViewer
 									if (view.engine.multiNumStates <= 2 || view.engine.isPCA || view.engine.isRuleTree || view.engine.isMargolus || view.engine.isSuper || view.engine.isExtended || view.engine.isLifeHistory || view.engine.isNone) {
 										this.addColourError(scriptReader, scriptErrors, nextToken + " " + Keywords.themeDyingRampWord, "not valid for this rule", true);
 										badColour = true;
-										view.customTheme = false;
 									} else {
 										this.readCustomThemeElement(view, scriptReader, scriptErrors, ViewConstants.customThemeDyingRamp, whichColour);
 									}
@@ -3630,7 +3687,6 @@ This file is part of LifeViewer
 									} else {
 										this.readCustomThemeElement(view, scriptReader, scriptErrors, ViewConstants.customThemeBounded, whichColour);
 									}
-									view.customTheme = false;
 									break;
 
 								// select
@@ -3749,7 +3805,7 @@ This file is part of LifeViewer
 									}
 
 									// check state names
-									if (peekToken === "dead" && !(view.engine.isNone || view.engine.isRuleTree)) {
+									if (peekToken === "dead" && !(view.engine.isNone || view.engine.isRuleTree || view.engine.isSuper || view.engine.isExtended)) {
 										scriptReader.stepBack();
 										this.readCustomThemeElement(view, scriptReader, scriptErrors, ViewConstants.customThemeDead, whichColour);
 									} else {
@@ -3766,36 +3822,17 @@ This file is part of LifeViewer
 
 										// illegal colour element
 										if (colNum < 0) {
-											if (this.isStateName(peekToken, view)) {
+											if (this.isStateName(peekToken, view) || peekToken === "dead") {
 												scriptErrors[scriptErrors.length] = [nextToken + " " + peekToken, "not valid for this rule"];
-
-												// discard colour definition
-												if (scriptReader.nextTokenIsNumeric()) {
-													scriptReader.getNextTokenAsNumber();
-													if (scriptReader.nextTokenIsNumeric()) {
-														scriptReader.getNextTokenAsNumber();
-														if (scriptReader.nextTokenIsNumeric()) {
-															scriptReader.getNextTokenAsNumber();
-														}
-													}
-												}
 											} else {
 												scriptErrors[scriptErrors.length] = [nextToken + " " + peekToken, "illegal element"];
 
 												// eat the invalid token
 												peekToken = scriptReader.getNextToken();
-
-												// discard colour definition
-												if (scriptReader.nextTokenIsNumeric()) {
-													scriptReader.getNextTokenAsNumber();
-													if (scriptReader.nextTokenIsNumeric()) {
-														scriptReader.getNextTokenAsNumber();
-														if (scriptReader.nextTokenIsNumeric()) {
-															scriptReader.getNextTokenAsNumber();
-														}
-													}
-												}
 											}
+
+											// discard colour definition
+											this.discardColour(scriptReader);
 										}
 									}
 									break;
@@ -3991,7 +4028,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= 0) {
@@ -4123,7 +4160,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue > 0) {
@@ -4286,7 +4323,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue > 0) {
@@ -4358,7 +4395,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue > 0) {
@@ -4460,7 +4497,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= 0 && numberValue <= 359) {
@@ -4498,7 +4535,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= ViewConstants.minLayers && numberValue <= ViewConstants.maxLayers) {
@@ -4574,7 +4611,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber();
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= -view.engine.maxGridSize / 2 && numberValue <= view.engine.maxGridSize / 2) {
@@ -4592,7 +4629,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber();
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= -view.engine.maxGridSize / 2 && numberValue <= view.engine.maxGridSize / 2) {
@@ -4779,7 +4816,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= ViewConstants.minGenSpeed) {
@@ -4886,7 +4923,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= ViewConstants.minThumbSize && numberValue <= ViewConstants.maxThumbSize) {
@@ -4904,7 +4941,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= 0 && numberValue < view.engine.numThemes) {
@@ -5135,7 +5172,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check if is in range
 								if (numberValue >= ViewConstants.minDeleteRadius && numberValue <= ViewConstants.maxDeleteRadius) {
@@ -5232,7 +5269,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= ViewConstants.minRandomWidth && numberValue <= ViewConstants.maxRandomWidth) {
@@ -5249,7 +5286,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= ViewConstants.minRandomHeight && numberValue <= ViewConstants.maxRandomHeight) {
@@ -5266,7 +5303,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= ViewConstants.minRandomFill && numberValue <= ViewConstants.maxRandomFill) {
@@ -5310,7 +5347,7 @@ This file is part of LifeViewer
 									isNumeric = true;
 
 									// get the value
-									numberValue = scriptReader.getNextTokenAsNumber() | 0;
+									numberValue = scriptReader.getNextTokenAsInteger();
 
 									// check it is in range
 									if (numberValue >= 0 && numberValue <= 100) {
@@ -5328,7 +5365,7 @@ This file is part of LifeViewer
 									isNumeric = true;
 
 									// get the value
-									numberValue = scriptReader.getNextTokenAsNumber() | 0;
+									numberValue = scriptReader.getNextTokenAsInteger();
 
 									// check it is in range
 									if (numberValue >= 0 && numberValue <= 100) {
@@ -5346,7 +5383,7 @@ This file is part of LifeViewer
 									isNumeric = true;
 
 									// get the value
-									numberValue = scriptReader.getNextTokenAsNumber() | 0;
+									numberValue = scriptReader.getNextTokenAsInteger();
 
 									// check it is in range
 									if (numberValue >= 0 && numberValue <= 100) {
@@ -5365,7 +5402,7 @@ This file is part of LifeViewer
 										isNumeric = true;
 
 										// get the value
-										numberValue = scriptReader.getNextTokenAsNumber() | 0;
+										numberValue = scriptReader.getNextTokenAsInteger();
 
 										// check it is in range
 										if (numberValue >= 0 && numberValue <= 100) {
@@ -5622,7 +5659,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
 								if (numberValue >= 0) {
@@ -5654,7 +5691,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// if the value is valid for Pro edition and this is Standard then cap it
 								if (!Controller.useWASM && (numberValue > ViewConstants.maxStepSpeed && numberValue <= ViewConstants.wasmMaxStepSpeed)) {
@@ -5732,7 +5769,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// save the requested width if not in popup
 								if (!view.isInPopup) {
@@ -5755,7 +5792,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// save the requested height if not in popup
 								if (!view.isInPopup) {
@@ -5778,7 +5815,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// save the requested popup height
 								if (view.requestedPopupWidth !== -1 && !suppressErrors.popupWidth) {
@@ -5799,7 +5836,7 @@ This file is part of LifeViewer
 								isNumeric = true;
 
 								// get the value
-								numberValue = scriptReader.getNextTokenAsNumber() | 0;
+								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// save the requested popup height if not in popup
 								if (view.requestedPopupHeight !== -1 && !suppressErrors.popupHeight) {
@@ -5878,6 +5915,9 @@ This file is part of LifeViewer
 			if (!view.trackBoxDefined && (view.trackDefined || view.trackLoopDefined)) {
 				// check for track loop
 				if (view.trackLoopDefined) {
+					// remember the period so the loop can follow major grid line interval changes (e.g. a Theme change)
+					view.trackLoopPeriod = trackPeriod;
+
 					// check for major gridlines
 					numberValue = view.engine.gridLineMajor;
 
@@ -6128,6 +6168,9 @@ This file is part of LifeViewer
 			if (currentWaypoint.snowDefined) {
 				view.snowOn = currentWaypoint.snow;
 			}
+
+			// remove custom theme elements that are not used with the final rule and settings
+			this.validateThemeElements(view, scriptErrors);
 
 			// count how many custom colours provided
 			for (i = 0; i < numStates; i += 1) {
