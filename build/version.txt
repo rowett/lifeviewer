@@ -1,3 +1,6 @@
+Build 1395
+- fixed AUTOIDENTIFY starting Identify when it should be disabled
+
 Build 1394
 - fixed RuleTable rules evolving incorrectly or stopping when loaded after another pattern (Pro)
 - fixed RuleLoader Moore lookup rules reading past the edge of the grid (Pro)

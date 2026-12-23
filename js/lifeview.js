@@ -355,7 +355,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1394,
+		/** @const {number} */ versionBuild : 1395,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -8148,7 +8148,7 @@ This file is part of LifeViewer
 		shown = this.engine.isNone || !this.executable;
 		this.randomizeButton.locked = shown || this.engine.isRuleTree;
 		this.randomizePatternButton.locked = shown;
-		this.identifyButton.locked = shown || this.viewOnly || this.engine.HROT.useRandom || (this.engine.boundedGridType !== -1 && (this.engine.boundedGridWidth === 0 || this.engine.boundedGridHeight === 0)) || this.engine.altSpecified || (this.pasteEvery > 0) || this.maxPasteGen >= 0;
+		this.identifyButton.locked = this.identifyNotPossibleReason() !== "";
 		this.lastIdentifyResultsButton.locked = shown || this.viewOnly || this.lastIdentifyType === "Empty" || this.lastIdentifyType === "none" || this.lastIdentifyType === "";
 		this.copyRuleButton.locked = shown;
 		this.copyAsMAPButton.locked = shown || !(this.engine.isRuleTree && this.engine.multiNumStates === 2 && !this.engine.ruleTableB0 && !(this.engine.ruleTableOutput && this.engine.ruleTableNeighbourhood === PatternConstants.ruleTableOneD));
@@ -18734,6 +18734,34 @@ This file is part of LifeViewer
 		});
 	};
 
+	// check whether Identify can be used with the current pattern (for the Identify button, hotkey and AUTOIDENTIFY)
+	// returns the reason if not or an empty string if it can
+	/** @returns {string} */
+	View.prototype.identifyNotPossibleReason = function() {
+		var	/** @type {string} */ result = "";
+
+		if (this.engine.isNone || !this.executable) {
+			result = "not possible with this pattern";
+		} else if (this.viewOnly) {
+			result = "not possible due to " + Keywords.viewOnlyWord;
+		} else if (this.infinitelyBounded()) {
+			result = "not possible with an infinite Bounded Grid dimension";
+		} else if (this.engine.HROT.useRandom) {
+			result = "not possible with probabilistic rules";
+		} else if (this.engine.altSpecified) {
+			// some rules (such as those with B0) are converted to alternating rules
+			if (this.patternRuleName.indexOf("|") !== -1) {
+				result = "not possible with alternating rules";
+			} else {
+				result = "not possible with this rule since it alternates internally";
+			}
+		} else if (this.pasteEvery > 0 || this.maxPasteGen >= 0) {
+			result = "not possible with " + Keywords.pasteWord;
+		}
+
+		return result;
+	};
+
 	// identify button pressed
 	View.prototype.identifyPressed = function(/** @type {View} */ me) {
 		me.identifyAction(me);
@@ -21999,7 +22027,10 @@ This file is part of LifeViewer
 
 	// complete pattern start process
 	View.prototype.completeStart = function(/** @type {Pattern} */ pattern, /** @type {Array} */ args, /** @type {View} */ me) {
-		var	/** @type {number} */ numberValue = 0,
+		var	// reason that AUTOIDENTIFY is not possible
+			/** @type {string} */ notPossible = "",
+
+			/** @type {number} */ numberValue = 0,
 			/** @type {Uint16Array} */ savedHistoryTiles = null,
 			/** @type {Uint16Array} */ historyTiles = null,
 			/** @type {Uint16Array} */ colourTiles = null,
@@ -22789,16 +22820,11 @@ This file is part of LifeViewer
 
 			me.readScript(comments, numberValue);
 
-			// disable autostart and audoidentify if photosensitivity throttling is on
+			// disable autostart if photosensitivity throttling is on
 			if (!me.allowFast) {
 				if (me.autoStart) {
 					me.autoStart = false;
 					me.menuManager.notification.notify("Auto Start Disabled", 15, 300, 15, false);
-				}
-
-				if (me.autoIdentify) {
-					me.autoIdentify = false;
-					me.menuManager.notification.notify("Auto Identify Disabled", 15, 300, 15, false);
 				}
 			}
 
@@ -22970,6 +22996,20 @@ This file is part of LifeViewer
 
 		// update the life rule
 		me.engine.updateLifeRule(me);
+
+		// check whether AUTOIDENTIFY can run (this must be after the rule is updated since that decides if it is alternating)
+		if (me.autoIdentify) {
+			notPossible = me.identifyNotPossibleReason();
+			if (notPossible !== "") {
+				me.autoIdentify = false;
+				me.scriptErrors[me.scriptErrors.length] = [Keywords.autoIdentifyWord, notPossible];
+				me.displayErrors = 1;
+			} else if (!me.allowFast) {
+				// disable if photosensitivity throttling is on
+				me.autoIdentify = false;
+				me.menuManager.notification.notify("Auto Identify Disabled", 15, 300, 15, false);
+			}
+		}
 
 		// create RuleLoader lookup if available and pattern is valid
 		if (me.engine.ruleLoaderLookupAvailable() && me.engine.ruleLoaderLookupEnabled) {
@@ -23593,10 +23633,7 @@ This file is part of LifeViewer
 
 		// check whether autoidentify required
 		if (me.autoIdentify && !me.thumbLaunch) {
-			// disable if there are pastes
-			if (!(me.maxPasteGen >= 0 || me.pasteEvery > 0)) {
-				me.identifyPressed(me);
-			}
+			me.identifyPressed(me);
 		}
 
 		// set the pause button

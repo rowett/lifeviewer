@@ -6237,14 +6237,6 @@ This file is part of LifeViewer
 				// create the error message
 				notPossibleError = "not possible due to " + Keywords.viewOnlyWord;
 
-				// autoidentify not possible if playback disabled
-				if (view.autoIdentify) {
-					scriptErrors[scriptErrors.length] = [Keywords.autoIdentifyWord, notPossibleError];
-
-					// disable autoidentify
-					view.autoIdentify = false;
-				}
-
 				// autostart not possible if playback disabled
 				if (view.autoStart) {
 					scriptErrors[scriptErrors.length] = [Keywords.autoStartWord, notPossibleError];
