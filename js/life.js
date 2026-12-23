@@ -16501,6 +16501,9 @@ This file is part of LifeViewer
 			/** @type {number} */ newTopY = 0,
 			/** @type {number} */ newRightX = 0;
 
+		// the tile grids are rebuilt outside the iterator
+		this.invalidateSkip();
+
 		if (Controller.useWASM && Controller.wasmEnableResetBoxes && this.view.wasmEnabled) {
 			if (this.multiNumStates === -1 && this.overlayGrid === null) {
 				if ((this.counter & 1) !== 0) {
@@ -36090,12 +36093,13 @@ This file is part of LifeViewer
 	// skipDirty: 2 * tiles uint16 (two maps of per-tile row masks used alternately by generation parity)
 	// skipState: 8 header words, 3 words per tile, 17 words per 16 tile group, 8 words per tile (row alive cache),
 	// 2 x 8 words per tile (two maps of per-row cell masks, by generation parity; an empty mask means the whole row),
-	// 4 words per tile (each tile's contribution to its group: population, occupancy, next tile bits)
+	// 4 words per tile (each tile's contribution to its group: population, occupancy, next tile bits),
+	// 2 x 2 words per tile row (two maps by generation parity: a bit for each 16 tile group with any marked tile)
 	// returns the byte offset of the state buffer
 	/** @returns {number} */
 	Life.prototype.setupRuleTreeVNSkip = function() {
 		var	/** @type {number} */ numTiles = this.tileRows * this.tileCols,
-			/** @type {number} */ stateSize = 8 + 31 * numTiles + 17 * this.tileGrid.whole.length,
+			/** @type {number} */ stateSize = 8 + 31 * numTiles + 17 * this.tileGrid.whole.length + 4 * this.tileRows,
 			/** @type {Array<Object>} */ rules = this.ruleTreeVNSkipRules;
 
 		// allocate the buffers if needed or the tile grid size changed
@@ -36161,6 +36165,7 @@ This file is part of LifeViewer
 			/** @type {Uint32Array} */ stateVN = null,
 			/** @type {Uint16Array} */ masksVN = null,
 			/** @type {number} */ maskBase = 0,
+			/** @type {number} */ groupBase = 0,
 			/** @type {number} */ tileCols = this.tileCols,
 			/** @type {number} */ numTiles = this.tileRows * tileCols,
 			/** @type {number} */ base = 0,
@@ -36185,9 +36190,20 @@ This file is part of LifeViewer
 			stateVN = this.ruleTreeVNSkipState;
 			masksVN = new Uint16Array(stateVN.buffer, stateVN.byteOffset, stateVN.length * 2);
 			maskBase = 2 * (8 + 3 * numTiles + 17 * this.tileGrid.whole.length) + 16 * numTiles + (this.counter & 1) * 16 * numTiles;
+			groupBase = 8 + 31 * numTiles + 17 * this.tileGrid.whole.length + (this.counter & 1) * 2 * this.tileRows;
 			for (ty = y0; ty <= y1; ty += 1) {
 				dirtyVN.fill(0xffff, base + ty * tileCols + x0, base + ty * tileCols + x1 + 1);
 				masksVN.fill(0, maskBase + 16 * (ty * tileCols + x0), maskBase + 16 * (ty * tileCols + x1 + 1));
+
+				// mark the groups containing the tiles (the iterator only looks at marked groups)
+				for (tx = x0 >> 4; tx <= x1 >> 4; tx += 1) {
+					stateVN[groupBase + 2 * ty + (tx >> 5)] |= 1 << (tx & 31);
+				}
+			}
+
+			// the tile grids may have been changed too so make the iterator check them again (see SKIP_STABLE in iterator.c)
+			if (stateVN[8] > 8) {
+				stateVN[8] = 8;
 			}
 		}
 
