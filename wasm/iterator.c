@@ -7609,8 +7609,8 @@ void nextGenerationRuleLoaderMooreLookup1(
 						const uint32_t y = bottomY + r;
 						const uint8_t *const r1 = grid + y * colourGridWidth + leftX;
 						const uint8_t *const r0 = (y > 0) ? r1 - colourGridWidth : blankColourRow + leftX;
-						// (the row below is read unconditionally, as the plain kernel does)
-						const uint8_t *const r2 = r1 + colourGridWidth;
+						// (the row below the last row of the grid is the blank row)
+						const uint8_t *const r2 = (y < height - 1) ? r1 + colourGridWidth : blankColourRow + leftX;
 						uint8_t *const nr = nextGrid + y * colourGridWidth + leftX;
 						uint32_t cm = cmTile[r], rowChg = 0, wholeRow = 1;
 
@@ -8689,8 +8689,8 @@ void nextGenerationRuleLoaderMooreLookup2(
 						const uint32_t y = bottomY + r;
 						const uint8_t *const r1 = grid + y * colourGridWidth + leftX;
 						const uint8_t *const r0 = (y > 0) ? r1 - colourGridWidth : blankColourRow + leftX;
-						// (the row below is read unconditionally, as the plain kernel does)
-						const uint8_t *const r2 = r1 + colourGridWidth;
+						// (the row below the last row of the grid is the blank row)
+						const uint8_t *const r2 = (y < height - 1) ? r1 + colourGridWidth : blankColourRow + leftX;
 						uint8_t *const nr = nextGrid + y * colourGridWidth + leftX;
 						uint32_t cm = cmTile[r], rowChg = 0, wholeRow = 1;
 
@@ -9783,8 +9783,8 @@ void nextGenerationRuleLoaderMooreLookup3(
 						const uint32_t y = bottomY + r;
 						const uint8_t *const r1 = grid + y * colourGridWidth + leftX;
 						const uint8_t *const r0 = (y > 0) ? r1 - colourGridWidth : blankColourRow + leftX;
-						// (the row below is read unconditionally, as the plain kernel does)
-						const uint8_t *const r2 = r1 + colourGridWidth;
+						// (the row below the last row of the grid is the blank row)
+						const uint8_t *const r2 = (y < height - 1) ? r1 + colourGridWidth : blankColourRow + leftX;
 						uint8_t *const nr = nextGrid + y * colourGridWidth + leftX;
 						uint32_t cm = cmTile[r], rowChg = 0, wholeRow = 1;
 

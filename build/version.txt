@@ -1,3 +1,6 @@
+Build 1394
+- fixed an issue with the RuleTree iterator (Pro)
+
 Build 1393
 - added Hexagonal editing
 	- drag to select a rectangle on screen rather than a parallelogram

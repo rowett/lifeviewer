@@ -239,9 +239,9 @@ This file is part of LifeViewer
 					ruleB: localRuleB, colours: pattern.ruleTreeColours, icons: pattern.ruleTableIcons,
 					names: pattern.ruleTableNames, isHex: pattern.ruleTreeIsHex, b0: ruleTableB0};
 			} else {
-				// add @TABLE
+				// add @TABLE with a local copy of the outputs since the pattern's copy is on the WASM heap which can be reset
 				this.rules[l] = {name: name, isTree: false, states: pattern.ruleTableStates, neighbourhood: pattern.ruleTableNeighbourhood,
-					compressed: pattern.ruleTableCompressedRules, output: pattern.ruleTableOutput,
+					compressed: pattern.ruleTableCompressedRules, output: Array.from(pattern.ruleTableOutput),
 					LUT: pattern.ruleTableLUT, colours: pattern.ruleTreeColours, dups: pattern.ruleTableDups,
 					icons: pattern.ruleTableIcons, names: pattern.ruleTableNames, b0: ruleTableB0};
 			}
@@ -260,6 +260,8 @@ This file is part of LifeViewer
 	// populate a pattern from the rule cache
 	RuleTreeCache.loadIfExists = function(/** @type {Pattern} */ pattern) {
 		var	/** @type {number} */ i = 0,
+			/** @type {number} */ j = 0,
+			/** @type {number} */ k = 0,
 			/** @type {number} */ l = this.rules.length,
 			record = null,
 			/** @type {boolean} */ found = false,
@@ -284,11 +286,12 @@ This file is part of LifeViewer
 			// clear pattern record first
 			pattern.ruleTableOutput = null;
 
+			if (pattern.allocator === null) {
+				pattern.allocator = WASM.allocator
+			}
+
 			// load retrieved record
 			if (record.isTree) {
-				if (pattern.allocator === null) {
-					pattern.allocator = WASM.allocator
-				}
 				pattern.ruleTreeStates = record.states;
 				pattern.ruleTreeNeighbours = record.neighbours;
 				pattern.ruleTreeNodes = record.nodes;
@@ -309,8 +312,29 @@ This file is part of LifeViewer
 				pattern.ruleTableStates = record.states;
 				pattern.ruleTableNeighbourhood = record.neighbourhood;
 				pattern.ruleTableCompressedRules = record.compressed;
-				pattern.ruleTableOutput = record.output;
 				pattern.ruleTableLUT = record.LUT;
+
+				// allocate the flattened LUT
+				if (Controller.useWASM) {
+					k = 0;
+					for (i = 0; i < record.LUT.length; i += 1) {
+						for (j = 0; j < record.LUT[i].length; j += 1) {
+							k += record.LUT[i][j].length;
+						}
+					}
+					pattern.flatRuleTableLUT = /** @type {!Uint32Array} */ (pattern.allocator.allocate(Type.Uint32, k, "Life.ruleTableLUT", Controller.useWASM));
+					k = 0;
+					for (i = 0; i < record.LUT.length; i += 1) {
+						for (j = 0; j < record.LUT[i].length; j += 1) {
+							pattern.flatRuleTableLUT.set(record.LUT[i][j], k);
+							k += record.LUT[i][j].length;
+						}
+					}
+				}
+
+				// allocate the outputs
+				pattern.ruleTableOutput = /** @type {!Uint8Array} */ (pattern.allocator.allocate(Type.Uint8, record.output.length, "Life.ruleTableOutput", Controller.useWASM));
+				pattern.ruleTableOutput.set(record.output);
 				pattern.ruleTableDups = record.dups;
 				if (pattern.ruleTableNeighbourhood === PatternConstants.ruleTableHex) {
 					pattern.isHex = true;

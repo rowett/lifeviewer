@@ -36142,6 +36142,17 @@ This file is part of LifeViewer
 		}
 	};
 
+	// release the skip buffers: must be called when the allocator is reset since the buffers are only reallocated if their size
+	// changes, so they would otherwise overlap whatever is allocated next (invalidateSkip() would then write into it)
+	Life.prototype.releaseSkip = function() {
+		this.ruleTreeSkipDirty = null;
+		this.ruleTreeSkipState = null;
+		this.ruleTreeSkipRules = [];
+		this.ruleTreeVNSkipDirty = null;
+		this.ruleTreeVNSkipState = null;
+		this.ruleTreeVNSkipRules = [];
+	};
+
 	// mark the tiles that contain or are next to the given cell rectangle (inclusive) to be processed next generation
 	// cheaper than invalidateSkip() for changes made every generation to a small part of the grid (bounded grid edges)
 	Life.prototype.markSkipTiles = function(/** @type {number} */ leftX, /** @type {number} */ bottomY, /** @type {number} */ rightX, /** @type {number} */ topY) {

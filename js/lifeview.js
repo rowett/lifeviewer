@@ -355,7 +355,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1393,
+		/** @const {number} */ versionBuild : 1394,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -24185,6 +24185,9 @@ This file is part of LifeViewer
 
 				// reset the allocator
 				viewer.engine.allocator.reset(viewer.wasmResetPoint);
+
+				// drop the skip buffers since their memory will be reused
+				viewer.engine.releaseSkip();
 
 				// reset the viewer
 				viewer.viewStart(viewer);
