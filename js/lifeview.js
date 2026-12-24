@@ -355,7 +355,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1395,
+		/** @const {number} */ versionBuild : 1396,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -5505,11 +5505,14 @@ This file is part of LifeViewer
 	// states range
 	/** @returns {Array} */
 	View.prototype.viewStatesRange = function(/** @type {Array} */ newValue, /** @type {boolean} */ change, /** @type {View} */ me) {
-		var	/** @type {Array} */ result = newValue;
+		var	/** @type {Array} */ result = newValue,
+			/** @type {number} */ maxStart = 0;
 
 		// check if changing
 		if (change) {
-			me.startState = ((me.engine.multiNumStates - me.maxDisplayStates) * newValue[0]) | 0;
+			// give each start state an equal share of the slider so the last one doesn't need the slider to be exactly at the end
+			maxStart = Math.max(me.engine.multiNumStates - me.maxDisplayStates, 0);
+			me.startState = Math.min(((maxStart + 1) * newValue[0]) | 0, maxStart);
 		}
 		result[1] = "";
 		if (me.startState > 0) {
@@ -8245,7 +8248,7 @@ This file is part of LifeViewer
 		this.helpAliasesButton.deleted = showTopicButtons;
 		this.helpMemoryButton.deleted = showTopicButtons;
 		this.helpCommentsButton.deleted = showTopicButtons;
-		this.helpAnnotationsButton.deleted = showTopicButtons || (this.waypointManager.numAnnotations() === 0);
+		this.helpAnnotationsButton.deleted = showTopicButtons || (this.waypointManager.numAnnotationsAndWatches() === 0);
 
 		// help sections
 		this.sectionsButton.deleted = (!(this.displayHelp && (this.helpTopic !== ViewConstants.welcomeTopic))) || this.showSections;
@@ -8620,6 +8623,9 @@ This file is part of LifeViewer
 
 		// save population data
 		this.engine.savePopulationData();
+
+		// add to the watch log if a line is due
+		this.waypointManager.updateWatchLog(this);
 
 		// if nothing alive now then restore last bounding box (keeping any area pasted this generation
 		// since pastes can leave history cells that still need to be processed)
@@ -19298,6 +19304,9 @@ This file is part of LifeViewer
 
 			this.engine.saveSnapshotIfNeeded(this);
 			this.pasteRLEList();
+
+			// add to the watch log if a line is due
+			this.waypointManager.updateWatchLog(this);
 		}
 
 		// restore the elapsed time
@@ -19597,6 +19606,20 @@ This file is part of LifeViewer
 		me.copyToClipboard(me, string);
 	};
 
+	// copy the watch log to the clipboard
+	View.prototype.copyWatchLog = function(/** @type {View} */ me) {
+		var	/** @type {Array<string>} */ lines = me.waypointManager.watchLogLines;
+
+		if (me.waypointManager.watchLogEvery === 0) {
+			me.menuManager.notification.notify("No " + Keywords.watchLogWord + " defined", 15, 120, 15, true);
+		} else if (lines.length === 0) {
+			me.menuManager.notification.notify("Watch log is empty", 15, 120, 15, true);
+		} else {
+			me.copyToClipboard(me, lines.join("\n") + "\n");
+			me.menuManager.notification.notify("Copied watch log to clipboard (" + lines.length + (lines.length === 1 ? " line)" : " lines)"), 15, 180, 15, true);
+		}
+	};
+
 	// save the current rle to the source document node
 	View.prototype.saveCurrentRLE = function(/** @type {View} */ me) {
 		// don't use alias names since it makes it less compatible with other CA simulators
@@ -19771,7 +19794,7 @@ This file is part of LifeViewer
 				this.helpColoursButton.setPosition(Menu.north, 0, y);
 				this.helpAliasesButton.setPosition(Menu.northEast, -160, y);
 				y += inc;
-				if (this.waypointManager.numAnnotations() > 0) {
+				if (this.waypointManager.numAnnotationsAndWatches() > 0) {
 					this.helpMemoryButton.setPosition(Menu.northWest, 10, 150);
 					this.helpCommentsButton.setPosition(Menu.north, 0, 150);
 					this.helpAnnotationsButton.setPosition(Menu.northEast, -160, 150);
@@ -19785,12 +19808,12 @@ This file is part of LifeViewer
 				this.helpMemoryButton.setPosition(Menu.northEast, -160, y);
 				y += inc;
 				this.helpCommentsButton.setPosition(Menu.northWest, 10, y);
-				if (this.waypointManager.numAnnotations() > 0) {
+				if (this.waypointManager.numAnnotationsAndWatches() > 0) {
 					this.helpAnnotationsButton.setPosition(Menu.north, 0, y);
 				}
 			}
 		} else {
-			if (this.waypointManager.numAnnotations() > 0) {
+			if (this.waypointManager.numAnnotationsAndWatches() > 0) {
 				y = -200;
 			} else {
 				y = -175;

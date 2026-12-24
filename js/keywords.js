@@ -272,6 +272,18 @@ This file is part of LifeViewer
 		// divisor for the #Q label variable (generation divided by this, rounded down)
 		/** @const {string} */ tDivWord : "TDIV",
 
+		// define a named value read from cells, for the #(name) label variable
+		/** @const {string} */ watchWord : "WATCH",
+
+		// cell states that count as 1 in the following WATCH commands
+		/** @const {string} */ watchOnWord : "WATCHON",
+
+		// define names for the values of a watch
+		/** @const {string} */ watchNamesWord : "WATCHNAMES",
+
+		// log a line of text with watch values at regular generations
+		/** @const {string} */ watchLogWord : "WATCHLOG",
+
 		// label left alignment
 		/** @const {string} */ labelAlignLeftWord : "LEFT",
 

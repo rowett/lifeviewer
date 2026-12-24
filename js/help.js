@@ -638,6 +638,9 @@ This file is part of LifeViewer
 			/** @type {string} */ itemName = "",
 			/** @type {Array} */ colour = [],
 
+			/** @type {number} */ value = 0,
+			/** @type {Watch} */ watch = null,
+
 			// section number
 			/** @type {number} */ sectionNum = 0,
 
@@ -706,6 +709,25 @@ This file is part of LifeViewer
 			colour = this.colourFromRGBString(view.waypointManager.polygonColour(i));
 			this.renderColourBox(view, colour[0], colour[1], colour[2], ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
 			y = this.renderHelpLine(view, "Colour", this.rgbString(colour[0], colour[1], colour[2]), ctx, x, y, height, helpLine);
+		}
+		y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
+
+		view.helpSections[sectionNum] = [view.lineNo, "Watches"];
+		sectionNum += 1;
+		y = this.renderHelpLine(view, "", "Watches:", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "Number", view.waypointManager.numWatches(), ctx, x, y, height, helpLine);
+		for (i = 0; i < view.waypointManager.numWatches(); i += 1) {
+			watch = view.waypointManager.watchList[i];
+			value = watch.getValue(view);
+			y = this.renderHelpLine(view, watch.name, watch.asString(value, "D") + " (hex " + watch.asString(value, "X") + ")", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, " ", watch.asString(value, "B") + " (" + watch.numBits() + (watch.numBits() === 1 ? " bit)" : " bits)"), ctx, x, y, height, helpLine);
+			if (watch.valueNames[value] !== undefined) {
+				y = this.renderHelpLine(view, " ", watch.valueNames[value], ctx, x, y, height, helpLine);
+			}
+		}
+		if (view.waypointManager.watchLogEvery !== 0) {
+			y = this.renderHelpLine(view, "Log", "every " + view.waypointManager.watchLogEvery + " offset " + view.waypointManager.watchLogOffset, ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, "Lines", view.waypointManager.watchLogLines.length, ctx, x, y, height, helpLine);
 		}
 	};
 
@@ -1000,6 +1022,9 @@ This file is part of LifeViewer
 		if (view.engine.isRuleTree && view.engine.multiNumStates === 2) {
 			y = this.renderHelpLine(view, view.altKeyText + " M", "copy rule definition as MAP", ctx, x, y, height, helpLine);
 		}
+		if (view.waypointManager.watchLogEvery !== 0) {
+			y = this.renderHelpLine(view, view.altKeyText + " Q", "copy watch log", ctx, x, y, height, helpLine);
+		}
 		y = this.renderHelpLine(view, "K", "copy camera position", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "Shift K", "copy camera position and view", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
@@ -1153,6 +1178,7 @@ This file is part of LifeViewer
 		y = this.renderHelpLine(view, " " + Keywords.variablePrefixSymbol + "P", "current population (Labels)", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, " " + Keywords.variablePrefixSymbol + "F", "current births (Labels)", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, " " + Keywords.variablePrefixSymbol + "E", "current deaths (Labels)", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " " + WaypointConstants.watchPrefix + "NAME)", Keywords.watchWord + " value (Labels, see Watch)", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, " " + Keywords.variablePrefixSymbol + "0..9", "saved timing as average fps", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, " " + Keywords.variablePrefixSymbol + Keywords.variablePrefixSymbol, Keywords.variablePrefixSymbol + " symbol", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
@@ -1281,6 +1307,46 @@ This file is part of LifeViewer
 		y = this.renderHelpLine(view, Keywords.polyZoomRangeWord + " MINZOOM MAXZOOM|" + Keywords.offWord, "polygon zoom visilibility", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.polyTrackWord + " DX DY|" + Keywords.fixedWord, "polygon move per generation", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.polyShadowWord + " (" + Keywords.offWord + ")", "turn polygon shadow on or off", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
+
+		view.helpSections[sectionNum] = [view.lineNo, "Watch"];
+		sectionNum += 1;
+		y = this.renderHelpLine(view, "", "Watch:", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "", "Read values from cells to show in Labels or write to a log", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, Keywords.watchWord + " NAME", "define named value from cells", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " (X Y|" + Keywords.onColorWord + "|" + Keywords.offWord + ")+", "... cell or fixed 1 or 0 for each bit", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " ", "... lowest bit first, up to " + WaypointConstants.maxWatchBits + " bits", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, Keywords.watchOnWord + " <0..255>+|" + Keywords.offWord, "cell states that are 1 in the next watches", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " ", "... default is every state except 0", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, Keywords.watchNamesWord + " NAME", "define names for the values of a watch", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " (<0.." + WaypointConstants.maxWatchName + ">)", "... first value, or continue from last", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " (" + Keywords.stringDelimiter + "<string>" + Keywords.stringDelimiter + ")+", "... name for each value in turn", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, Keywords.watchLogWord + " <1..>", "add line to log every number of generations", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " (<0..>)", "... at generation offset", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " " + Keywords.stringDelimiter + "<string>" + Keywords.stringDelimiter, "... text for each line", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, view.altKeyText + " Q", "copy log to clipboard", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "", "Watch values in Labels and log text:", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " " + WaypointConstants.watchPrefix + "NAME)", "decimal", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " " + WaypointConstants.watchPrefix + "NAME:X)", "hex, or X4 for at least 4 digits", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " " + WaypointConstants.watchPrefix + "NAME:B)", "binary, or B8 for at least 8 digits", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " " + WaypointConstants.watchPrefix + "NAME:F=ABC)", "flags, C is lowest bit, upper case if 1", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " " + WaypointConstants.watchPrefix + "NAME:N)", "name, or hex if value has no name", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "", "Log text can also contain:", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " " + Keywords.variablePrefixSymbol + "G", "generation", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " " + Keywords.variablePrefixSymbol + "Q", "generation / " + Keywords.tDivWord, ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " " + Keywords.variablePrefixSymbol + "P", "population", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " \\t", "tab", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, " \\n", "new line", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "", "Example:", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "", Keywords.watchOnWord + " 1 3", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "", Keywords.watchWord + " A 10 5 12 5 14 5 16 5", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "", Keywords.watchNamesWord + " A 0 " + Keywords.stringDelimiter + "zero" + Keywords.stringDelimiter + " " + Keywords.stringDelimiter + "one" + Keywords.stringDelimiter + " " + Keywords.stringDelimiter + "two" + Keywords.stringDelimiter, ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "", Keywords.labelWord + " 0 -5 8 " + Keywords.stringDelimiter + "A = " + WaypointConstants.watchPrefix + "A:X) " + WaypointConstants.watchPrefix + "A:N)" + Keywords.stringDelimiter, ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "", Keywords.watchLogWord + " 100 " + Keywords.stringDelimiter + Keywords.variablePrefixSymbol + "G " + WaypointConstants.watchPrefix + "A:B)" + Keywords.stringDelimiter, ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
 
 		view.helpSections[sectionNum] = [view.lineNo, "Display"];

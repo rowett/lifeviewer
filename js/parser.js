@@ -115,6 +115,10 @@ This file is part of LifeViewer
 			case Keywords.labelViewWord:
 			case Keywords.labelAlignWord:
 			case Keywords.tDivWord:
+			case Keywords.watchWord:
+			case Keywords.watchOnWord:
+			case Keywords.watchNamesWord:
+			case Keywords.watchLogWord:
 			case Keywords.labelShadowWord:
 			case Keywords.noHistoryWord:
 			case Keywords.noReportWord:
@@ -798,6 +802,236 @@ This file is part of LifeViewer
 		}
 	};
 
+	// return the default cell states that count as 1 for watches: every state except 0
+	/** @returns {Uint8Array} */
+	ScriptParser.defaultWatchStates = function() {
+		var	/** @type {Uint8Array} */ result = new Uint8Array(256);
+
+		result.fill(1, 1);
+
+		return result;
+	};
+
+	// read a watch: a name and then for each bit (lowest first) the X and Y of a cell, or ON or OFF for a fixed value
+	ScriptParser.readWatch = function(/** @type {View} */ view, /** @type {Script} */ scriptReader, /** @type {Array} */ scriptErrors, /** @type {Uint8Array} */ onStates) {
+		var	/** @type {string} */ name = scriptReader.peekAtNextToken(),
+			/** @type {string} */ token = "",
+			/** @type {string} */ error = "",
+			/** @type {Watch} */ watch = null,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0,
+			/** @type {number} */ limit = view.engine.maxGridSize,
+			/** @type {boolean} */ more = true;
+
+		// check the name (the cells are still read if it is invalid so they do not cause more errors)
+		if (!(/^[A-Za-z_][A-Za-z0-9_]*$/).test(name)) {
+			error = "invalid name";
+		}
+		scriptReader.getNextToken();
+		watch = new Watch(name, onStates);
+
+		// read each bit
+		while (more) {
+			token = scriptReader.peekAtNextToken();
+			if (token === Keywords.onColorWord || token === Keywords.offWord) {
+				scriptReader.getNextToken();
+				watch.addFixed(token === Keywords.onColorWord ? 1 : 0);
+			} else if (scriptReader.nextTokenIsNumeric()) {
+				x = scriptReader.getNextTokenAsNumber();
+				if (scriptReader.nextTokenIsNumeric()) {
+					y = scriptReader.getNextTokenAsNumber();
+					if (error === "" && (x !== Math.floor(x) || y !== Math.floor(y) || x < -limit || x >= 2 * limit || y < -limit || y >= 2 * limit)) {
+						error = "invalid coordinates " + x + " " + y;
+					}
+					watch.addCell(x, y);
+				} else {
+					if (error === "") {
+						error = "missing number pair";
+					}
+					more = false;
+				}
+			} else {
+				more = false;
+			}
+		}
+
+		// check the definition
+		if (error === "") {
+			if (watch.numBits() === 0) {
+				error = "missing cells";
+			} else if (watch.numBits() > WaypointConstants.maxWatchBits) {
+				error = "maximum number of cells is " + WaypointConstants.maxWatchBits;
+			} else if (view.waypointManager.findWatch(name) !== null) {
+				error = "already defined";
+			}
+		}
+
+		// add the watch if valid
+		if (error === "") {
+			view.waypointManager.addWatch(watch);
+		} else {
+			scriptErrors[scriptErrors.length] = [Keywords.watchWord + " " + name, error];
+		}
+	};
+
+	// read a string in quotes (null if the next token does not start one or it is not finished)
+	/** @returns {string|null} */
+	ScriptParser.readQuotedString = function(/** @type {Script} */ scriptReader) {
+		var	/** @type {string} */ token = scriptReader.peekAtNextToken(),
+			/** @type {string} */ result = "";
+
+		if (token[0] !== Keywords.stringDelimiter) {
+			return null;
+		}
+
+		// add tokens until one ends with a quote (a quote alone starts the string)
+		result = scriptReader.getNextToken().substring(1);
+		while (result[result.length - 1] !== Keywords.stringDelimiter) {
+			token = scriptReader.getNextToken();
+			if (token === "") {
+				return null;
+			}
+			result += " " + token;
+		}
+
+		return result.substring(0, result.length - 1);
+	};
+
+	// read names for the values of a watch: the watch name, an optional first value and then a string for each value
+	// without a first value the names continue from the last one defined
+	ScriptParser.readWatchNames = function(/** @type {View} */ view, /** @type {Script} */ scriptReader, /** @type {Array} */ scriptErrors) {
+		var	/** @type {string} */ name = scriptReader.getNextToken(),
+			/** @type {Watch} */ watch = view.waypointManager.findWatch(name),
+			/** @type {Array<string>} */ valueNames = [],
+			/** @type {string|null} */ text = "",
+			/** @type {string} */ error = "",
+			/** @type {number} */ value = 0,
+			/** @type {number} */ count = 0;
+
+		if (watch === null) {
+			// the names are still read so they do not cause more errors
+			error = Keywords.watchWord + " not defined";
+		} else {
+			valueNames = watch.valueNames;
+		}
+
+		// read the optional first value
+		value = valueNames.length;
+		if (scriptReader.nextTokenIsNumeric()) {
+			value = scriptReader.getNextTokenAsNumber();
+			if (error === "" && (value < 0 || value > WaypointConstants.maxWatchName || value !== Math.floor(value))) {
+				error = "invalid value " + value;
+			}
+		}
+
+		// read the names
+		while (scriptReader.peekAtNextToken()[0] === Keywords.stringDelimiter) {
+			text = this.readQuotedString(scriptReader);
+			if (text === null) {
+				if (error === "") {
+					error = "unterminated string";
+				}
+				break;
+			}
+			if (error === "") {
+				if (value > WaypointConstants.maxWatchName) {
+					error = "too many names";
+				} else {
+					valueNames[value] = text;
+				}
+			}
+			value += 1;
+			count += 1;
+		}
+
+		if (error === "" && count === 0) {
+			error = "missing names";
+		}
+		if (error !== "") {
+			scriptErrors[scriptErrors.length] = [Keywords.watchNamesWord + " " + name, error];
+		}
+	};
+
+	// read the watch log definition: generations between lines, an optional offset and the text for each line
+	ScriptParser.readWatchLog = function(/** @type {View} */ view, /** @type {Script} */ scriptReader, /** @type {Array} */ scriptErrors) {
+		var	/** @type {number} */ every = 0,
+			/** @type {number} */ offset = 0,
+			/** @type {string|null} */ text = null,
+			/** @type {string} */ error = "";
+
+		// read the generations
+		if (scriptReader.nextTokenIsNumeric()) {
+			every = scriptReader.getNextTokenAsNumber();
+			if (every < 1 || every > ViewConstants.maxTDiv || every !== Math.floor(every)) {
+				error = "invalid generations " + every;
+			}
+			if (scriptReader.nextTokenIsNumeric()) {
+				offset = scriptReader.getNextTokenAsNumber();
+				if (error === "" && (offset < 0 || offset >= every || offset !== Math.floor(offset))) {
+					error = "invalid offset " + offset;
+				}
+			}
+		} else {
+			error = "missing generations";
+		}
+
+		// read the text
+		if (scriptReader.peekAtNextToken()[0] === Keywords.stringDelimiter) {
+			text = this.readQuotedString(scriptReader);
+			if (text === null && error === "") {
+				error = "unterminated string";
+			}
+		} else if (error === "") {
+			error = "missing string";
+		}
+
+		// check if already defined
+		if (error === "" && view.waypointManager.watchLogEvery !== 0) {
+			error = "already defined";
+		}
+
+		if (error === "" && text !== null) {
+			// allow tabs and new lines in the text
+			text = this.substituteVariables(view, text).split("\\t").join("\t").split("\\n").join("\n");
+			view.waypointManager.setWatchLog(every, offset, text);
+		} else {
+			scriptErrors[scriptErrors.length] = [Keywords.watchLogWord, error];
+		}
+	};
+
+	// check that each watch used in a label or the log is defined and has a valid format (if the script defines any)
+	ScriptParser.validateWatches = function(/** @type {View} */ view, /** @type {Array} */ scriptErrors) {
+		var	/** @type {WaypointManager} */ manager = view.waypointManager,
+			/** @type {Array<string>} */ found = null,
+			/** @type {Array<string>} */ parts = null,
+			/** @type {Watch} */ watch = null,
+			/** @type {string} */ message = "",
+			/** @type {number} */ i = 0,
+			/** @type {number} */ j = 0;
+
+		if (manager.numWatches() === 0) {
+			return;
+		}
+
+		// check each label and then the log
+		for (i = 0; i <= manager.numLabels(); i += 1) {
+			message = (i < manager.numLabels()) ? manager.labelList[i].message : manager.watchLogText;
+			found = message.match(/#\([^)]*\)/g);
+			if (found !== null) {
+				for (j = 0; j < found.length; j += 1) {
+					// split the name and format at the first colon
+					parts = found[j].substring(2, found[j].length - 1).split(":");
+					watch = manager.findWatch(parts[0]);
+					if (watch === null) {
+						scriptErrors[scriptErrors.length] = [found[j], Keywords.watchWord + " not defined"];
+					} else if (!watch.isValidFormat(parts.slice(1).join(":"))) {
+						scriptErrors[scriptErrors.length] = [found[j], "invalid format"];
+					}
+				}
+			}
+		}
+	};
+
 	// raise theme overwrite error
 	ScriptParser.raiseThemeError = function(/** @type {View} */ view, /** @type {Array} */ scriptErrors, /** @type {number} */ newTheme, /** @type {number} */ currentTheme) {
 		var	/** @type {string} */ errorSource = Keywords.themeWord + " ",
@@ -1452,6 +1686,10 @@ This file is part of LifeViewer
 
 			// current label text justification
 			/** @type {number} */ currentLabelJustification = ViewConstants.labelMiddle,
+
+			// cell states that count as 1 for watches
+			/** @type {Uint8Array} */ currentWatchOn = this.defaultWatchStates(),
+			/** @type {Uint8Array} */ watchStates = null,
 
 			// whether reading label
 			/** @type {boolean} */ readingLabel = false,
@@ -2351,6 +2589,51 @@ This file is part of LifeViewer
 									itemValid = true;
 								}
 							}
+							break;
+
+						// cell states that count as 1 for the following watches
+						case Keywords.watchOnWord:
+							if (scriptReader.peekAtNextToken() === Keywords.offWord) {
+								// back to the default
+								scriptReader.getNextToken();
+								currentWatchOn = this.defaultWatchStates();
+								itemValid = true;
+							} else {
+								watchStates = new Uint8Array(256);
+								itemValid = scriptReader.nextTokenIsNumeric();
+								while (itemValid && scriptReader.nextTokenIsNumeric()) {
+									isNumeric = true;
+
+									// get the state and check it is a whole number in range
+									numberValue = scriptReader.getNextTokenAsNumber();
+									if (numberValue >= 0 && numberValue <= 255 && numberValue === Math.floor(numberValue)) {
+										watchStates[numberValue] = 1;
+									} else {
+										itemValid = false;
+									}
+								}
+								if (itemValid) {
+									currentWatchOn = watchStates;
+								}
+							}
+							break;
+
+						// define a watch
+						case Keywords.watchWord:
+							this.readWatch(view, scriptReader, scriptErrors, currentWatchOn);
+							itemValid = true;
+							break;
+
+						// define names for the values of a watch
+						case Keywords.watchNamesWord:
+							this.readWatchNames(view, scriptReader, scriptErrors);
+							itemValid = true;
+							break;
+
+						// define the watch log
+						case Keywords.watchLogWord:
+							this.readWatchLog(view, scriptReader, scriptErrors);
+							itemValid = true;
 							break;
 
 						// label alignment
@@ -5881,6 +6164,9 @@ This file is part of LifeViewer
 			if (readingString) {
 				scriptErrors[scriptErrors.length] = [Keywords.stringDelimiter + stringValue, "unterminated string"];
 			}
+
+			// check the watches used in labels
+			this.validateWatches(view, scriptErrors);
 
 			// disable Theme if specified and not supported by the rule
 			if (currentWaypoint.themeDefined) {

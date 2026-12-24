@@ -30,7 +30,20 @@ This file is part of LifeViewer
 		// POI transition speed
 		/** @const {number} */ poiDefaultSpeed : 12,
 		/** @const {number} */ poiMinSpeed : 0,
-		/** @const {number} */ poiMaxSpeed: 200
+		/** @const {number} */ poiMaxSpeed: 200,
+
+		// start of a watch variable in a label
+		/** @const {string} */ watchPrefix : "#(",
+
+		// maximum number of bits in a watch
+		/** @const {number} */ maxWatchBits : 32,
+
+		// maximum value that can be named in a watch
+		/** @const {number} */ maxWatchName : 65535,
+
+		// maximum number of lines in the watch log and how many of the oldest to remove when it is full
+		/** @const {number} */ maxWatchLog : 100000,
+		/** @const {number} */ watchLogTrim : 10000
 	};
 
 	// Waypoint constructor
@@ -545,6 +558,9 @@ This file is part of LifeViewer
 		// whether message has generation divided by TDIV (#Q) substitution
 		/** @type {number} */ this.tDivSub = -1;
 
+		// whether message has watch (#(name)) substitution
+		/** @type {number} */ this.watchSub = -1;
+
 		// whether message has generation substitution
 		/** @type {number} */ this.genSub = -1;
 
@@ -625,6 +641,136 @@ This file is part of LifeViewer
 		this.justification = justification;
 	}
 
+	// Watch constructor
+	// a named value whose bits are read from cells
+	/**
+	 * @constructor
+	 */
+	function Watch(/** @type {string} */ name, /** @type {Uint8Array} */ onStates) {
+		// name
+		/** @type {string} */ this.name = name;
+
+		// for each cell state whether it counts as 1
+		/** @type {Uint8Array} */ this.onStates = onStates;
+
+		// cell coordinates for each bit (lowest bit first)
+		/** @type {Array<number>} */ this.cellX = [];
+		/** @type {Array<number>} */ this.cellY = [];
+
+		// for each bit the value if it is fixed, or -1 to read it from the cell
+		/** @type {Array<number>} */ this.fixed = [];
+
+		// names for values (undefined for a value without a name)
+		/** @type {Array<string>} */ this.valueNames = [];
+	}
+
+	// return number of bits
+	/** @returns {number} */
+	Watch.prototype.numBits = function() {
+		return this.fixed.length;
+	};
+
+	// add a bit read from a cell
+	Watch.prototype.addCell = function(/** @type {number} */ x, /** @type {number} */ y) {
+		this.cellX[this.cellX.length] = x;
+		this.cellY[this.cellY.length] = y;
+		this.fixed[this.fixed.length] = -1;
+	};
+
+	// add a bit with a fixed value
+	Watch.prototype.addFixed = function(/** @type {number} */ value) {
+		this.cellX[this.cellX.length] = 0;
+		this.cellY[this.cellY.length] = 0;
+		this.fixed[this.fixed.length] = value;
+	};
+
+	// read the value from the grid at the current generation
+	/** @returns {number} */
+	Watch.prototype.getValue = function(/** @type {View} */ view) {
+		var	/** @type {Life} */ engine = view.engine,
+			/** @type {number} */ xOff = engine.width >> 1,
+			/** @type {number} */ yOff = engine.height >> 1,
+			/** @type {number} */ result = 0,
+			/** @type {number} */ bit = 0,
+			/** @type {number} */ i = 0;
+
+		// coordinates have the same origin as labels: the pattern top left, or the middle of a bounded grid
+		if (engine.boundedGridType === -1) {
+			xOff -= view.patternWidth >> 1;
+			yOff -= view.patternHeight >> 1;
+		}
+
+		// build the value from the highest bit down (using multiply since there can be 32 bits)
+		for (i = this.fixed.length - 1; i >= 0; i -= 1) {
+			bit = this.fixed[i];
+			if (bit === -1) {
+				bit = this.onStates[engine.getState(this.cellX[i] + xOff, this.cellY[i] + yOff, false) & 255];
+			}
+			result = result * 2 + bit;
+		}
+
+		return result;
+	};
+
+	// check whether a format is valid: none or D (decimal), X or X<digits> (hex), B or B<digits> (binary), F=<letters> (flags), N (name)
+	/** @returns {boolean} */
+	Watch.prototype.isValidFormat = function(/** @type {string} */ format) {
+		return (/^(D?|N|[XB][0-9]{0,2}|F=.+)$/).test(format);
+	};
+
+	// return a value as a string in the given format
+	/** @returns {string} */
+	Watch.prototype.asString = function(/** @type {number} */ value, /** @type {string} */ format) {
+		var	/** @type {string} */ result = "",
+			/** @type {string} */ letter = "",
+			/** @type {number} */ digits = 0,
+			/** @type {number} */ bits = this.fixed.length,
+			/** @type {number} */ i = 0;
+
+		// check for name, using hex for any value that does not have one
+		if (format === "N") {
+			if (this.valueNames[value] !== undefined) {
+				return this.valueNames[value];
+			}
+			format = "X";
+		}
+
+		switch (format[0]) {
+			case "X":
+				// hex padded to the given number of digits or enough for every bit
+				digits = format.length > 1 ? parseInt(format.substring(1), 10) : (bits + 3) >> 2;
+				result = value.toString(16).toUpperCase();
+				break;
+
+			case "B":
+				// binary padded to the given number of digits or enough for every bit
+				digits = format.length > 1 ? parseInt(format.substring(1), 10) : bits;
+				result = value.toString(2);
+				break;
+
+			case "F":
+				// flags: one letter per bit with the last letter for the lowest bit, upper case if 1 or lower case if 0
+				for (i = format.length - 1; i >= 2; i -= 1) {
+					letter = format[i];
+					result = ((value % 2) === 1 ? letter.toUpperCase() : letter.toLowerCase()) + result;
+					value = Math.floor(value / 2);
+				}
+				break;
+
+			default:
+				// decimal
+				result = String(value);
+				break;
+		}
+
+		// pad with leading zeros
+		while (result.length < digits) {
+			result = "0" + result;
+		}
+
+		return result;
+	};
+
 	// WaypointManager constructor
 	/**
 	 * @constructor
@@ -638,6 +784,18 @@ This file is part of LifeViewer
 
 		// list of labels
 		/** @type {Array<Label>} */ this.labelList = [];
+
+		// list of watches (named values read from cells)
+		/** @type {Array<Watch>} */ this.watchList = [];
+
+		// watch log: generations between lines (0 for no log), generation offset and text for each line
+		/** @type {number} */ this.watchLogEvery = 0;
+		/** @type {number} */ this.watchLogOffset = 0;
+		/** @type {string} */ this.watchLogText = "";
+
+		// watch log lines and the generation of each
+		/** @type {Array<string>} */ this.watchLogLines = [];
+		/** @type {Array<number>} */ this.watchLogGens = [];
 
 		// list of arrows
 		/** @type {Array<Arrow>} */ this.arrowList = [];
@@ -733,9 +891,132 @@ This file is part of LifeViewer
 		label.birSub = label.message.indexOf("#F");
 		label.dthSub = label.message.indexOf("#E");
 		label.tDivSub = label.message.indexOf("#Q");
+		label.watchSub = label.message.indexOf(WaypointConstants.watchPrefix);
 
 		// add to label list
 		this.labelList[this.labelList.length] = label;
+	};
+
+	// clear all watches
+	WaypointManager.prototype.clearWatches = function() {
+		this.watchList = [];
+		this.setWatchLog(0, 0, "");
+	};
+
+	// set the watch log generations and text and clear the log
+	WaypointManager.prototype.setWatchLog = function(/** @type {number} */ every, /** @type {number} */ offset, /** @type {string} */ text) {
+		this.watchLogEvery = every;
+		this.watchLogOffset = offset;
+		this.watchLogText = text;
+		this.watchLogLines = [];
+		this.watchLogGens = [];
+	};
+
+	// add a line to the watch log if one is due at the current generation
+	WaypointManager.prototype.updateWatchLog = function(/** @type {View} */ view) {
+		var	/** @type {number} */ counter = view.engine.counter,
+			/** @type {number} */ length = this.watchLogGens.length,
+			/** @type {string} */ line = "";
+
+		if (this.watchLogEvery === 0 || counter % this.watchLogEvery !== this.watchLogOffset) {
+			return;
+		}
+
+		// after a step back or reset replace any lines from this generation on
+		while (length > 0 && this.watchLogGens[length - 1] >= counter) {
+			length -= 1;
+		}
+		this.watchLogGens.length = length;
+		this.watchLogLines.length = length;
+
+		// remove the oldest lines if the log is full
+		if (length >= WaypointConstants.maxWatchLog) {
+			this.watchLogGens.splice(0, WaypointConstants.watchLogTrim);
+			this.watchLogLines.splice(0, WaypointConstants.watchLogTrim);
+		}
+
+		// create the line
+		line = this.watchLogText.split("#G").join(String(counter));
+		line = line.split("#Q").join(String(Math.floor(counter / view.tDivisor)));
+		line = line.split("#P").join(String(view.engine.population));
+		line = this.substituteWatches(view, line);
+
+		this.watchLogGens[this.watchLogGens.length] = counter;
+		this.watchLogLines[this.watchLogLines.length] = line;
+	};
+
+	// add a watch to the list
+	WaypointManager.prototype.addWatch = function(/** @type {Watch} */ watch) {
+		this.watchList[this.watchList.length] = watch;
+	};
+
+	// return number of watches
+	/** @returns {number} */
+	WaypointManager.prototype.numWatches = function() {
+		return this.watchList.length;
+	};
+
+	// return number of annotations and watches (both are shown in the annotations help topic)
+	/** @returns {number} */
+	WaypointManager.prototype.numAnnotationsAndWatches = function() {
+		return this.numAnnotations() + this.numWatches();
+	};
+
+	// find a watch by name (null if not defined)
+	/** @returns {Watch} */
+	WaypointManager.prototype.findWatch = function(/** @type {string} */ name) {
+		var	/** @type {number} */ i = 0;
+
+		for (i = 0; i < this.watchList.length; i += 1) {
+			if (this.watchList[i].name === name) {
+				return this.watchList[i];
+			}
+		}
+
+		return null;
+	};
+
+	// replace each #(name) or #(name:format) in the string with the current value of the watch
+	/** @returns {string} */
+	WaypointManager.prototype.substituteWatches = function(/** @type {View} */ view, /** @type {string} */ message) {
+		var	/** @type {string} */ result = "",
+			/** @type {number} */ start = message.indexOf(WaypointConstants.watchPrefix),
+			/** @type {number} */ end = -1,
+			/** @type {number} */ colon = -1,
+			/** @type {string} */ name = "",
+			/** @type {string} */ format = "",
+			/** @type {Watch} */ watch = null;
+
+		while (start !== -1) {
+			end = message.indexOf(")", start);
+			if (end === -1) {
+				break;
+			}
+
+			// split into name and optional format
+			name = message.substring(start + WaypointConstants.watchPrefix.length, end);
+			format = "";
+			colon = name.indexOf(":");
+			if (colon !== -1) {
+				format = name.substring(colon + 1);
+				name = name.substring(0, colon);
+			}
+
+			// add the text before the variable and then the value, or leave the text unchanged if not a watch
+			result += message.substring(0, start);
+			watch = this.findWatch(name);
+			if (watch === null || !watch.isValidFormat(format)) {
+				result += message.substring(start, end + 1);
+			} else {
+				result += watch.asString(watch.getValue(view), format);
+			}
+
+			// find the next variable
+			message = message.substring(end + 1);
+			start = message.indexOf(WaypointConstants.watchPrefix);
+		}
+
+		return result + message;
 	};
 
 	// return number of labels
@@ -753,6 +1034,7 @@ This file is part of LifeViewer
 	// reset all annotations
 	WaypointManager.prototype.clearAnnotations = function() {
 		this.clearLabels();
+		this.clearWatches();
 		this.clearArrows();
 		this.clearPolygons();
 	};
@@ -1587,6 +1869,7 @@ This file is part of LifeViewer
 			/** @type {number} */ distAlpha = 1,
 			/** @type {number} */ index = 0,
 			/** @type {string} */ message = "",
+			/** @type {string} */ fullMessage = "",
 			/** @type {string} */ line = "",
 			/** @type {number} */ counter = view.engine.counter,
 			/** @type {boolean} */ inrange = false,
@@ -1857,6 +2140,14 @@ This file is part of LifeViewer
 							message = message.split("#Q").join(String(Math.floor(view.engine.counter / view.tDivisor)));
 						}
 
+						// add watched values if required
+						if (current.watchSub !== -1) {
+							message = this.substituteWatches(view, message);
+						}
+
+						// save the message with substitutions since left and right alignment read it twice
+						fullMessage = message;
+
 						index = message.indexOf("\\n");
 						y = (cy * yZoom) + halfDisplayHeight;
 						x = (cx * xZoom) + halfDisplayWidth;
@@ -1945,7 +2236,7 @@ This file is part of LifeViewer
 								}
 
 								// now draw the labels
-								message = current.message;
+								message = fullMessage;
 								index = message.indexOf("\\n");
 
 								while (index !== -1) {

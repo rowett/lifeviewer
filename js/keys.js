@@ -512,6 +512,11 @@ This file is part of LifeViewer
 						}
 						break;
 
+					// q for copy watch log
+					case 81:
+						me.copyWatchLog(me);
+						break;
+
 					// r for change rule
 					case 82:
 						// change rule
@@ -1224,7 +1229,7 @@ This file is part of LifeViewer
 			case 78:
 				// check for Help
 				if (me.displayHelp !== 0) {
-					if (me.waypointManager.numAnnotations() > 0) {
+					if (me.waypointManager.numAnnotationsAndWatches() > 0) {
 						this.toggleHelpTopic(me, ViewConstants.annotationsTopic);
 					}
 				} else {

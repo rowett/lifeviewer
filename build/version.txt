@@ -1,3 +1,17 @@
+Build 1396
+- fixed drawing states slider not reaching the last state unless dragged past its end
+- added WATCH script commands to read values from cells and display them in Labels or write them to a log
+	- [[ WATCH name x y ... ]] defines a named value from up to 32 cells, lowest bit first (use ON or OFF for a fixed bit)
+	- [[ WATCHON state ... ]] sets which cell states are 1 for the following WATCH commands (defaults to every state except 0)
+	- [[ WATCHNAMES name <first> "text" ... ]] defines names for the values of a WATCH
+	- [[ WATCHLOG gens <offset> "text" ]] adds a line to the log every number of generations
+	- hotkey Alt Q will copy the log to the clipboard
+- added #(name) variable substitution to display a WATCH value in Labels and the log
+	- #(name) decimal, #(name:X) hex, #(name:B) binary, #(name:F=ABC) flags and #(name:N) name
+- added Watch section to Help>Scripts
+- Help>Annotations now shows the current value of each WATCH
+- fixed variable substitutions not working in Labels using LABELALIGN LEFT or LABELALIGN RIGHT
+
 Build 1395
 - fixed AUTOIDENTIFY starting Identify when it should be disabled
 - further performance improvements to RuleTree/RuleTable iterators (Pro)
