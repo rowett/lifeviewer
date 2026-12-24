@@ -11,6 +11,7 @@ Build 1396
 - added Watch section to Help>Scripts
 - Help>Annotations now shows the current value of each WATCH
 - fixed variable substitutions not working in Labels using LABELALIGN LEFT or LABELALIGN RIGHT
+- changed how Icons are drawn on controls for browser compatibility
 
 Build 1395
 - fixed AUTOIDENTIFY starting Identify when it should be disabled

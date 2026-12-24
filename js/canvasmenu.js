@@ -395,16 +395,14 @@ This file is part of LifeViewer
 	/**
 	 * @constructor
 	 */
-	function IconManager(/** @type {CanvasRenderingContext2D} */ iconsImage, /** @type {CanvasRenderingContext2D} */ context) {
+	function IconManager(/** @type {ImageData} */ iconsImage, /** @type {CanvasRenderingContext2D} */ context) {
 		// save the drawing context
 		/** @type {CanvasRenderingContext2D} */ this.context = context;
 
-		// save the icon image
-		/** @type {CanvasRenderingContext2D} */ this.iconsImage = iconsImage;
+		// save the icon image pixels
+		/** @type {ImageData} */ this.iconsImage = iconsImage;
 		/** @type {number} */ this.width = 0;
 		/** @type {number} */ this.height = 0;
-		/** @type {HTMLCanvasElement} */ this.iconCanvas = null;
-		/** @type {CanvasRenderingContext2D} */ this.iconContext = null;
 		/** @type {CanvasRenderingContext2D} */ this.convertedImage = null;
 		/** @type {CanvasRenderingContext2D} */ this.greyedOutImage = null;
 		/** @type {Uint32Array} */ this.iconData32 = null;
@@ -459,34 +457,27 @@ This file is part of LifeViewer
 			/** @type {HTMLCanvasElement} */ canvas = null;
 
 		// check if image load
-		if (this.iconsImage.canvas.width > 0) {
+		if (this.iconsImage.width > 0) {
 			if (!this.init) {
-				this.width = this.iconsImage.canvas.width;
-				this.height = this.iconsImage.canvas.height;
+				this.width = this.iconsImage.width;
+				this.height = this.iconsImage.height;
 
-				// create a context the same size as the image and draw the image onto it
-				this.iconCanvas = /** @type {!HTMLCanvasElement} */ (document.createElement("canvas"));
-				this.iconCanvas.width = this.width;
-				this.iconCanvas.height = this.height;
-				this.iconContext = /** @type {!CanvasRenderingContext2D} */ (this.iconCanvas.getContext("2d"));
+				// the icons are built from the decoded pixels and never read back from a canvas since a browser may return
+				// blank or altered pixels (graphics driver issues or fingerprinting protection) which made the icons disappear
+				data = this.iconsImage;
+				this.iconData32 = new Uint32Array(data.data.buffer);
 
 				// create a new image for the converted colours
 				canvas = /** @type {!HTMLCanvasElement} */ (document.createElement("canvas"));
 				canvas.width = this.width;
 				canvas.height = this.height;
-				this.convertedImage = /** @type {!CanvasRenderingContext2D} */ (canvas.getContext("2d"));
+				this.convertedImage = /** @type {!CanvasRenderingContext2D} */ (canvas.getContext("2d", {"willReadFrequently": true}));
 
 				// create a new image for the greyed out icons
 				canvas = /** @type {!HTMLCanvasElement} */ (document.createElement("canvas"));
 				canvas.width = this.width;
 				canvas.height = this.height;
-				this.greyedOutImage = /** @type {!CanvasRenderingContext2D} */ (canvas.getContext("2d"));
-
-				// get the pixel data from the loaded icons
-				this.iconContext.clearRect(0, 0, this.iconCanvas.width, this.iconCanvas.height);
-				this.iconContext.drawImage(this.iconsImage.canvas, 0, 0);
-				data = this.iconContext.getImageData(0, 0, this.iconCanvas.width, this.iconCanvas.height);
-				this.iconData32 = new Uint32Array(data.data.buffer);
+				this.greyedOutImage = /** @type {!CanvasRenderingContext2D} */ (canvas.getContext("2d", {"willReadFrequently": true}));
 			}
 
 			// change the pixel colours if required
@@ -560,11 +551,10 @@ This file is part of LifeViewer
 					}
 				}
 
-				// put back the pixel data
-				data = this.iconContext.createImageData(this.iconContext.canvas.width, this.iconContext.canvas.height);
+				// create the recoloured icons
+				data = this.convertedImage.createImageData(this.width, this.height);
 				dest32 = new Uint32Array(data.data.buffer);
 				dest32.set(data32);
-				this.iconContext.putImageData(data, 0, 0);
 				this.recolour = false;
 				this.init = false;
 			}

@@ -276,7 +276,7 @@ This file is part of LifeViewer
 		/** @const {number} */ defaultGridPower : 13,  // 2^13 = 8192
 
 		// icons
-		/** @type {CanvasRenderingContext2D} */ icons : null,
+		/** @type {ImageData} */ icons : null,
 
 		// delete radius range
 		/** @const {number} */ minDeleteRadius : 1,
@@ -638,7 +638,7 @@ This file is part of LifeViewer
 		/** @type {boolean} */ wasmEnableResetBoxes: true,
 		/** @type {boolean} */ wasmEnableShrinkTileGrid: true,
 
-		/** @type {CanvasRenderingContext2D} */ iconCache: null,
+		/** @type {ImageData} */ iconCache: null,
 
 		/** @type {number} */ pageScanTime: 0,
 		/** @type {string} */ wasmError: ""
@@ -12426,7 +12426,7 @@ This file is part of LifeViewer
 	};
 
 	// decode the base64 string into a LifeViewer image
-	/** @returns {CanvasRenderingContext2D} */
+	/** @returns {ImageData} */
 	View.prototype.decode = function(/** @type {string} */ encodedData) {
 		var	/** @type {BitVector} */ data = new BitVector(this.base64Decode(encodedData)),
 			/** @type {number} */ i = 0,
@@ -12471,8 +12471,6 @@ This file is part of LifeViewer
 			/** @type {number} */ index = 0,
 
 			// canvas for decoded image
-			/** @type {HTMLCanvasElement} */ imageCanvas = null,
-			/** @type {CanvasRenderingContext2D} */ imageContext = null,
 			/** @type {ImageData} */ imageData = null,
 			/** @type {Uint32Array} */ imageData32 = null,
 
@@ -12606,17 +12604,8 @@ This file is part of LifeViewer
 			}
 		}
 
-		// create a canvas to store the image
-		imageCanvas = /** @type {!HTMLCanvasElement} */ (document.createElement("canvas"));
-		imageCanvas.width = imageWidth;
-		imageCanvas.height = imageHeight;
-		imageContext = /** @type {!CanvasRenderingContext2D} */ (imageCanvas.getContext("2d"));
-
-		// clear the canvas
-		imageContext.clearRect(0, 0, imageWidth, imageHeight);
-
-		// get the image data
-		imageData = imageContext.createImageData(imageWidth, imageHeight);
+		// create the image data
+		imageData = new ImageData(imageWidth, imageHeight);
 		imageData32 = new Uint32Array(imageData.data.buffer);
 
 		// read each row of data
@@ -12741,10 +12730,7 @@ This file is part of LifeViewer
 			}
 		}
 
-		// write the pixels to the image
-		imageContext.putImageData(imageData, 0, 0);
-
-		return imageContext;
+		return imageData;
 	};
 
 	// create icons
@@ -12752,16 +12738,14 @@ This file is part of LifeViewer
 		// load icon file
 		var	/** @const {number} */ w = 40,
 			/** @const {number} */ h = 40,
-			/** @type {CanvasRenderingContext2D} */ icons = ViewConstants.icons,
+			/** @type {ImageData} */ icons = ViewConstants.icons,
 			/** @type {Array<number>} */ gridIcons = [8, 11, 16, 17, 44],
 			/** @type {number} */ i = 0,
 			/** @type {number} */ x = 0,
 			/** @type {number} */ y = 0,
 			/** @type {number} */ offset = 0,
-			/** @type {ImageData} */ data = null,
 			/** @type {Uint32Array} */ data32 = null,
-			/** @const {number} */ greyPixel = 0xff707070,
-			/** @type {HTMLCanvasElement} */ cache = null;
+			/** @const {number} */ greyPixel = 0xff707070;
 
 		// check if the icons exist
 		if (icons === null) {
@@ -12773,12 +12757,11 @@ This file is part of LifeViewer
 				icons = this.decode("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");
 
 				// re-colour the grid icons
-				data = icons.getImageData(0, 0, icons.canvas.width, icons.canvas.height);
-				data32 = new Uint32Array(data.data.buffer);
+				data32 = new Uint32Array(icons.data.buffer);
 
 				for (i = 0; i < gridIcons.length; i += 1) {
 					for (y = 0; y < h; y += 1) {
-						offset = y * icons.canvas.width + gridIcons[i] * w;
+						offset = y * icons.width + gridIcons[i] * w;
 						for (x = 0; x < w; x += 1) {
 							if (data32[offset + x] !== 0) {
 								// keep the grid inside the button border and clear of the +/x marker at the top right
@@ -12792,16 +12775,8 @@ This file is part of LifeViewer
 					}
 				}
 
-				icons.putImageData(data, 0, 0);
-
-				// create the cache
-				cache = /** @type {!HTMLCanvasElement} */ (document.createElement("canvas"));
-				cache.width = icons.canvas.width;
-				cache.height = icons.canvas.height;
-				Controller.iconCache = /** @type {!CanvasRenderingContext2D} */ (cache.getContext("2d"));
-
-				// draw the decoded icons onto the cache
-				Controller.iconCache.drawImage(icons.canvas, 0, 0);
+				// cache the decoded icons
+				Controller.iconCache = icons;
 			}
 		}
 
