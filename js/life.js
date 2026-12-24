@@ -9908,7 +9908,7 @@ This file is part of LifeViewer
 				} else {
 					tileGrid[y >> 4][x >> 8] |= cellAsTileBit;
 
-					if (current === 0) {
+					if (current <= this.historyStates) {
 						this.population += 1;
 					}
 
@@ -10131,13 +10131,13 @@ This file is part of LifeViewer
 					// update colour grid if history state
 					if (state === 2) {
 						colourGrid[y][x] = LifeConstants.deadMin;
+					}
+
+					// update overlay grid
+					if (state === 0) {
+						overlayGrid[y][x] = 0;
 					} else {
-						// update overlay grid if not
-						if (state === 0) {
-							overlayGrid[y][x] = 0;
-						} else {
-							overlayGrid[y][x] = ViewConstants.stateMap[state] + 128;
-						}
+						overlayGrid[y][x] = ViewConstants.stateMap[state] + 128;
 					}
 				}
 
@@ -15977,13 +15977,13 @@ This file is part of LifeViewer
 		// check if using bounded grid
 		if (this.boundedGridType === -1) {
 			leftX = 0;
-			rightX = width - 1;
+			rightX = width;
 			bottomY = 0;
-			topY = height - 1;
+			topY = height;
 		} else {
 			if (this.boundedGridWidth === 0) {
 				leftX = 0;
-				rightX = width - 1;
+				rightX = width;
 			} else {
 				leftX = Math.round((this.width - this.boundedGridWidth) / 2) + boxOffset;
 			      rightX = leftX + this.boundedGridWidth;
@@ -15991,7 +15991,7 @@ This file is part of LifeViewer
 
 			if (this.boundedGridHeight === 0) {
 				bottomY = 0;
-				topY = height - 1;
+				topY = height;
 			} else {
 				bottomY = Math.round((this.height - this.boundedGridHeight) / 2) + boxOffsetY;
 				topY = bottomY + this.boundedGridHeight;
@@ -16032,9 +16032,9 @@ This file is part of LifeViewer
 		// ensure the box is not blank
 		if (newTopY < 0 || newBottomY >= height || newLeftX >= width || newRightX < 0) {
 			// set the box to the middle
-			newTopY = (topY - bottomY) >> 1;
+			newTopY = (bottomY + topY) >> 1;
 			newBottomY = newTopY;
-			newLeftX = (rightX - leftX) >> 1;
+			newLeftX = (leftX + rightX) >> 1;
 			newRightX = newLeftX;
 		}
 
@@ -30585,13 +30585,15 @@ This file is part of LifeViewer
 											}
 										}
 
-										// clear cell in bit grid
-										if (!process && ((c & 1) !== 0)) {
-											if (nextCell & colIndex) {
-												gridRow[leftX] &= ~colIndex;
+										// clear cell in bit grid (including any just born in a cell that state 6 keeps dead)
+										if (!process && (nextCell & colIndex)) {
+											gridRow[leftX] &= ~colIndex;
+											if ((c & 1) !== 0) {
 												this.deaths += 1;
-												this.population -= 1;
+											} else {
+												this.births -= 1;
 											}
+											this.population -= 1;
 										}
 									}
 
@@ -31166,13 +31168,15 @@ This file is part of LifeViewer
 											}
 										}
 
-										// clear cell in bit grid
-										if (!process && ((c & 1) !== 0)) {
-											if (nextCell & colIndex) {
-												gridRow[leftX] &= ~colIndex;
+										// clear cell in bit grid (including any just born in a cell that state 6 keeps dead)
+										if (!process && (nextCell & colIndex)) {
+											gridRow[leftX] &= ~colIndex;
+											if ((c & 1) !== 0) {
 												this.deaths += 1;
-												this.population -= 1;
+											} else {
+												this.births -= 1;
 											}
+											this.population -= 1;
 										}
 									}
 
@@ -31750,13 +31754,15 @@ This file is part of LifeViewer
 											}
 										}
 
-										// clear cell in bit grid
-										if (!process && ((c & 1) !== 0)) {
-											if (nextCell & colIndex) {
-												gridRow[leftX] &= ~colIndex;
+										// clear cell in bit grid (including any just born in a cell that state 6 keeps dead)
+										if (!process && (nextCell & colIndex)) {
+											gridRow[leftX] &= ~colIndex;
+											if ((c & 1) !== 0) {
 												this.deaths += 1;
-												this.population -= 1;
+											} else {
+												this.births -= 1;
 											}
+											this.population -= 1;
 										}
 									}
 

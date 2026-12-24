@@ -1,3 +1,18 @@
+Build 1398
+- fixed Undo, step back and Go to generation losing edits made at T=0 (after more than 3264 generations for Undo and step back)
+- fixed step back showing only part of the pattern after using Advance Selection or Advance Outside, playing, then using it again
+- fixed Undo after step back, and Redo after selection changes, sometimes skipping an edit
+- fixed flipping, rotating, inverting, clearing or randomizing a paste also changing the clipboard
+- fixed paste to selection using the wrong cells after Nudge or Advance Outside, and in the wrong place if the grid grew
+- fixed Advance Selection and Advance Outside not growing the grid
+- fixed Invert for a paste in [R]History creating invalid states
+- fixed copy and paste from Larger than Life and HROT patterns to other rules losing or changing cells
+- fixed [R]History state 2 cells changing state when edited on bounded grids
+- fixed Select All, Nudge and selections at the edge of the grid when it is the maximum size
+- fixed grid growing one cell too early when pasting
+- fixed population after editing PCA patterns, and RuleTree patterns with HISTORYSTATES
+- fixed [R]Super state 6 sometimes hiding a live cell next to states 8 and 14 to 24 that appeared in the next generation
+
 Build 1397
 - fixed #P x y lines ignoring the y position
 - fixed selecting, copying and pasting when XOFFSET or YOFFSET are used

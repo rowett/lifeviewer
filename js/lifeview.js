@@ -355,7 +355,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1397,
+		/** @const {number} */ versionBuild : 1398,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -2953,6 +2953,11 @@ This file is part of LifeViewer
 					growY = (this.engine.height < maxGridSize) && ((y - borderSize < 0 || y + borderSize >= this.engine.height));
 				}
 
+				// at the maximum grid size cells can be used up to the boundary where they are killed
+				if (this.engine.boundedGridType === -1) {
+					borderSize = this.engine.HROT.xrange * 2 + 1;
+				}
+
 				// check if the cell is on the expanded grid
 				if (!(x - borderSize < 0 || x + borderSize >= this.engine.width || y - borderSize < 0 || y + borderSize >= this.engine.height)) {
 					// cell on expanded grid
@@ -3213,9 +3218,12 @@ This file is part of LifeViewer
 
 			// clear alternate grid for PCA
 			if (this.engine.isPCA) {
+				// the cell has already been counted in the population
+				pop = this.engine.population;
 				this.engine.counter += 1;
 				this.engine.setState(x, y, colour, deadZero);
 				this.engine.counter -= 1;
+				this.engine.population = pop;
 			}
 		}
 
@@ -3319,28 +3327,20 @@ This file is part of LifeViewer
 	};
 
 	// set undo stack pointer to given generation (used with step back)
-	// returns a flag to indicate whether the top of the stack is advance selection or advance outside
-	/** @returns {boolean} */
 	View.prototype.setUndoGen = function(/** @type {number} */ gen) {
 		var	/** @type {number} */ i = this.editNum - 1,
 			record = null,
 			/** @type {BoundingBox} */ selBox = this.selectionBox,
-			/** @type {boolean} */ found = false,
-			/** @type {boolean} */ result = false;
+			/** @type {boolean} */ found = false;
 
 		// search for undo records at or before specified generation
 		while (i >= 0 && !found) {
 			record = this.editList[i];
-			if (record.gen <= gen) {
-				found = true;
 
-				// check for advance outside or advance selection
-				if (record.action === "advance selection" || record.action === "advance outside") {
-					if (i < this.editList.length - 2 && (this.editList[i + 2].action === "advance selection" || this.editList[i + 2].action === "advance outside")) {
-						result = true;
-						i += 2;
-					}
-				}
+			// ignore the first record of advance selection or advance outside at the generation since that clears cells
+			// before stepping to the next generation
+			if (record.gen <= gen && !record.advanceStart) {
+				found = true;
 			} else {
 				i -= 1;
 			}
@@ -3369,8 +3369,27 @@ This file is part of LifeViewer
 
 			this.updateUndoToolTips();
 		}
+	};
 
-		return result;
+	// step back to the given generation
+	View.prototype.stepBackTo = function(/** @type {number} */ gen) {
+		// ensure target generation is not negative
+		if (gen < 0) {
+			gen = 0;
+		}
+
+		// ignore if the previous event is still being processed so the undo stack pointer matches the grid
+		if (this.menuManager.processedEvent) {
+			this.setUndoGen(gen);
+			this.runTo(gen);
+		}
+	};
+
+	// mark the latest edit record as the first of the three created by advance selection or advance outside
+	View.prototype.markAdvanceStart = function() {
+		if (!this.noHistory && this.editNum > 0) {
+			this.editList[this.editNum - 1].advanceStart = true;
+		}
 	};
 
 	// update undo/redo tooltips
@@ -3386,9 +3405,9 @@ This file is part of LifeViewer
 		if (edit > 1) {
 			tooltip = "undo ";
 			record = list[edit - 1];
-			if (record.editCells === null) {
+			if (record.editCells === null || record.gen < this.engine.counter) {
 				gen = record.gen;
-				if (edit > 1) {
+				if (gen === this.engine.counter) {
 					gen = list[edit - 2].gen;
 				}
 				if (this.engine.counter === gen) {
@@ -3486,7 +3505,7 @@ This file is part of LifeViewer
 
 		// add record if not a duplicate
 		if (!isDuplicate) {
-			this.editList[this.editNum] = {gen: counter, editCells: editCells, action: comment, selection: box, mask: mask};
+			this.editList[this.editNum] = {gen: counter, editCells: editCells, action: comment, selection: box, mask: mask, advanceStart: false};
 			this.editNum += 1;
 		}
 	};
@@ -3551,8 +3570,9 @@ This file is part of LifeViewer
 			// create new edit and undo record
 			this.addEdit(counter, editCells, comment, box, mask);
 
-			// this is now the latest edit
+			// this is now the latest edit so remove any later ones that were undone
 			this.numEdits = this.editNum;
+			this.editList.length = this.editNum;
 
 			// update tooltips
 			this.updateUndoToolTips();
@@ -3566,6 +3586,24 @@ This file is part of LifeViewer
 		}
 	};
 
+	// go to an earlier generation for undo
+	View.prototype.undoTo = function(/** @type {number} */ gen) {
+		var	/** @type {boolean} */ savedReverse = this.engine.reverseMargolus;
+
+		if (gen === 0) {
+			this.reset(this);
+		} else {
+			// always go to the generation even if the previous event is still being processed since the undo stack pointer
+			// will be changed
+			this.menuManager.processedEvent = true;
+			this.runTo(gen);
+		}
+
+		// restore the reverse playback mode
+		this.engine.reverseMargolus = savedReverse;
+		this.setPauseIcon(this.generationOn);
+	};
+
 	// undo edit
 	View.prototype.undo = function(/** @type {View} */ me) {
 		var	/** @type {number} */ gen = 0,
@@ -3576,8 +3614,7 @@ This file is part of LifeViewer
 			/** @type {BoundingBox} */ selection = null,
 			/** @type {SelectionMask} */ selMask = null,
 			/** @type {number} */ steps = 1,
-			/** @type {boolean} */ multiStep = false,
-			/** @type {boolean} */ savedReverse = me.engine.reverseMargolus;
+			/** @type {boolean} */ multiStep = false;
 
 		// do nothing if step back disabled
 		if (!me.noHistory) {
@@ -3601,6 +3638,13 @@ This file is part of LifeViewer
 					selection = record.selection;
 					selMask = record.mask;
 
+					// if the record is for an earlier generation (after stepping back) then just go there
+					if (gen < counter) {
+						me.undoTo(gen);
+						me.editNum = current;
+						break;
+					}
+
 					// check for multi-step
 					if (!multiStep && (record.action === "advance outside" || record.action === "advance selection")) {
 						multiStep = true;
@@ -3619,20 +3663,8 @@ This file is part of LifeViewer
 
 					// if it is for an earlier generation then go there
 					if (gen < counter) {
-						// save reverse playback mode so it can be restored
-						savedReverse = me.engine.reverseMargolus;
-
-						// go to the earlier generation
-						if (gen === 0) {
-							me.reset(me);
-						} else {
-							me.runTo(gen);
-						}
+						me.undoTo(gen);
 						counter = me.engine.counter;
-
-						// restore the reverse playback mode
-						me.engine.reverseMargolus = savedReverse;
-						me.setPauseIcon(me.generationOn);
 					} else {
 						// paste cells in reverse order
 						me.pasteRaw(record.editCells, true);
@@ -3699,15 +3731,18 @@ This file is part of LifeViewer
 			while (steps > 0 && me.editNum < me.numEdits) {
 				record = me.editList[me.editNum];
 
+				// skip a record that made no change if there is another
+				if (record.gen === counter && record.editCells === null && record.action === "" && me.editNum < me.numEdits - 1) {
+					me.editNum += 1;
+					record = me.editList[me.editNum];
+				}
+
 				// check for multi-step
 				if (!multiStep && (record.action === "advance outside" || record.action === "advance selection")) {
 					multiStep = true;
 					steps = 3;
 				}
 
-				if (record.gen === counter && record.editCells === null && record.action === "") {
-					me.editNum += 1;
-				}
 				// if it is for a later generation then go there
 				if (record.gen > counter) {
 					me.runForwardTo(record.gen);
@@ -3767,7 +3802,7 @@ This file is part of LifeViewer
 			/** @type {BoundingBox} */ selBox = this.selectionBox,
 			record = null;
 
-		while (i < this.editList.length && !found) {
+		while (i < this.numEdits && !found) {
 			record = this.editList[i];
 			if (record.gen > 0 || record.action === "advance selection" || record.action === "advance outside") {
 				found = true;
@@ -5993,42 +6028,42 @@ This file is part of LifeViewer
 		xOff = (me.engine.width >> 1) - (me.patternWidth >> 1) + (me.xOffset << 1);
 		yOff = (me.engine.height >> 1) - (me.patternHeight >> 1) + (me.yOffset << 1);
 		if (selBox.leftX + xOff < gLeftX) {
-			selBox.leftX = -xOff;
+			selBox.leftX = gLeftX - xOff;
 			clipped = true;
 		}
 
 		if (selBox.leftX + xOff > gRightX) {
-			selBox.leftX = me.engine.width - 1 - xOff;
+			selBox.leftX = gRightX - xOff;
 			clipped = true;
 		}
 
 		if (selBox.rightX + xOff < gLeftX) {
-			selBox.rightX = -xOff;
+			selBox.rightX = gLeftX - xOff;
 			clipped = true;
 		}
 
 		if (selBox.rightX + xOff > gRightX) {
-			selBox.rightX = me.engine.width - 1 - xOff;
+			selBox.rightX = gRightX - xOff;
 			clipped = true;
 		}
 
 		if (selBox.bottomY + yOff < gBottomY) {
-			selBox.bottomY = -yOff;
+			selBox.bottomY = gBottomY - yOff;
 			clipped = true;
 		}
 
 		if (selBox.bottomY + yOff > gTopY) {
-			selBox.bottomY = me.engine.height - 1 - yOff;
+			selBox.bottomY = gTopY - yOff;
 			clipped = true;
 		}
 
 		if (selBox.topY + yOff < gBottomY) {
-			selBox.topY = -yOff;
+			selBox.topY = gBottomY - yOff;
 			clipped = true;
 		}
 
 		if (selBox.topY + yOff > gTopY) {
-			selBox.topY = me.engine.height - 1 - yOff;
+			selBox.topY = gTopY - yOff;
 			clipped = true;
 		}
 
@@ -8737,6 +8772,9 @@ This file is part of LifeViewer
 
 		me.viewMenu.locked = false;
 		if (cancelled) {
+			// ignore any edits after the current generation
+			me.setUndoGen(me.engine.counter);
+
 			if (notify) {
 				me.menuManager.notification.notify("Cancelled", 15, 80, 15, true);
 			} else {
@@ -9947,6 +9985,9 @@ This file is part of LifeViewer
 
 			// reset history box
 			me.engine.resetHistoryBox();
+
+			// draw any edits at generation 0
+			me.pasteEdits();
 		}
 	};
 
@@ -10895,7 +10936,7 @@ This file is part of LifeViewer
 						continue;
 					}
 					state = this.engine.getState(x, y, false);
-					if (this.engine.multiNumStates > 2 && !(this.engine.isSuper || this.engine.isExtended || this.engine.isPCA || this.engine.isRuleTree) && state > 0) { // TBD
+					if (this.engine.multiNumStates > 2 && !(this.engine.isNone || this.engine.isSuper || this.engine.isExtended || this.engine.isPCA || this.engine.isRuleTree) && state > 0) {
 						state = this.engine.multiNumStates - state;
 					}
 					if (state === replace) {
@@ -11300,13 +11341,8 @@ This file is part of LifeViewer
 							// check current population
 							numChanged = me.engine.population;
 
-							// adjust undo stack pointer
-							if (me.setUndoGen(me.engine.counter - me.gensPerStep)) {
-								me.undo(me);
-							} else {
-								// run from start to previous generation
-								me.runTo(me.engine.counter - me.gensPerStep);
-							}
+							// run from start to previous generation
+							me.stepBackTo(me.engine.counter - me.gensPerStep);
 
 							// check if population was zero and is now non-zero after step back
 							if (numChanged === 0 && me.engine.population > 0) {
@@ -15505,6 +15541,7 @@ This file is part of LifeViewer
 			if (!noSave) {
 				if (evolveStep) {
 					me.afterEdit("advance outside");
+					me.markAdvanceStart();
 				} else {
 					me.afterEdit("cut");
 				}
@@ -15969,6 +16006,13 @@ This file is part of LifeViewer
 		me.menuManager.notification.clear(true, false);
 	};
 
+	// step one generation for advance selection or advance outside
+	View.prototype.advanceGeneration = function() {
+		// this is the same as playback so the grid grows if needed and undo and redo can replay it
+		this.computeNextGeneration();
+		this.fixedPointCounter = this.engine.counter * this.refreshRate;
+	};
+
 	// evolve pressed
 	View.prototype.evolvePressed = function(/** @type {View} */ me, /** @type {boolean} */ shift) {
 		// save paste mode
@@ -15993,6 +16037,7 @@ This file is part of LifeViewer
 			/** @type {number} */ xOff = (me.engine.width >> 1) - (me.patternWidth >> 1) + (me.xOffset << 1),
 			/** @type {number} */ yOff = (me.engine.height >> 1) - (me.patternHeight >> 1) + (me.yOffset << 1),
 			/** @type {Uint8Array} */ buffer = null,
+			/** @type {Array<number>} */ offsets = [],
 			/** @type {number} */ state = 0,
 			/** @type {number} */ width = 0,
 			/** @type {number} */ height = 0,
@@ -16011,10 +16056,7 @@ This file is part of LifeViewer
 				me.copySyncExternal = savedSync;
 
 				// step
-				me.engine.nextGeneration(me.noHistory);
-				me.engine.convertToPensTile();
-				me.fixedPointCounter = me.engine.counter * me.refreshRate;
-				me.engine.saveSnapshotIfNeeded(me);
+				me.advanceGeneration();
 				me.afterEdit("");
 
 				// process paste but mark advance outside
@@ -16116,13 +16158,16 @@ This file is part of LifeViewer
 				box.topY = origY2;
 				me.selectionMask = selMask;
 				me.afterEdit("advance selection");
+				me.markAdvanceStart();
 
 				// step
-				me.engine.nextGeneration(me.noHistory);
-				me.engine.convertToPensTile();
-				me.fixedPointCounter = me.engine.counter * me.refreshRate;
-				me.engine.saveSnapshotIfNeeded(me);
+				me.advanceGeneration();
 				me.afterEdit("");
+
+				// the grid may have grown so get the current offset
+				offsets = me.getSelectionOffsets();
+				xOff = offsets[0];
+				yOff = offsets[1];
 
 				// determine if the pattern escaped the original selection box
 				me.processSelectAll(false);
@@ -16259,8 +16304,8 @@ This file is part of LifeViewer
 		// check if the grid needs growing
 		midBox.leftX = cellX;
 		midBox.bottomY = cellY;
-		midBox.rightX = cellX + width;
-		midBox.topY = cellY + height;
+		midBox.rightX = cellX + width - 1;
+		midBox.topY = cellY + height - 1;
 		me.checkGridSize(me, midBox);
 
 		// adjust paste position if grid grew
@@ -16548,7 +16593,7 @@ This file is part of LifeViewer
 						}
 					} else {
 						// 2-state HROT
-						if (pattern.isHROT) {
+						if (pattern.isHROT && pattern.multiNumStates <= 2) {
 							for (i = 0; i < 256; i+= 1) {
 								map[i] = 0;
 							}
@@ -16629,6 +16674,11 @@ This file is part of LifeViewer
 					}
 				}
 			}
+		}
+
+		// 2-state HROT patterns use 64 for alive cells
+		if (pattern.isHROT && pattern.multiNumStates <= 2) {
+			map[64] = invertForGenerations ? states - 1 : 1;
 		}
 
 		// ensure states are in range
@@ -16768,9 +16818,7 @@ This file is part of LifeViewer
 
 	// process paste
 	View.prototype.completeProcessPaste = function(/** @type {boolean} */ shift, /** @type {boolean} */ evolveStep) {
-		var	/** @type {number} */ xOff = (this.engine.width >> 1) - (this.patternWidth >> 1) + (this.xOffset << 1),
-			/** @type {number} */ yOff = (this.engine.height >> 1) - (this.patternHeight >> 1) + (this.yOffset << 1),
-			/** @type {BoundingBox} */ selBox = this.selectionBox,
+		var	/** @type {BoundingBox} */ selBox = this.selectionBox,
 			/** @type {number} */ save = 0,
 			/** @type {number} */ leftX = selBox.leftX,
 			/** @type {number} */ bottomY = selBox.bottomY,
@@ -16779,32 +16827,23 @@ This file is part of LifeViewer
 			/** @type {number} */ width = 0,
 			/** @type {number} */ height = 0,
 			/** @type {number} */ savedLocation = 0,
+			/** @type {Object} */ record = this.pasteBuffers[this.currentPasteBuffer],
+			/** @type {Array<number>} */ offsets = [],
 			/** @type {number} */ x = 0,
 			/** @type {number} */ y = 0;
 
-		// adjust in case specified is different than actual size
-		if (this.engine.boundedGridType !== -1) {
-			if (this.posDefined) {
-				xOff -= Math.floor((this.specifiedWidth - this.patternWidth) / 2);
-				yOff -= Math.floor((this.specifiedHeight - this.patternHeight) / 2);
-				if (((this.patternWidth & 1) === 1) && ((this.specifiedWidth & 1) === 0)) {
-					xOff -= 1;
-				}
-				if (((this.patternHeight & 1) === 1) && ((this.specifiedHeight & 1) === 0)) {
-					yOff -= 1;
-				}
-			} else {
-				xOff = this.panX;
-				yOff = this.panY;
-			}
-		}
-
 		// check for copy buffer
-		if (this.pasteBuffers[this.currentPasteBuffer] !== null) {
+		if (record !== null) {
 			// check for paste to selection
 			if (shift) {
 				// check for a selection
 				if (this.isSelection) {
+					// use the active clipboard since nudge and advance outside use their own paste buffer
+					this.pasteBuffer = record.buffer;
+					this.pasteWidth = record.width;
+					this.pasteHeight = record.height;
+					this.setPasteFromRecord(record);
+
 					// order selection
 					if (leftX > rightX) {
 						save = leftX;
@@ -16828,11 +16867,13 @@ This file is part of LifeViewer
 						this.pastePosition = ViewConstants.pastePositionNW;
 						for (y = bottomY; y <= bottomY + height - this.pasteHeight; y += this.pasteHeight) {
 							for (x = leftX; x <= leftX + width - this.pasteWidth; x += this.pasteWidth) {
-								this.performPaste(this, x + xOff, y + yOff, false);
+								// the grid may have grown so get the current offset
+								offsets = this.getSelectionOffsets();
+								this.performPaste(this, x + offsets[0], y + offsets[1], false);
 							}
 						}
 						this.pastePosition = savedLocation;
-						if (this.autoShrink) {
+						if (this.autoShrink && !evolveStep) {
 							this.autoShrinkSelection(this);
 						}
 						if (evolveStep) {
@@ -16880,7 +16921,9 @@ This file is part of LifeViewer
 		if (number >= 0 && number < me.pasteBuffers.length) {
 			if (me.pasteBuffers[number] !== null) {
 				me.isPasting = true;
-				me.pasteBuffer = me.pasteBuffers[number].buffer;
+
+				// use a copy of the cells so changing the paste (flip, rotate, invert, clear or random) doesn't change the clipboard
+				me.pasteBuffer = me.pasteBuffers[number].buffer.slice();
 				me.pasteWidth = me.pasteBuffers[number].width;
 				me.pasteHeight = me.pasteBuffers[number].height;
 				me.setPasteFromRecord(me.pasteBuffers[number]);
@@ -18397,7 +18440,9 @@ This file is part of LifeViewer
 			// invert cells in paste:
 			while (i < me.pasteBuffer.length) {
 				state = me.pasteBuffer[i];
-				me.pasteBuffer[i] = numStates - state - 1;
+
+				// states above 1 in [R]History patterns become dead (the same as when inverting a selection)
+				me.pasteBuffer[i] = Math.max(0, numStates - state - 1);
 				i += 1;
 			}
 		}
@@ -18463,7 +18508,7 @@ This file is part of LifeViewer
 							continue;
 						}
 						state = me.engine.getState(x + xOff, y + yOff, false);
-						if (!(me.engine.isSuper || me.engine.isExtended || me.engine.isPCA || me.engine.isRuleTree) && numStates > 2 && state > 0) {
+						if (!(me.engine.isNone || me.engine.isSuper || me.engine.isExtended || me.engine.isPCA || me.engine.isRuleTree) && numStates > 2 && state > 0) {
 							state = numStates - state;
 						}
 						wasState6 |= me.setStateWithUndo(x + xOff, y + yOff, numStates - state - 1, true, false);
@@ -18695,8 +18740,11 @@ This file is part of LifeViewer
 
 							// if the required generation is earlier then reset
 							if (number < me.engine.counter) {
+								me.setUndoGen(number);
 								me.engine.restoreSavedGrid(me, false);
-								me.setUndoGen(me.engine.counter);
+
+								// draw any edits at generation 0
+								me.pasteEdits();
 							}
 
 							// setup timing if requested
@@ -19339,6 +19387,9 @@ This file is part of LifeViewer
 
 					// reset
 					this.engine.restoreSavedGrid(this, false);
+
+					// draw any edits at generation 0
+					this.pasteEdits();
 
 					// compute history
 					this.menuManager.notification.notify("Computing previous generations", 15, 10000, 15, true);

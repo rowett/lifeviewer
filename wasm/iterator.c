@@ -2720,12 +2720,15 @@ void nextGenerationSuperMoore(
 								}
 
 								// clear cell locally if necessary
-								if (!process && (c & 1)) {
-									if (modifiedCell & colIndex) {
-										modifiedCell &= ~colIndex;
+								if (!process && (modifiedCell & colIndex)) {
+									modifiedCell &= ~colIndex;
+									if (c & 1) {
 										deaths++;
-										population--;
+									} else {
+										// just born in a cell that state 6 keeps dead
+										births--;
 									}
+									population--;
 								}
 							}
 
@@ -3233,12 +3236,15 @@ void nextGenerationSuperHex(
 								}
 
 								// clear cell in bit grid
-								if (!process && (c & 1)) {
-									if (nextCell & colIndex) {
-										*gridRow &= ~colIndex;
+								if (!process && (nextCell & colIndex)) {
+									*gridRow &= ~colIndex;
+									if (c & 1) {
 										deaths++;
-										population--;
+									} else {
+										// just born in a cell that state 6 keeps dead
+										births--;
 									}
+									population--;
 								}
 							}
 
@@ -3800,12 +3806,15 @@ void nextGenerationSuperVN(
 								}
 
 								// clear cell in bit grid
-								if (!process && (c & 1)) {
-									if (nextCell & colIndex) {
-										*gridRow &= ~colIndex;
+								if (!process && (nextCell & colIndex)) {
+									*gridRow &= ~colIndex;
+									if (c & 1) {
 										deaths++;
-										population--;
+									} else {
+										// just born in a cell that state 6 keeps dead
+										births--;
 									}
+									population--;
 								}
 							}
 

@@ -813,12 +813,8 @@ This file is part of LifeViewer
 							} else {
 								// step back if not at start
 								if (me.engine.counter > 0) {
-									if (me.setUndoGen(me.engine.counter - me.gensPerStep)) {
-										me.undo(me);
-									} else {
-										// run from start to previous step
-										me.runTo(me.engine.counter - me.gensPerStep);
-									}
+									// run from start to previous step
+									me.stepBackTo(me.engine.counter - me.gensPerStep);
 								}
 							}
 						} else {
