@@ -1,3 +1,8 @@
+Build 1397
+- fixed #P x y lines ignoring the y position
+- fixed selecting, copying and pasting when XOFFSET or YOFFSET are used
+- fixed selection box position on hexagonal and triangular bounded grids when #P or #CXRLE Pos is used
+
 Build 1396
 - fixed drawing states slider not reaching the last state unless dragged past its end
 - added WATCH script commands to read values from cells and display them in Labels or write them to a log

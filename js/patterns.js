@@ -7217,10 +7217,12 @@ This file is part of LifeViewer
 				// skip whitespace
 				i = this.skipWhitespace(source, i, newLine);
 
-				// check for comma
+				// check for comma (#P lines can have just whitespace between the numbers)
 				if (i < newLine) {
-					if (source[i] === ",") {
-						i += 1;
+					if (source[i] === "," || !needEquals) {
+						if (source[i] === ",") {
+							i += 1;
+						}
 						// skip whitespace
 						i = this.skipWhitespace(source, i, newLine);
 

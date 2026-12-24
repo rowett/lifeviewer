@@ -9005,8 +9005,9 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ colourGrid = this.colourGrid,
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {number} */ col = 0,
-			/** @type {number} */ xOff = view.panX - view.xOffset,
-			/** @type {number} */ yOff = view.panY - view.yOffset,
+			/** @type {Array<number>} */ offsets = view.getSelectionOffsets(),
+			/** @type {number} */ xOff = offsets[0],
+			/** @type {number} */ yOff = offsets[1],
 			/** @type {string} */ ruleName = "",
 			/** @type {BoundingBox} */ selBox = view.selectionBox,
 			/** @type {boolean} */ blanks = (options & LifeConstants.rleBlanks) !== 0,
@@ -9050,22 +9051,6 @@ This file is part of LifeViewer
 			// compute selection size
 			width = rightX - leftX + 1;
 			height = topY - bottomY + 1;
-
-			// adjust if CXRLE Pos defined
-			if (view.posDefined) {
-				if (me.boundedGridType !== -1) {
-					leftX -= Math.floor(view.specifiedWidth / 2) - view.posXOffset * 2;
-					rightX -= Math.floor(view.specifiedWidth / 2) - view.posXOffset * 2;
-					bottomY -= Math.floor(view.specifiedHeight / 2) - view.posYOffset * 2;
-					topY -= Math.floor(view.specifiedHeight / 2 ) - view.posYOffset * 2;
-				} else {
-					leftX += view.posXOffset * 2;
-					rightX += view.posXOffset * 2;
-					bottomY += view.posYOffset * 2;
-					topY += view.posYOffset * 2;
-				}
-			}
-
 		} else {
 			// the bounding box can include cells just outside a bounded grid, which would make the saved pattern
 			// larger than the grid (and cells would be lost when it is loaded)
@@ -50797,7 +50782,7 @@ This file is part of LifeViewer
 		}
 	};
 
-	// draw paste box
+	// draw paste box with the mouse at the given grid cell
 	Life.prototype.drawPasteWithCells = function(/** @type {View} */ view, /** @type {number} */ mouseCellX, /** @type {number} */ mouseCellY, /** @type {number} */ position, /** @type {string} */ colour) {
 		var	/** @type {number} */ width = view.pasteWidth,
 			/** @type {number} */ height = view.pasteHeight,
@@ -50820,10 +50805,8 @@ This file is part of LifeViewer
 			/** @type {CanvasRenderingContext2D} */ ctx = this.context,
 			/** @type {number} */ xZoom = this.zoom * this.originZ,
 			/** @type {number} */ yZoom = this.getYZoom(this.zoom) * this.originZ,
-			/** @type {number} */ xOff = view.panX - view.xOffset,
-			/** @type {number} */ yOff = view.panY - view.yOffset,
-			/** @type {number} */ engineY = view.panY - this.yOff,
-			/** @type {number} */ engineX = view.panX - this.xOff - (this.isHex ? this.yOff / 2 : 0),
+			/** @type {number} */ engineY = -this.yOff - this.originY,
+			/** @type {number} */ engineX = -this.xOff - this.originX - (this.isHex ? this.yOff / 2 : 0),
 			/** @type {number} */ angleOff = (this.angle !== 0 ? 1 : 0),
 			/** @type {Array<number>} */ coords = [0, 0],
 			/** @type {number} */ dx1 = 0,
@@ -50870,30 +50853,20 @@ This file is part of LifeViewer
 		x2 = mouseCellX + width;
 		y2 = mouseCellY + height;
 
-		// adjust if CXRLE Pos defined
-		if (view.posDefined) {
-			xOff += view.posXOffset * 2;
-			yOff += view.posYOffset * 2;
-		}
-
 		// convert cell coordinates to screen coordinates
-		xy1 = xZoom * (y1 - yOff + engineY - this.originY + view.panY) + view.displayHeight / 2;
-		y1 = yZoom * (y1 - yOff + engineY - this.originY + view.panY) + view.displayHeight / 2;
-		x1 = xZoom * (x1 - xOff + engineX - this.originX + view.panX) + view.displayWidth / 2 + (this.isHex ? (view.displayHeight / 2 - xy1) / 2 : 0);
-		xy2 = xZoom * (y2 - yOff + engineY - this.originY + view.panY) + view.displayHeight / 2;
-		y2 = yZoom * (y2 - yOff + engineY - this.originY + view.panY) + view.displayHeight / 2;
-		x2 = xZoom * (x2 - xOff + engineX - this.originX + view.panX) + view.displayWidth / 2 + (this.isHex ? (view.displayHeight / 2 - xy2) / 2 : 0);
+		xy1 = xZoom * (y1 + engineY) + view.displayHeight / 2;
+		y1 = yZoom * (y1 + engineY) + view.displayHeight / 2;
+		x1 = xZoom * (x1 + engineX) + view.displayWidth / 2 + (this.isHex ? (view.displayHeight / 2 - xy1) / 2 : 0);
+		xy2 = xZoom * (y2 + engineY) + view.displayHeight / 2;
+		y2 = yZoom * (y2 + engineY) + view.displayHeight / 2;
+		x2 = xZoom * (x2 + engineX) + view.displayWidth / 2 + (this.isHex ? (view.displayHeight / 2 - xy2) / 2 : 0);
 
 		// draw a translucent box
 		ctx.fillStyle = colour;
 		ctx.globalAlpha = 0.5;
 		if (!this.isHex) {
 			if (!this.forceRectangles && this.isTriangular && this.zoom >= 4) {
-				if (view.posDefined) {
-					xOff -= view.posXOffset * 2;
-					yOff -= view.posYOffset * 2;
-				}
-				this.drawTriangleSelection(mouseCellX, mouseCellY, mouseCellX + width - 1, mouseCellY + height - 1, xOff, yOff);
+				this.drawTriangleSelection(mouseCellX, mouseCellY, mouseCellX + width - 1, mouseCellY + height - 1, 0, 0);
 			} else {
 				if (this.angle !== 0) {
 					ctx.beginPath();
@@ -50917,14 +50890,10 @@ This file is part of LifeViewer
 			}
 		} else {
 			if (!this.forceRectangles && yZoom >= 4) {
-				if (view.posDefined) {
-					xOff -= view.posXOffset * 2;
-					yOff -= view.posYOffset * 2;
-				}
 				if (view.pasteMask !== null) {
-					this.drawHexCellsInSelection(mouseCellX, mouseCellY, mouseCellX + width - 1, mouseCellY + height - 1, xOff, yOff, view.pasteMask);
+					this.drawHexCellsInSelection(mouseCellX, mouseCellY, mouseCellX + width - 1, mouseCellY + height - 1, 0, 0, view.pasteMask);
 				} else {
-					this.drawHexSelection(mouseCellX, mouseCellY, mouseCellX + width - 1, mouseCellY + height - 1, xOff, yOff);
+					this.drawHexSelection(mouseCellX, mouseCellY, mouseCellX + width - 1, mouseCellY + height - 1, 0, 0);
 				}
 			} else {
 				ctx.beginPath();
@@ -50960,9 +50929,9 @@ This file is part of LifeViewer
 			}
 
 			// compute starting coordinates
-			xy1 = xZoom * (mouseCellY + y - yOff + engineY - this.originY + view.panY) + view.displayHeight / 2;
-			y1 = yZoom * (mouseCellY + y - yOff + engineY - this.originY + view.panY) + view.displayHeight / 2;
-			x1 = xZoom * (mouseCellX + x - xOff + engineX - this.originX + view.panX) + view.displayWidth / 2 + (this.isHex ? (view.displayHeight / 2 - xy1) / 2 : 0);
+			xy1 = xZoom * (mouseCellY + y + engineY) + view.displayHeight / 2;
+			y1 = yZoom * (mouseCellY + y + engineY) + view.displayHeight / 2;
+			x1 = xZoom * (mouseCellX + x + engineX) + view.displayWidth / 2 + (this.isHex ? (view.displayHeight / 2 - xy1) / 2 : 0);
 			if (this.camAngle !== 0) {
 				this.rotateCoords(x1, y1, coords);
 				x1 = coords[0];
@@ -50974,10 +50943,10 @@ This file is part of LifeViewer
 			// draw cells
 			ctx.fillStyle = this.selectedCellsColour;
 			if (this.isHex && !this.forceRectangles && yZoom >= 4) {
-				this.drawHexCellsInSelection(mouseCellX, mouseCellY, mouseCellX + width - 1, mouseCellY + height - 1, xOff, yOff, view.pasteBuffer);
+				this.drawHexCellsInSelection(mouseCellX, mouseCellY, mouseCellX + width - 1, mouseCellY + height - 1, 0, 0, view.pasteBuffer);
 			} else {
 				if (!this.forceRectangles && this.isTriangular && this.zoom >= 4) {
-					this.drawTriangleCellsInSelection(mouseCellX, mouseCellY, mouseCellX + width - 1, mouseCellY + height - 1, xOff, yOff, view.pasteBuffer);
+					this.drawTriangleCellsInSelection(mouseCellX, mouseCellY, mouseCellX + width - 1, mouseCellY + height - 1, 0, 0, view.pasteBuffer);
 				} else {
 					ctx.beginPath();
 					i = 0;
@@ -51053,9 +51022,7 @@ This file is part of LifeViewer
 	Life.prototype.drawSelections = function(/** @type {View} */ view) {
 		var	/** @type {number} */ position = (view.pastePosition + 0.5) | 0,
 			/** @type {number} */ mouseX = view.menuManager.mouseLastX,
-			/** @type {number} */ mouseY = view.menuManager.mouseLastY,
-			/** @type {number} */ xOff = view.panX - view.xOffset,
-			/** @type {number} */ yOff = view.panY - view.yOffset;
+			/** @type {number} */ mouseY = view.menuManager.mouseLastY;
 
 		if (view.isSelection || view.drawingSelection) {
 			this.drawBox(view, view.selectionBox, this.selectColour);
@@ -51066,7 +51033,7 @@ This file is part of LifeViewer
 			mouseY = view.menuManager.mouseLastY;
 			if (mouseX !== -1) {
 				view.updateCellLocation(mouseX, mouseY);
-				this.drawPasteWithCells(view, view.cellX - xOff, view.cellY - yOff, position, this.pasteColour);
+				this.drawPasteWithCells(view, view.cellX, view.cellY, position, this.pasteColour);
 			}
 		}
 	};
@@ -51128,11 +51095,12 @@ This file is part of LifeViewer
 			/** @type {number} */ xy2 = 0,
 			/** @type {number} */ width = 0,
 			/** @type {number} */ height = 0,
-			/** @type {number} */ yOff = view.panY - view.yOffset,
-			/** @type {number} */ xOff = view.panX - view.xOffset,
+			/** @type {Array<number>} */ offsets = view.getSelectionOffsets(),
+			/** @type {number} */ xOff = offsets[0],
+			/** @type {number} */ yOff = offsets[1],
 			/** @type {number} */ swap = 0,
-			/** @type {number} */ engineY = view.panY - this.yOff,
-			/** @type {number} */ engineX = view.panX - this.xOff - (this.isHex ? this.yOff / 2 : 0),
+			/** @type {number} */ engineY = yOff - this.yOff - this.originY,
+			/** @type {number} */ engineX = xOff - this.xOff - this.originX - (this.isHex ? this.yOff / 2 : 0),
 			/** @type {Array<number>} */ coords = [0, 0],
 			/** @type {number} */ i = 0,
 			/** @type {number} */ angleOff = (this.angle !== 0 ? 1 : 0),
@@ -51153,31 +51121,19 @@ This file is part of LifeViewer
 		width = x2 - x1 + 1;
 		height = y2 - y1 + 1;
 
-		// adjust if CXRLE Pos defined
-		if (view.posDefined) {
-			if (view.engine.boundedGridType !== -1) {
-				xOff += Math.floor(view.specifiedWidth / 2);
-				yOff += Math.floor(view.specifiedHeight / 2);
-			}
-		}
-
 		// convert cell coordinates to screen coordinates
-		xy1 = xZoom * (y1 - yOff + engineY - this.originY + view.panY) + view.displayHeight / 2;
-		y1 = yZoom * (y1 - yOff + engineY - this.originY + view.panY) + view.displayHeight / 2;
-		x1 = xZoom * (x1 - xOff + engineX - this.originX + view.panX) + view.displayWidth / 2 + (this.isHex ? (view.displayHeight / 2 - xy1) / 2 : 0);
-		xy2 = xZoom * (y2 + 1 - yOff + engineY - this.originY + view.panY) + view.displayHeight / 2;
-		y2 = yZoom * (y2 + 1 - yOff + engineY - this.originY + view.panY) + view.displayHeight / 2;
-		x2 = xZoom * (x2 + 1 - xOff + engineX - this.originX + view.panX) + view.displayWidth / 2 + (this.isHex ? (view.displayHeight / 2 - xy2) / 2 : 0);
+		xy1 = xZoom * (y1 + engineY) + view.displayHeight / 2;
+		y1 = yZoom * (y1 + engineY) + view.displayHeight / 2;
+		x1 = xZoom * (x1 + engineX) + view.displayWidth / 2 + (this.isHex ? (view.displayHeight / 2 - xy1) / 2 : 0);
+		xy2 = xZoom * (y2 + 1 + engineY) + view.displayHeight / 2;
+		y2 = yZoom * (y2 + 1 + engineY) + view.displayHeight / 2;
+		x2 = xZoom * (x2 + 1 + engineX) + view.displayWidth / 2 + (this.isHex ? (view.displayHeight / 2 - xy2) / 2 : 0);
 
 		// draw a translucent box
 		ctx.fillStyle = colour;
 		ctx.globalAlpha = 0.5;
 		if (!this.isHex) {
 			if (this.isTriangular && !this.forceRectangles && this.zoom >= 4) {
-				if (view.posDefined) {
-					xOff += view.posXOffset * 2;
-					yOff += view.posYOffset * 2;
-				}
 				this.drawTriangleSelection(selBox.leftX, selBox.bottomY, selBox.rightX, selBox.topY, xOff, yOff);
 			} else {
 				if (this.angle !== 0) {
@@ -51199,10 +51155,6 @@ This file is part of LifeViewer
 		} else {
 			// check for hexagons (rather than offset squares)
 			if (!this.forceRectangles && yZoom >= 4) {
-				if (view.posDefined) {
-					xOff += view.posXOffset * 2;
-					yOff += view.posYOffset * 2;
-				}
 				if (mask !== null) {
 					// draw just the cells in a hexagonal selection
 					this.drawHexCellsInSelection(selBox.leftX, selBox.bottomY, selBox.rightX, selBox.topY, xOff, yOff, mask.cells);
