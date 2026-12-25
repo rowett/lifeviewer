@@ -2283,13 +2283,13 @@ This file is part of LifeViewer
 					}
 					y = this.renderHelpLine(view, itemName, this.rgbString(view.engine.redChannel[j], view.engine.greenChannel[j], view.engine.blueChannel[j]), ctx, x, y, height, helpLine);
 				}
-				if (view.historyStates > 0) {
+				if (view.engine.hasVisibleHistory()) {
 					j = view.historyStates;
 					this.renderColourBox(view, view.engine.redChannel[j], view.engine.greenChannel[j], view.engine.blueChannel[j], ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
-					y = this.renderHelpLine(view, "Dead", this.rgbString(view.engine.redChannel[j], view.engine.greenChannel[j], view.engine.blueChannel[j]), ctx, x, y, height, helpLine);
+					y = this.renderHelpLine(view, view.historyStates === 1 ? "DeadRamp" : "Dead", this.rgbString(view.engine.redChannel[j], view.engine.greenChannel[j], view.engine.blueChannel[j]), ctx, x, y, height, helpLine);
 					if (view.historyStates > 1) {
 						j = 1;
-						if (theme.deadRange.startColour.red !== theme.deadRange.endColour.red || theme.deadRange.startColour.green !== theme.deadRange.endColour.green || theme.deadRange.startColour.blue !== theme.deadRange.endColour.blue) {
+						if (!theme.deadRangeGen.startColour.isSameColour(theme.deadRangeGen.endColour)) {
 							this.renderColourBox(view, view.engine.redChannel[j], view.engine.greenChannel[j], view.engine.blueChannel[j], ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
 							y = this.renderHelpLine(view, "DeadRamp", this.rgbString(view.engine.redChannel[j], view.engine.greenChannel[j], view.engine.blueChannel[j]), ctx, x, y, height, helpLine);
 						} else {
@@ -2321,13 +2321,13 @@ This file is part of LifeViewer
 							this.renderColourBox(view, view.engine.redChannel[j], view.engine.greenChannel[j], view.engine.blueChannel[j], ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
 							y = this.renderHelpLine(view, "Dying " + i, this.rgbString(view.engine.redChannel[j], view.engine.greenChannel[j], view.engine.blueChannel[j]), ctx, x, y, height, helpLine);
 						}
-						if (view.historyStates > 0) {
+						if (view.engine.hasVisibleHistory()) {
 							j = view.historyStates;
 							this.renderColourBox(view, view.engine.redChannel[j], view.engine.greenChannel[j], view.engine.blueChannel[j], ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
-							y = this.renderHelpLine(view, "Dead", this.rgbString(view.engine.redChannel[j], view.engine.greenChannel[j], view.engine.blueChannel[j]), ctx, x, y, height, helpLine);
+							y = this.renderHelpLine(view, view.historyStates === 1 ? "DeadRamp" : "Dead", this.rgbString(view.engine.redChannel[j], view.engine.greenChannel[j], view.engine.blueChannel[j]), ctx, x, y, height, helpLine);
 							if (view.historyStates > 1) {
 								j = 1;
-								if (theme.deadRange.startColour.red !== theme.deadRange.endColour.red || theme.deadRange.startColour.green !== theme.deadRange.endColour.green || theme.deadRange.startColour.blue !== theme.deadRange.endColour.blue) {
+								if (!theme.deadRangeGen.startColour.isSameColour(theme.deadRangeGen.endColour)) {
 									this.renderColourBox(view, view.engine.redChannel[j], view.engine.greenChannel[j], view.engine.blueChannel[j], ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
 									y = this.renderHelpLine(view, "DeadRamp", this.rgbString(view.engine.redChannel[j], view.engine.greenChannel[j], view.engine.blueChannel[j]), ctx, x, y, height, helpLine);
 								} else {
@@ -2783,6 +2783,36 @@ This file is part of LifeViewer
 		}
 	};
 
+	// render the dead cell descriptions at the top of the Themes help
+	/** @returns {number} */
+	Help.renderDeadThemeHelp = function(/** @type {View} */ view, /** @type {CanvasRenderingContext2D} */ ctx, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ height, /** @type {number} */ helpLine) {
+		// history cells need two history states to use DEAD and one to use DEADRAMP
+		if (view.historyStates > 1) {
+			y = this.renderHelpLine(view, "DEAD", "cell just died", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, "DEADRAMP", "cell dead for several generations", ctx, x, y, height, helpLine);
+		} else if (view.historyStates === 1) {
+			y = this.renderHelpLine(view, "DEADRAMP", "cell dead", ctx, x, y, height, helpLine);
+		}
+
+		return y;
+	};
+
+	// render the number of history states at the top of the Themes help
+	/** @returns {number} */
+	Help.renderHistoryStatesHelp = function(/** @type {View} */ view, /** @type {CanvasRenderingContext2D} */ ctx, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ height, /** @type {number} */ helpLine) {
+		var	/** @type {string} */ text = view.historyStates + " (" + Keywords.historyStatesWord + ") ";
+
+		if (view.historyStates > 1) {
+			text += "states from DEAD to DEADRAMP";
+		} else if (view.historyStates === 1) {
+			text += "so DEAD is not used";
+		} else {
+			text += "so DEAD and DEADRAMP are not used";
+		}
+
+		return this.renderHelpLine(view, "", text, ctx, x, y, height, helpLine);
+	};
+
 	// render themes topic
 	Help.renderThemesTopic = function(/** @type {View} */ view, /** @type {CanvasRenderingContext2D} */ ctx, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ height, /** @type {number} */ helpLine) {
 		var	/** @type {number} */ i = 0,
@@ -2831,13 +2861,20 @@ This file is part of LifeViewer
 		if (view.engine.multiNumStates <= 2) {
 			y = this.renderHelpLine(view, "", "Two-state Themes:", ctx, x, y, height, helpLine);
 			y = this.renderHelpLine(view, "BACKGROUND", "cell never occupied", ctx, x, y, height, helpLine);
-			y = this.renderHelpLine(view, "ALIVE", "cell just born", ctx, x, y, height, helpLine);
-			y = this.renderHelpLine(view, "ALIVERAMP", "cell alive for several generations", ctx, x, y, height, helpLine);
-			y = this.renderHelpLine(view, "DEAD", "cell just died", ctx, x, y, height, helpLine);
-			y = this.renderHelpLine(view, "DEADRAMP", "cell dead for several generations", ctx, x, y, height, helpLine);
+			if (view.aliveStates > 0) {
+				y = this.renderHelpLine(view, "ALIVE", "cell just born", ctx, x, y, height, helpLine);
+				y = this.renderHelpLine(view, "ALIVERAMP", "cell alive for several generations", ctx, x, y, height, helpLine);
+			} else {
+				y = this.renderHelpLine(view, "ALIVE", "cell alive", ctx, x, y, height, helpLine);
+			}
+			y = this.renderDeadThemeHelp(view, ctx, x, y, height, helpLine);
 			y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
-			y = this.renderHelpLine(view, "", view.aliveStates + " (" + Keywords.aliveStatesWord + ") states from ALIVE to ALIVERAMP", ctx, x, y, height, helpLine);
-			y = this.renderHelpLine(view, "", view.historyStates + " (" + Keywords.historyStatesWord + ") states from DEAD to DEADRAMP", ctx, x, y, height, helpLine);
+			if (view.aliveStates > 0) {
+				y = this.renderHelpLine(view, "", view.aliveStates + " (" + Keywords.aliveStatesWord + ") states from ALIVE to ALIVERAMP", ctx, x, y, height, helpLine);
+			} else {
+				y = this.renderHelpLine(view, "", "0 (" + Keywords.aliveStatesWord + ") so ALIVERAMP is not used", ctx, x, y, height, helpLine);
+			}
+			y = this.renderHistoryStatesHelp(view, ctx, x, y, height, helpLine);
 
 			// draw each 2-state theme except the custom theme
 			for (i = 0; i < view.engine.themes.length - 1; i += 1) {
@@ -2904,10 +2941,9 @@ This file is part of LifeViewer
 			if (view.engine.isPCA) {
 				y = this.renderHelpLine(view, "", "PCA Themes:", ctx, x, y, height, helpLine);
 				y = this.renderHelpLine(view, "BACKGROUND", "cell never occupied", ctx, x, y, height, helpLine);
-				y = this.renderHelpLine(view, "DEAD", "cell just died", ctx, x, y, height, helpLine);
-				y = this.renderHelpLine(view, "DEADRAMP", "cell dead for several generations", ctx, x, y, height, helpLine);
+				y = this.renderDeadThemeHelp(view, ctx, x, y, height, helpLine);
 				y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
-				y = this.renderHelpLine(view, "", view.historyStates + " (" + Keywords.historyStatesWord + ") states from DEAD to DEADRAMP", ctx, x, y, height, helpLine);
+				y = this.renderHistoryStatesHelp(view, ctx, x, y, height, helpLine);
 				for (i = 0; i < view.engine.themes.length - 1; i += 1) {
 					y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
 					theme = view.engine.themes[i];
@@ -2937,12 +2973,14 @@ This file is part of LifeViewer
 						y = this.renderHelpLine(view, itemName, this.rgbString(theme.pcaCols[k - 1].red, theme.pcaCols[k - 1].green, theme.pcaCols[k - 1].blue), ctx, x, y, height, helpLine);
 					}
 
-					// dead colour
-					this.renderColourBox(view, theme.deadRangeGen.endColour.red, theme.deadRangeGen.endColour.green, theme.deadRangeGen.endColour.blue, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
-					y = this.renderHelpLine(view, "DEAD", this.rgbObjectString(theme.deadRangeGen.endColour), ctx, x, y, height, helpLine);
+					// dead colour (history cells need two history states to use DEAD and one to use DEADRAMP)
+					if (view.historyStates > 1) {
+						this.renderColourBox(view, theme.deadRangeGen.endColour.red, theme.deadRangeGen.endColour.green, theme.deadRangeGen.endColour.blue, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
+						y = this.renderHelpLine(view, "DEAD", this.rgbObjectString(theme.deadRangeGen.endColour), ctx, x, y, height, helpLine);
+					}
 
-					// dead ramp if different than dead
-					if (!(theme.deadRangeGen.startColour.red === theme.deadRangeGen.endColour.red && theme.deadRangeGen.startColour.green === theme.deadRangeGen.endColour.green && theme.deadRangeGen.startColour.blue === theme.deadRangeGen.endColour.blue)) {
+					// dead ramp if different than dead (or DEAD is not used)
+					if (view.historyStates === 1 || (view.historyStates > 1 && !theme.deadRangeGen.startColour.isSameColour(theme.deadRangeGen.endColour))) {
 						this.renderColourBox(view, theme.deadRangeGen.startColour.red, theme.deadRangeGen.startColour.green, theme.deadRangeGen.startColour.blue, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
 						y = this.renderHelpLine(view, "DEADRAMP", this.rgbObjectString(theme.deadRangeGen.startColour), ctx, x, y, height, helpLine);
 					}
@@ -2965,12 +3003,17 @@ This file is part of LifeViewer
 				y = this.renderHelpLine(view, "BACKGROUND", "cell never occupied", ctx, x, y, height, helpLine);
 				y = this.renderHelpLine(view, "ALIVE", "cell alive", ctx, x, y, height, helpLine);
 				y = this.renderHelpLine(view, "DYING", "cell just starting dying", ctx, x, y, height, helpLine);
-				y = this.renderHelpLine(view, "DYINGRAMP", "cell about to die", ctx, x, y, height, helpLine);
-				y = this.renderHelpLine(view, "DEAD", "cell just died", ctx, x, y, height, helpLine);
-				y = this.renderHelpLine(view, "DEADRAMP", "cell dead for several generations", ctx, x, y, height, helpLine);
+				if (view.engine.multiNumStates !== 3) {
+					y = this.renderHelpLine(view, "DYINGRAMP", "cell about to die", ctx, x, y, height, helpLine);
+				}
+				y = this.renderDeadThemeHelp(view, ctx, x, y, height, helpLine);
 				y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
-				y = this.renderHelpLine(view, "", "Rule defines " + (view.engine.multiNumStates < 2 ? "" : String(view.engine.multiNumStates - 1) + " ") + "states from DYING to DYINGRAMP", ctx, x, y, height, helpLine);
-				y = this.renderHelpLine(view, "", view.historyStates + " (HISTORYSTATES) states from DEAD to DEADRAMP", ctx, x, y, height, helpLine);
+				if (view.engine.multiNumStates === 3) {
+					y = this.renderHelpLine(view, "", "Rule defines 1 DYING state", ctx, x, y, height, helpLine);
+				} else {
+					y = this.renderHelpLine(view, "", "Rule defines " + (view.engine.multiNumStates < 2 ? "" : String(view.engine.multiNumStates - 2) + " ") + "states from DYING to DYINGRAMP", ctx, x, y, height, helpLine);
+				}
+				y = this.renderHistoryStatesHelp(view, ctx, x, y, height, helpLine);
 
 				// draw each multi-state theme except the custom theme
 				for (i = 0; i < view.engine.themes.length - 1; i += 1) {

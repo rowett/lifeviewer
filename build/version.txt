@@ -1,3 +1,11 @@
+Build 1399
+- fixed THUMBLAUNCH with STARTFROM losing cells in triangular patterns
+- fixed PCA cells that die at the edge of the maximum size grid not creating history
+- fixed history cells at the edge of the maximum size grid sometimes not fading in Larger than Life and HROT patterns
+- Help>Themes no longer describes ALIVERAMP, DEAD or DEADRAMP if AGESTATES or HISTORYSTATES mean they are not used
+- fixed Help>Themes showing one too many DYING states for multi-state rules
+- fixed Help>Info>Cells showing Dead and DeadRamp for multi-state rules when the Theme does not show history
+
 Build 1398
 - fixed Undo, step back and Go to generation losing edits made at T=0 (after more than 3264 generations for Undo and step back)
 - fixed step back showing only part of the pattern after using Advance Selection or Advance Outside, playing, then using it again

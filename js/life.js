@@ -922,6 +922,9 @@ This file is part of LifeViewer
 		// area processed by the PCA iterator in the last generation
 		/** @type {BoundingBox} */ this.pcaDoneBox = new BoundingBox(0, 0, 0, 0);
 
+		// number of generations that HROT history or dying cells could remain at the edge of a maximum size grid
+		/** @type {number} */ this.HRBoundaryHistory = 0;
+
 		// saved bounding box
 		/** @type {BoundingBox} */ this.saveBox = new BoundingBox(0, 0, 0, 0);
 
@@ -10780,6 +10783,11 @@ This file is part of LifeViewer
 		this.HROTBox.rightX = snapshot.HROTBox.rightX;
 		this.HROTBox.topY = snapshot.HROTBox.topY;
 
+		// there may be history cells at the boundary of a maximum size grid
+		if (this.isHROT && this.boundedGridType === -1 && (this.width === this.maxGridSize || this.height === this.maxGridSize)) {
+			this.HRBoundaryHistory = 256;
+		}
+
 		// restore the population
 		this.population = snapshot.population;
 		this.births = snapshot.births;
@@ -16833,7 +16841,7 @@ This file is part of LifeViewer
 		rightX = newRightX >> (this.tilePower + 4);
 
 		// shrink the tile grid to the pattern unless thumb launch mode and the pattern is static
-		if (this.view.thumbLaunch && !this.view.autoStart && this.view.startFrom !== -1 && !this.view.autoIdentify) {
+		if (this.view.thumbLaunch && !this.view.autoStart && this.view.startFrom === -1 && !this.view.autoIdentify) {
 			// set the current tile grid from the bounding box
 			for (h = bottomY; h <= topY; h += 1) {
 				tileRow = tileGrid[h];
@@ -21457,7 +21465,11 @@ This file is part of LifeViewer
 			/** @type {BoundingBox} */ identifyHistoryBox = this.identifyHistoryBox,
 			/** @type {number} */ boundarySize = 16,
 			/** @type {number} */ currentPop = 0,
-			/** @type {number} */ timing = 0;
+			/** @type {number} */ timing = 0,
+			/** @type {number} */ leftX = 0,
+			/** @type {number} */ bottomY = 0,
+			/** @type {number} */ rightX = 0,
+			/** @type {number} */ topY = 0;
 
 		// mark no cells killed by hitting boundary
 		this.cellsCleared = 0;
@@ -21496,8 +21508,19 @@ This file is part of LifeViewer
 				this.nextGenerationPCATile();
 			} else {
 				if (this.isHROT) {
+					// save the bounding box since cells outside it at the grid boundary are not updated by the iterator
+					bottomY = zoomBox.bottomY;
+					leftX = zoomBox.leftX;
+					topY = zoomBox.topY;
+					rightX = zoomBox.rightX;
+
 					// compute HROT next generation
 					this.HROT.nextGenerationHROT(this.counter);
+
+					// update history left at the grid boundary
+					if (this.HRBoundaryHistory > 0) {
+						this.updateHRBoundaryHistory(leftX, bottomY, rightX, topY);
+					}
 				} else {
 					// stats are required if they are on but not for multi-state rules which compute their own stats
 					if (this.isMargolus) {
@@ -21623,9 +21646,9 @@ This file is part of LifeViewer
 
 		// clear boundary if maximum grid size
 		if (this.width === this.maxGridSize || this.height === this.maxGridSize) {
-			// PCA cells on the outer row and column are never updated by the iterator so always clear them
+			// PCA cells on the outer row and column are not updated by the iterator so always kill them
 			if (this.isPCA) {
-				this.clearPCAGridEdge();
+				this.killPCAGridEdge();
 			}
 
 			// check for LtL or HROT
@@ -23277,28 +23300,42 @@ This file is part of LifeViewer
 	};
 
 
-	// clear the outer row and column of both PCA colour grids (the iterator never writes them so cells left there
-	// would remain visible or strobe between the two buffers after the boundary killed them)
-	Life.prototype.clearPCAGridEdge = function() {
-		var	/** @type {Array<Array<Uint8Array>>} */ grids = [this.colourGrid, this.nextColourGrid],
-			/** @type {Array<Uint8Array>} */ grid = null,
-			/** @type {Array<Uint8Array>} */ current = this.colourGrid,
+	// kill cells in the outer row and column of both PCA colour grids and update their history (the iterator doesn't update
+	// them so cells left there would remain visible or strobe between the two buffers after the boundary killed them)
+	Life.prototype.killPCAGridEdge = function() {
+		var	/** @type {Array<Uint8Array>} */ current = this.colourGrid,
 			/** @type {Array<Uint8Array>} */ previous = this.nextColourGrid,
+			/** @type {Array<Uint16Array>} */ colourTileHistoryGrid = this.colourTileHistoryGrid,
 			/** @type {number} */ ht = this.colourGrid.length,
 			/** @type {number} */ wd = this.colourGrid[0].length,
-			/** @type {number} */ i = 0,
 			/** @type {number} */ y = 0,
 			/** @type {number} */ x = 0,
 			me = this;
 
-		// account for a cleared edge cell: it ends this generation dead so any bits it had last generation died and any
+		// kill an edge cell: it ends this generation dead so any bits it had last generation died and any
 		// bits the iterator gave it were not born
-		var account = function(/** @type {number} */ cx, /** @type {number} */ cy) {
+		var killCell = function(/** @type {number} */ cx, /** @type {number} */ cy) {
 			var	/** @type {number} */ deadState = me.historyStates,
 				/** @type {number} */ c = current[cy][cx],
 				/** @type {number} */ p = previous[cy][cx],
+				/** @type {number} */ history = p,
 				/** @type {BoundingBox} */ done = me.pcaDoneBox;
 
+			// a cell that just died starts its history and older history cells fade
+			if (c > deadState || p > deadState) {
+				history = deadState;
+			} else if (p > 1) {
+				history = p - 1;
+			}
+
+			// update both buffers
+			current[cy][cx] = history;
+			previous[cy][cx] = history;
+			if (history > 0) {
+				colourTileHistoryGrid[cy >> 4][cx >> 8] |= (1 << (~(cx >> 4) & 15));
+			}
+
+			// update statistics
 			c = (c > deadState ? c - deadState : 0);
 			p = (p > deadState ? p - deadState : 0);
 			if (cx >= done.leftX && cx <= done.rightX && cy >= done.bottomY && cy <= done.topY) {
@@ -23318,25 +23355,14 @@ This file is part of LifeViewer
 			previous = this.colourGrid;
 		}
 
-		// account for the cells being cleared
+		// kill the edge cells
 		for (x = 0; x < wd; x += 1) {
-			account(x, 0);
-			account(x, ht - 1);
+			killCell(x, 0);
+			killCell(x, ht - 1);
 		}
 		for (y = 1; y < ht - 1; y += 1) {
-			account(0, y);
-			account(wd - 1, y);
-		}
-
-		// clear both buffers
-		for (i = 0; i < grids.length; i += 1) {
-			grid = grids[i];
-			grid[0].fill(0);
-			grid[ht - 1].fill(0);
-			for (y = 1; y < ht - 1; y += 1) {
-				grid[y][0] = 0;
-				grid[y][wd - 1] = 0;
-			}
+			killCell(0, y);
+			killCell(wd - 1, y);
 		}
 	};
 
@@ -23423,6 +23449,69 @@ This file is part of LifeViewer
 		}
 	};
 
+	// update history and dying cells at the grid boundary for HROT patterns
+	// (the bounding box is clipped when patterns are removed at the boundary so the iterator does not update cells outside it)
+	Life.prototype.updateHRBoundaryHistory = function(/** @type {number} */ leftX, /** @type {number} */ bottomY, /** @type {number} */ rightX, /** @type {number} */ topY) {
+		var	/** @type {Array<Uint8Array>} */ colourGrid = this.colourGrid,
+			/** @type {Uint8Array} */ colourRow = null,
+			/** @type {Uint16Array} */ colourTileRow = null,
+
+			// height and width
+			/** @type {number} */ ht = colourGrid.length,
+			/** @type {number} */ wd = colourGrid[0].length,
+
+			// size of the boundary (must match the call to clearHRBoundary)
+			/** @type {number} */ xBoundary = this.HROT.xrange * 2 + 1,
+			/** @type {number} */ yBoundary = this.HROT.xrange * 2 + 1,
+
+			// states that fade
+			/** @type {number} */ minDeadState = (this.multiNumStates > 2) ? 1 : LifeConstants.deadMin,
+			/** @type {number} */ alive = (this.multiNumStates > 2) ? this.multiNumStates + this.historyStates - 1 : LifeConstants.aliveStart,
+
+			// counters
+			/** @type {number} */ state = 0,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0;
+
+		// multi-state rules without history have no minimum state
+		if (this.multiNumStates > 2 && this.historyStates === 0) {
+			minDeadState = 0;
+		}
+
+		// area updated by the iterator
+		leftX -= this.HROT.xrange;
+		rightX += this.HROT.xrange;
+		bottomY -= this.HROT.yrange;
+		topY += this.HROT.yrange;
+
+		for (y = 0; y < ht; y += 1) {
+			colourRow = colourGrid[y];
+			colourTileRow = this.colourTileHistoryGrid[y >> 4];
+			for (x = 0; x < wd; x += 1) {
+				// skip the middle of the row if it is not in the top or bottom boundary
+				if (x === xBoundary + 1 && y > yBoundary && y < ht - yBoundary - 1) {
+					x = wd - xBoundary - 1;
+				}
+
+				// check the iterator did not update the cell
+				if (x < leftX || x > rightX || y < bottomY || y > topY) {
+					state = colourRow[x];
+					if (state > minDeadState && state < alive) {
+						if (this.multiNumStates > 2) {
+							state -= 1;
+						} else {
+							state = this.colourLookup16[state];
+						}
+						colourRow[x] = state;
+						colourTileRow[x >> 8] |= (1 << (~(x >> 4) & 15));
+					}
+				}
+			}
+		}
+
+		this.HRBoundaryHistory -= 1;
+	};
+
 	// remove HROT patterns that touch the boundary
 	Life.prototype.clearHRBoundary = function(/** @type {number} */ xrange, /** @type {number} */ yrange) {
 		// grid
@@ -23446,6 +23535,9 @@ This file is part of LifeViewer
 			// counters
 			/** @type {number} */ x = 0,
 			/** @type {number} */ y = 0;
+
+		// history cells at the boundary will need to be updated
+		this.HRBoundaryHistory = 256;
 
 		// clear top boundary
 		if ((ht - topY - 1) <= yrange) {
@@ -51636,6 +51728,25 @@ This file is part of LifeViewer
 				}
 			}
 		}
+	};
+
+	// check whether history cells can be seen for PCA, Generations and multi-state HROT patterns
+	/** @returns {boolean} */
+	Life.prototype.hasVisibleHistory = function() {
+		var	/** @type {Theme} */ theme = this.themes[this.colourTheme],
+			/** @type {boolean} */ result = false;
+
+		if (this.view.historyStates > 0) {
+			// history can be seen unless every history colour is the same as the background
+			result = !(theme.deadRangeGen.startColour.isSameColour(theme.deadRangeGen.endColour) && theme.deadRangeGen.startColour.isSameColour(theme.unoccupiedGen));
+
+			// check for custom background
+			if (this.customColours && this.customColours.length > 0 && this.customColours[0] !== -1 && this.colourTheme === this.numThemes) {
+				result = true;
+			}
+		}
+
+		return result;
 	};
 
 	// check whether live cells don't age and dead cells have no history when drawing 2-state patterns
