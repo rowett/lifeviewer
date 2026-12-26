@@ -3581,7 +3581,7 @@ This file is part of LifeViewer
 					births = this.sharedBuffer[9];
 					deaths = this.sharedBuffer[10];
 				} else {
-					for (i = yrange; i <= this.nrows - yrange; i += 1) {
+					for (i = yrange; i < this.nrows - yrange; i += 1) {
 						im1 = i - 1;
 						countRowIm1 = counts[im1];
 						ipr = i + yrange;
@@ -3601,7 +3601,7 @@ This file is part of LifeViewer
 						// check for non-deterministic algo
 						if (useRandom) {
 							// non-deterministic version
-							for (j = xrange; j <= this.ncols - xrange; j += 1) {
+							for (j = xrange; j < this.ncols - xrange; j += 1) {
 								jpr = j + xrange;
 								jmr = j - xrange;
 								count = this.getCount2(ipr , j, countRowIpr)   - this.getCount2(im1 , jpr + 1, countRowIm1) - this.getCount2(im1 , jmr - 1, countRowIm1) + this.getCount2(imrm2 , j, countRowImrm2) +
@@ -3666,7 +3666,7 @@ This file is part of LifeViewer
 							}
 						} else {
 							// deterministic version
-							for (j = xrange; j <= this.ncols - xrange; j += 1) {
+							for (j = xrange; j < this.ncols - xrange; j += 1) {
 								jpr = j + xrange;
 								jmr = j - xrange;
 								count = this.getCount2(ipr , j, countRowIpr)   - this.getCount2(im1 , jpr + 1, countRowIm1) - this.getCount2(im1 , jmr - 1, countRowIm1) + this.getCount2(imrm2 , j, countRowImrm2) +
@@ -6346,7 +6346,7 @@ This file is part of LifeViewer
 					births = this.sharedBuffer[9];
 					deaths = this.sharedBuffer[10];
 				} else {
-					for (i = yrange; i <= this.nrows - yrange; i += 1) {
+					for (i = yrange; i < this.nrows - yrange; i += 1) {
 						im1 = i - 1;
 						countRowIm1 = counts[im1];
 						ipr = i + yrange;
@@ -6366,7 +6366,7 @@ This file is part of LifeViewer
 						// check for non-deterministic algo
 						if (useRandom) {
 							// non-deterministic version
-							for (j = xrange; j <= this.ncols - xrange; j += 1) {
+							for (j = xrange; j < this.ncols - xrange; j += 1) {
 								jpr = j + xrange;
 								jmr = j - xrange;
 								count = this.getCount2(ipr , j, countRowIpr)   - this.getCount2(im1 , jpr + 1, countRowIm1) - this.getCount2(im1 , jmr - 1, countRowIm1) + this.getCount2(imrm2 , j, countRowImrm2) +
@@ -6442,7 +6442,7 @@ This file is part of LifeViewer
 							}
 						} else {
 							// deterministic version
-							for (j = xrange; j <= this.ncols - xrange; j += 1) {
+							for (j = xrange; j < this.ncols - xrange; j += 1) {
 								jpr = j + xrange;
 								jmr = j - xrange;
 								count = this.getCount2(ipr , j, countRowIpr)   - this.getCount2(im1 , jpr + 1, countRowIm1) - this.getCount2(im1 , jmr - 1, countRowIm1) + this.getCount2(imrm2 , j, countRowImrm2) +

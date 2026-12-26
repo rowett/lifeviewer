@@ -776,6 +776,13 @@ This file is part of LifeViewer
 	 * @constructor
 	 */
 	function WaypointManager() {
+		// tilt and projection used when drawing annotations
+		/** @type {number} */ this.tilt = 0;
+		/** @type {number} */ this.tiltScale = 0;
+		/** @type {number} */ this.tiltMinW = 0;
+		/** @type {number} */ this.tiltHalfWidth = 0;
+		/** @type {number} */ this.tiltHalfHeight = 0;
+
 		// list of waypoints
 		/** @type {Array<Waypoint>} */ this.waypointList = [];
 
@@ -1287,6 +1294,191 @@ This file is part of LifeViewer
 		this.sortPolygons();
 	};
 
+	// set the projection used to tilt annotations and return the tilt
+	/** @returns {number} */
+	WaypointManager.prototype.setTilt = function(/** @type {View} */ view) {
+		var	/** @type {Life} */ engine = view.engine;
+
+		// annotations are only tilted if the cells are
+		this.tilt = view.canTilt() ? engine.tilt : 0;
+		this.tiltHalfWidth = engine.displayWidth / 2;
+		this.tiltHalfHeight = engine.displayHeight / 2;
+
+		// a position (x, y) from the middle of the display is drawn at (x / w, y / w) where w is 1 - y * tiltScale
+		// which is the inverse of the projection in Life.drawGrid
+		this.tiltScale = this.tilt / this.tiltHalfHeight;
+
+		// anything with a smaller w than this is off the display (or behind the camera)
+		this.tiltMinW = 0.5 / (1 + Math.abs(this.tilt));
+
+		return this.tilt;
+	};
+
+	// start drawing a tilted annotation: clip to the part of the display that contains cells
+	WaypointManager.prototype.startTilt = function(/** @type {CanvasRenderingContext2D} */ context) {
+		var	/** @type {number} */ w = this.tiltHalfWidth,
+			/** @type {number} */ h = this.tiltHalfHeight;
+
+		context.save();
+		context.beginPath();
+		this.tiltPath(context, [-w, -h, w, -h, w, h, -w, h]);
+		context.clip();
+		context.beginPath();
+	};
+
+	// add a closed shape to the current path, coordinates are pixels from the middle of the untilted display
+	WaypointManager.prototype.tiltPath = function(/** @type {CanvasRenderingContext2D} */ context, /** @type {Array<number>} */ coords) {
+		var	/** @type {number} */ i = 0,
+			/** @type {number} */ x1 = coords[coords.length - 2],
+			/** @type {number} */ y1 = coords[coords.length - 1],
+			/** @type {number} */ w1 = 1 - y1 * this.tiltScale,
+			/** @type {number} */ x2 = 0,
+			/** @type {number} */ y2 = 0,
+			/** @type {number} */ w2 = 0,
+			/** @type {number} */ fraction = 0,
+			/** @type {boolean} */ started = false;
+
+		for (i = 0; i < coords.length; i += 2) {
+			x2 = coords[i];
+			y2 = coords[i + 1];
+			w2 = 1 - y2 * this.tiltScale;
+
+			// check if the edge crosses from visible to not visible (or the reverse)
+			if ((w1 >= this.tiltMinW) !== (w2 >= this.tiltMinW)) {
+				fraction = (this.tiltMinW - w1) / (w2 - w1);
+				this.tiltPoint(context, x1 + (x2 - x1) * fraction, y1 + (y2 - y1) * fraction, this.tiltMinW, started);
+				started = true;
+			}
+
+			// add the end of the edge if visible
+			if (w2 >= this.tiltMinW) {
+				this.tiltPoint(context, x2, y2, w2, started);
+				started = true;
+			}
+
+			x1 = x2;
+			y1 = y2;
+			w1 = w2;
+		}
+
+		if (started) {
+			context.closePath();
+		}
+	};
+
+	// add a point to the current path
+	WaypointManager.prototype.tiltPoint = function(/** @type {CanvasRenderingContext2D} */ context, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ w, /** @type {boolean} */ started) {
+		x = x / w + this.tiltHalfWidth;
+		y = y / w + this.tiltHalfHeight;
+		if (started) {
+			context.lineTo(x, y);
+		} else {
+			context.moveTo(x, y);
+		}
+	};
+
+	// add lines with round ends to the current path as filled shapes (since the width of a tilted line changes along it)
+	// all the shapes go round in the same direction so overlapping shapes fill as one
+	WaypointManager.prototype.tiltLines = function(/** @type {CanvasRenderingContext2D} */ context, /** @type {Array<number>} */ coords, /** @type {number} */ size) {
+		var	/** @type {number} */ i = 0,
+			/** @type {number} */ j = 0,
+			/** @type {number} */ x1 = 0,
+			/** @type {number} */ y1 = 0,
+			/** @type {number} */ x2 = 0,
+			/** @type {number} */ y2 = 0,
+			/** @type {number} */ dx = 0,
+			/** @type {number} */ dy = 0,
+			/** @type {number} */ length = 0,
+			/** @type {number} */ steps = 0,
+			/** @type {number} */ angle = 0,
+			/** @type {Array<number>} */ round = [];
+
+		// use enough points for the ends to look round
+		size /= 2;
+		steps = Math.max(8, Math.min(64, Math.ceil(size * (1 + Math.abs(this.tilt))) + 8));
+
+		for (i = 0; i < coords.length; i += 2) {
+			x1 = coords[i];
+			y1 = coords[i + 1];
+
+			// add the round end or join
+			round = [];
+			for (j = 0; j < steps; j += 1) {
+				angle = 2 * Math.PI * j / steps;
+				round.push(x1 + size * Math.cos(angle), y1 + size * Math.sin(angle));
+			}
+			this.tiltPath(context, round);
+
+			// add the line to the next point
+			if (i + 2 < coords.length) {
+				x2 = coords[i + 2];
+				y2 = coords[i + 3];
+				length = Math.sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
+				if (length > 0) {
+					dx = (x2 - x1) * size / length;
+					dy = (y2 - y1) * size / length;
+					this.tiltPath(context, [x1 + dy, y1 - dx, x2 + dy, y2 - dx, x2 - dy, y2 + dx, x1 - dy, y1 + dx]);
+				}
+			}
+		}
+	};
+
+	// convert annotation coordinates to pixels from the middle of the untilted display
+	/** @returns {Array<number>} */
+	WaypointManager.prototype.placeCoords = function(/** @type {Array<number>} */ coords, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ theta, /** @type {number} */ offset) {
+		var	/** @type {number} */ i = 0,
+			/** @type {number} */ cosTheta = Math.cos(theta / 180 * Math.PI),
+			/** @type {number} */ sinTheta = Math.sin(theta / 180 * Math.PI),
+			/** @type {Array<number>} */ result = [];
+
+		for (i = 0; i < coords.length; i += 2) {
+			result.push(x - this.tiltHalfWidth + (coords[i] + offset) * cosTheta - (coords[i + 1] + offset) * sinTheta,
+				y - this.tiltHalfHeight + (coords[i] + offset) * sinTheta + (coords[i + 1] + offset) * cosTheta);
+		}
+
+		return result;
+	};
+
+	// draw label text at an offset from the label position
+	WaypointManager.prototype.drawLabelText = function(/** @type {CanvasRenderingContext2D} */ context, /** @type {string} */ text, /** @type {number} */ xOffset, /** @type {number} */ yOffset, /** @type {number} */ labelX, /** @type {number} */ labelY, /** @type {number} */ theta) {
+		var	/** @type {number} */ i = 0,
+			/** @type {number} */ cosTheta = 1,
+			/** @type {number} */ sinTheta = 0,
+			/** @type {Array<string>} */ parts = [text],
+			/** @type {string} */ before = "",
+			/** @type {Array<number>} */ position = [],
+			/** @type {number} */ w = 0,
+			/** @type {number} */ slope = 0;
+
+		// the context is already at the label position if not tilted
+		if (this.tilt === 0) {
+			context.fillText(text, xOffset, yOffset);
+			return;
+		}
+
+		// the scale is the same along horizontal text but for rotated text it changes for each character
+		cosTheta = Math.cos(theta / 180 * Math.PI);
+		sinTheta = Math.sin(theta / 180 * Math.PI);
+		if (Math.abs(sinTheta) > 0.0001) {
+			parts = Array.from(text);
+		}
+
+		for (i = 0; i < parts.length; i += 1) {
+			position = this.placeCoords([xOffset + (before === "" ? 0 : context.measureText(before).width), yOffset], labelX, labelY, theta, 0);
+			w = 1 - position[1] * this.tiltScale;
+			if (w >= this.tiltMinW) {
+				// lay the text on the grid
+				slope = position[0] * this.tiltScale / (w * w);
+				context.save();
+				context.transform(cosTheta / w + slope * sinTheta, sinTheta / (w * w), slope * cosTheta - sinTheta / w, cosTheta / (w * w),
+					position[0] / w + this.tiltHalfWidth, position[1] / w + this.tiltHalfHeight);
+				context.fillText(parts[i], 0, 0);
+				context.restore();
+			}
+			before += parts[i];
+		}
+	};
+
 	// draw arrows
 	WaypointManager.prototype.drawArrowsLayer = function(/** @type {View} */ view, /** @type {boolean} */ drawingShadows) {
 		var	/** @type {number} */ i = 0,
@@ -1319,13 +1511,11 @@ This file is part of LifeViewer
 			/** @type {number} */ headSize = 0,
 			/** @type {number} */ headAngle = 0,
 			/** @type {number} */ shadowOffset = 0,
-			/** @type {number} */ tilt = engine.tilt,
-			/** @type {number} */ mode7Angle = tilt - 1,
+			/** @type {number} */ tilt = this.setTilt(view),
 			/** @type {number} */ currentX1 = 0,
 			/** @type {number} */ currentY1 = 0,
 			/** @type {number} */ currentX2 = 0,
 			/** @type {number} */ currentY2 = 0,
-			/** @type {number} */ pz = 1,
 			/** @type {number} */ xLeft = 0,
 			/** @type {number} */ yLeft = 0,
 			/** @type {number} */ xRight = 0,
@@ -1493,23 +1683,36 @@ This file is part of LifeViewer
 							headSize = Math.sqrt((cx2 * cx2) + (cy2 * cy2)) * current.headMultiple;
 						}
 
-						// check for tilt
-						if (tilt !== 0) {
-							pz = -mode7Angle + (mode7Angle * 2 + 2) / engine.displayHeight * (engine.displayHeight - y);
-							y = (((y - halfDisplayHeight) / pz) + halfDisplayHeight);
-							x = (((x - halfDisplayWidth) / pz) + halfDisplayWidth);
+						// get the arrow angle
+						theta = current.angle;
+						if (!current.angleLocked) {
+							theta += engine.camAngle;
 						}
 
-						// check annotation is on display
-						if (pz >= 0) {
+						// compute the head position
+						if (headSize > 0) {
+							headAngle = Math.atan2(cy2, cx2);
+							xLeft = Math.cos(Math.PI * 0.85 + headAngle);
+							yLeft = Math.sin(Math.PI * 0.85 + headAngle);
+							xRight = Math.cos(-Math.PI * 0.85 + headAngle);
+							yRight = Math.sin(-Math.PI * 0.85 + headAngle);
+						}
+
+						// check for tilt
+						if (tilt !== 0) {
+							this.startTilt(context);
+							context.fillStyle = drawingShadows ? ViewConstants.arrowShadowColour : current.colour;
+							this.tiltLines(context, this.placeCoords([0, 0, cx2, cy2], x, y, theta, shadowOffset), currentSize);
+							if (headSize > 0) {
+								this.tiltLines(context, this.placeCoords([cx2 + headSize * xLeft, cy2 + headSize * yLeft, cx2, cy2,
+									cx2 + headSize * xRight, cy2 + headSize * yRight], x, y, theta, shadowOffset), currentSize);
+							}
+							context.fill();
+							context.restore();
+						} else {
 							// rotate context for drawing
 							context.save();
 							context.translate(x, y);
-							context.scale(1 / pz, 1 / pz);
-							theta = current.angle;
-							if (!current.angleLocked) {
-								theta += engine.camAngle;
-							}
 							context.rotate(theta / 180 * Math.PI);
 
 							// set line width
@@ -1523,15 +1726,6 @@ This file is part of LifeViewer
 							// set round line cap and join
 							context.lineCap = "round";
 							context.lineJoin = "round";
-
-							// compute the head position
-							if (headSize > 0) {
-								headAngle = Math.atan2(cy2, cx2);
-								xLeft = Math.cos(Math.PI * 0.85 + headAngle);
-								yLeft = Math.sin(Math.PI * 0.85 + headAngle);
-								xRight = Math.cos(-Math.PI * 0.85 + headAngle);
-								yRight = Math.sin(-Math.PI * 0.85 + headAngle);
-							}
 
 							// draw arrow layer
 							if (shadowOffset > 0) {
@@ -1598,13 +1792,12 @@ This file is part of LifeViewer
 			/** @type {number} */ theta = 0,
 			/** @type {number} */ rangeFromTarget = 0,
 			/** @type {number} */ hexAdjust = engine.isHex ? -(engine.height >> 2) : 0,
-			/** @type {number} */ tilt = engine.tilt,
-			/** @type {number} */ mode7Angle = tilt - 1,
-			/** @type {number} */ pz = 1,
+			/** @type {number} */ tilt = this.setTilt(view),
 			/** @type {number} */ shadowOffset = 0,
 			/** @type {number} */ boundedDx = 0,
 			/** @type {number} */ boundedDy = 0,
 			/** @type {Array<number>} */ coords = [],
+			/** @type {Array<number>} */ points = [],
 			/** @type {number} */ length = 0,
 			/** @type {number} */ coord = 0,
 			/** @type {number} */ floatCounter = view.fixedPointCounter / view.refreshRate;
@@ -1757,17 +1950,39 @@ This file is part of LifeViewer
 						y = (cy * yZoom) + halfDisplayHeight;
 						x = (cx * xZoom) + halfDisplayWidth;
 
-						// check for tilt
-						if (tilt !== 0) {
-							pz = -mode7Angle + (mode7Angle * 2 + 2) / engine.displayHeight * (engine.displayHeight - y);
-							y = (((y - halfDisplayHeight) / pz) + halfDisplayHeight);
-							x = (((x - halfDisplayWidth) / pz) + halfDisplayWidth);
+						// get the polygon angle
+						theta = current.angle;
+						if (!current.angleLocked) {
+							theta += engine.camAngle;
 						}
 
-						// check annotation is on display
-						if (pz >= 0) {
-							cx2 = (coords[coord] - coords[0]) * xZoom / pz;
-							cy2 = (coords[coord + 1] - coords[1]) * yZoom / pz;
+						// check for tilt
+						if (tilt !== 0) {
+							// get the points relative to the first
+							points = [];
+							for (coord = 0; coord < length; coord += 2) {
+								cx2 = (coords[coord] - coords[0]) * xZoom;
+								cy2 = (coords[coord + 1] - coords[1]) * yZoom;
+								if (engine.isHex) {
+									cx2 -= cy2 * (xZoom / yZoom) / 2;
+								}
+								points.push(cx2, cy2);
+							}
+							points = this.placeCoords(points, x, y, theta, shadowOffset);
+
+							// draw the polygon
+							this.startTilt(context);
+							context.fillStyle = drawingShadows ? ViewConstants.polyShadowColour : current.colour;
+							if (current.isFilled) {
+								this.tiltPath(context, points);
+							} else {
+								this.tiltLines(context, points, currentSize);
+							}
+							context.fill();
+							context.restore();
+						} else {
+							cx2 = (coords[coord] - coords[0]) * xZoom;
+							cy2 = (coords[coord + 1] - coords[1]) * yZoom;
 							if (engine.isHex) {
 								cx2 -= cy2 * (xZoom / yZoom) / 2;
 							}
@@ -1776,11 +1991,6 @@ This file is part of LifeViewer
 							// rotate context for drawing
 							context.save();
 							context.translate(x, y);
-							context.scale(1 / pz, 1 / pz);
-							theta = current.angle;
-							if (!current.angleLocked) {
-								theta += engine.camAngle;
-							}
 							context.rotate(theta / 180 * Math.PI);
 
 							// set line width
@@ -1807,8 +2017,8 @@ This file is part of LifeViewer
 							context.moveTo(0, 0);
 							context.lineTo(cx2, cy2);
 							while (coord < length) {
-								cx2 = (coords[coord] - coords[0]) * xZoom / pz;
-								cy2 = (coords[coord + 1] - coords[1]) * yZoom / pz;
+								cx2 = (coords[coord] - coords[0]) * xZoom;
+								cy2 = (coords[coord + 1] - coords[1]) * yZoom;
 								if (engine.isHex) {
 									cx2 -= cy2 * (xZoom / yZoom) / 2;
 								}
@@ -1858,6 +2068,7 @@ This file is part of LifeViewer
 			/** @type {number} */ halfDisplayHeight = engine.displayHeight / 2,
 			/** @type {number} */ x = 0,
 			/** @type {number} */ y = 0,
+			/** @type {number} */ lineY = 0,
 			/** @type {number} */ cx = 0,
 			/** @type {number} */ cy = 0,
 			/** @type {number} */ currentSize = 0,
@@ -1877,9 +2088,7 @@ This file is part of LifeViewer
 			/** @type {number} */ theta = 0,
 			/** @type {number} */ shadowOffset = 0,
 			/** @type {number} */ rangeFromTarget = 0,
-			/** @type {number} */ tilt = engine.tilt,
-			/** @type {number} */ mode7Angle = tilt - 1,
-			/** @type {number} */ pz = 1,
+			/** @type {number} */ tilt = this.setTilt(view),
 			/** @type {number} */ currentX = 0,
 			/** @type {number} */ currentY = 0,
 			/** @type {number} */ currentAlign = 0,
@@ -2152,153 +2361,149 @@ This file is part of LifeViewer
 						y = (cy * yZoom) + halfDisplayHeight;
 						x = (cx * xZoom) + halfDisplayWidth;
 
-						// check for tilt
-						if (tilt !== 0) {
-							pz = -mode7Angle + (mode7Angle * 2 + 2) / engine.displayHeight * (engine.displayHeight - y);
-							y = (((y - halfDisplayHeight) / pz) + halfDisplayHeight);
-							x = (((x - halfDisplayWidth) / pz) + halfDisplayWidth);
+						// get the label angle
+						theta = current.angle;
+						if (!current.angleLocked) {
+							theta += engine.camAngle;
 						}
 
-						// check annotation is on display
-						if (pz >= 0) {
+						// check for tilt
+						if (tilt !== 0) {
+							this.startTilt(context);
+						} else {
 							// rotate context for drawing
 							context.save();
 							context.translate(x, y);
-							context.scale(1/ pz, 1 / pz);
-							theta = current.angle;
-							if (!current.angleLocked) {
-								theta += engine.camAngle;
-							}
 							context.rotate(theta / 180 * Math.PI);
-							y = 0;
+						}
+						lineY = 0;
 
-							// check text alignment
-							if (currentAlign === ViewConstants.labelMiddle) {
-								// center text
-								while (index !== -1) {
-									// get the next line
-									line = message.substring(0, index);
-									message = message.substring(index + 2);
+						// check text alignment
+						if (currentAlign === ViewConstants.labelMiddle) {
+							// center text
+							while (index !== -1) {
+								// get the next line
+								line = message.substring(0, index);
+								message = message.substring(index + 2);
 
-									// measure text line width
-									xPos = context.measureText(line).width >> 1;
-
-									// draw shadow
-									if (current.shadow) {
-										context.fillStyle = shadowColour;
-										context.fillText(line, -xPos + shadowOffset, y + shadowOffset);
-									}
-
-									// draw message
-									context.fillStyle = current.colour;
-									context.fillText(line, -xPos, y);
-
-									// compute y coordinate for next text line
-									y += currentSize;
-
-									// check for more lines
-									index = message.indexOf("\\n");
-								}
-
-								// measure final text line width
-								xPos = context.measureText(message).width >> 1;
+								// measure text line width
+								xPos = context.measureText(line).width >> 1;
 
 								// draw shadow
 								if (current.shadow) {
 									context.fillStyle = shadowColour;
-									context.fillText(message, -xPos + shadowOffset, y + shadowOffset);
+									this.drawLabelText(context, line, -xPos + shadowOffset, lineY + shadowOffset, x, y, theta);
 								}
 
 								// draw message
 								context.fillStyle = current.colour;
-								context.fillText(message, -xPos, y);
-							} else {
-								// left or right alignment so find longest string
-								maxXPos = 0;
-								while (index !== -1) {
-									// get the next line
-									line = message.substring(0, index);
-									message = message.substring(index + 2);
+								this.drawLabelText(context, line, -xPos, lineY, x, y, theta);
 
-									// measure text line width
-									xPos = context.measureText(line).width >> 1;
-									if (xPos > maxXPos) {
-										maxXPos = xPos;
-									}
+								// compute y coordinate for next text line
+								lineY += currentSize;
 
-									index = message.indexOf("\\n");
-								}
+								// check for more lines
+								index = message.indexOf("\\n");
+							}
 
-								// measure final text line width
-								xPos = context.measureText(message).width >> 1;
+							// measure final text line width
+							xPos = context.measureText(message).width >> 1;
+
+							// draw shadow
+							if (current.shadow) {
+								context.fillStyle = shadowColour;
+								this.drawLabelText(context, message, -xPos + shadowOffset, lineY + shadowOffset, x, y, theta);
+							}
+
+							// draw message
+							context.fillStyle = current.colour;
+							this.drawLabelText(context, message, -xPos, lineY, x, y, theta);
+						} else {
+							// left or right alignment so find longest string
+							maxXPos = 0;
+							while (index !== -1) {
+								// get the next line
+								line = message.substring(0, index);
+								message = message.substring(index + 2);
+
+								// measure text line width
+								xPos = context.measureText(line).width >> 1;
 								if (xPos > maxXPos) {
 									maxXPos = xPos;
 								}
 
-								// now draw the labels
-								message = fullMessage;
 								index = message.indexOf("\\n");
+							}
 
-								while (index !== -1) {
-									// get the next line
-									line = message.substring(0, index);
-									message = message.substring(index + 2);
+							// measure final text line width
+							xPos = context.measureText(message).width >> 1;
+							if (xPos > maxXPos) {
+								maxXPos = xPos;
+							}
 
-									if (currentAlign === ViewConstants.labelRight) {
-										xPos = context.measureText(line).width;
-									}
+							// now draw the labels
+							message = fullMessage;
+							index = message.indexOf("\\n");
 
-									// draw shadow
-									if (current.shadow) {
-										context.fillStyle = shadowColour;
-										if (currentAlign === ViewConstants.labelLeft) {
-											context.fillText(line, -maxXPos + shadowOffset, y + shadowOffset);
-										} else {
-											context.fillText(line, maxXPos - xPos + shadowOffset, y + shadowOffset);
-										}
-									}
-
-									// draw message
-									context.fillStyle = current.colour;
-									if (currentAlign === ViewConstants.labelLeft) {
-										context.fillText(line, -maxXPos, y);
-									} else {
-										context.fillText(line, maxXPos - xPos, y);
-									}
-
-									// compute y coordinate for next text line
-									y += currentSize;
-
-									// check for more lines
-									index = message.indexOf("\\n");
-								}
+							while (index !== -1) {
+								// get the next line
+								line = message.substring(0, index);
+								message = message.substring(index + 2);
 
 								if (currentAlign === ViewConstants.labelRight) {
-									xPos = context.measureText(message).width;
+									xPos = context.measureText(line).width;
 								}
 
 								// draw shadow
 								if (current.shadow) {
 									context.fillStyle = shadowColour;
 									if (currentAlign === ViewConstants.labelLeft) {
-										context.fillText(message, -maxXPos + shadowOffset, y + shadowOffset);
+										this.drawLabelText(context, line, -maxXPos + shadowOffset, lineY + shadowOffset, x, y, theta);
 									} else {
-										context.fillText(message, maxXPos - xPos + shadowOffset, y + shadowOffset);
+										this.drawLabelText(context, line, maxXPos - xPos + shadowOffset, lineY + shadowOffset, x, y, theta);
 									}
 								}
 
 								// draw message
 								context.fillStyle = current.colour;
 								if (currentAlign === ViewConstants.labelLeft) {
-									context.fillText(message, -maxXPos, y);
+									this.drawLabelText(context, line, -maxXPos, lineY, x, y, theta);
 								} else {
-									context.fillText(message, maxXPos - xPos, y);
+									this.drawLabelText(context, line, maxXPos - xPos, lineY, x, y, theta);
+								}
+
+								// compute y coordinate for next text line
+								lineY += currentSize;
+
+								// check for more lines
+								index = message.indexOf("\\n");
+							}
+
+							if (currentAlign === ViewConstants.labelRight) {
+								xPos = context.measureText(message).width;
+							}
+
+							// draw shadow
+							if (current.shadow) {
+								context.fillStyle = shadowColour;
+								if (currentAlign === ViewConstants.labelLeft) {
+									this.drawLabelText(context, message, -maxXPos + shadowOffset, lineY + shadowOffset, x, y, theta);
+								} else {
+									this.drawLabelText(context, message, maxXPos - xPos + shadowOffset, lineY + shadowOffset, x, y, theta);
 								}
 							}
 
-							// restore context
-							context.restore();
+							// draw message
+							context.fillStyle = current.colour;
+							if (currentAlign === ViewConstants.labelLeft) {
+								this.drawLabelText(context, message, -maxXPos, lineY, x, y, theta);
+							} else {
+								this.drawLabelText(context, message, maxXPos - xPos, lineY, x, y, theta);
+							}
 						}
+
+						// restore context
+						context.restore();
 					}
 				}
 			}
@@ -2513,9 +2718,9 @@ This file is part of LifeViewer
 					waypoint.step = ViewConstants.minStepSpeed;
 				}
 
-				// if step defined then default gens per second
-				if (waypoint.stepDefined) {
-					waypoint.gps = view.refreshRate;
+				// if step defined then default gens per second (unless the step is 1 and gens per second was also defined)
+				if (waypoint.stepDefined && !(waypoint.gpsDefined && waypoint.step === ViewConstants.minStepSpeed)) {
+					waypoint.gps = ViewConstants.defaultRefreshRate;
 				}
 			}
 		}
@@ -2555,6 +2760,12 @@ This file is part of LifeViewer
 		return result;
 	};
 
+	// return a zoom as text (zooms below 1 are shown as negative numbers like the zoom slider and script commands)
+	/** @returns {string} */
+	WaypointManager.prototype.zoomAsText = function(/** @type {number} */ zoom) {
+		return this.shortNumber(zoom < 1 ? -1 / zoom : zoom, 1);
+	};
+
 	// output a point of interest camera position as text
 	/** @returns {string} */
 	WaypointManager.prototype.poiCameraAsText = function(/** @type {number} */ i) {
@@ -2577,7 +2788,7 @@ This file is part of LifeViewer
 
 			// get the zoom and angle
 			if (poi.zoomDefined) {
-				text += " ZOOM " + this.shortNumber(poi.zoom, 1);
+				text += " ZOOM " + this.zoomAsText(poi.zoom);
 			}
 			if (poi.angleDefined) {
 				text += " ANGLE " + poi.angle;
@@ -2778,7 +2989,7 @@ This file is part of LifeViewer
 						text += " Y " + -requested.y;
 					}
 					if (requested.zoom !== previous.zoom) {
-						text += " Z " + this.shortNumber(requested.zoom, 1);
+						text += " Z " + this.zoomAsText(requested.zoom);
 					}
 				}
 
@@ -2808,7 +3019,7 @@ This file is part of LifeViewer
 				}
 			} else {
 				// create the text from the single waypoint
-				text = "T " + requested.targetGen + " X " + -requested.x + " Y " + -requested.y + " Z " + this.shortNumber(requested.zoom, 1) + " A " + requested.angle + " L " + requested.layers + " D " + this.shortNumber(requested.depth, 1) + " C "  + requested.theme + " R " + requested.shader + " G " + requested.gps + " S " + requested.step;
+				text = "T " + requested.targetGen + " X " + -requested.x + " Y " + -requested.y + " Z " + this.zoomAsText(requested.zoom) + " A " + requested.angle + " L " + requested.layers + " D " + this.shortNumber(requested.depth, 1) + " C "  + requested.theme + " R " + requested.shader + " G " + requested.gps + " S " + requested.step;
 			}
 		}
 
@@ -2950,7 +3161,12 @@ This file is part of LifeViewer
 			prevWP = this.waypointList[this.tempIndex - 1];
 			elapsed = currWP.targetTime - prevWP.targetTime;
 			generations = currWP.targetGen - prevWP.targetGen;
-			result = (elapsed * (generation - prevWP.targetGen) / generations) + prevWP.targetTime;
+			if (generations === 0) {
+				// beyond the last waypoint which was a pause
+				result = currWP.targetTime;
+			} else {
+				result = (elapsed * (generation - prevWP.targetGen) / generations) + prevWP.targetTime;
+			}
 		}
 
 		return result;
@@ -3181,6 +3397,11 @@ This file is part of LifeViewer
 				current.theme = previous.theme;
 			}
 
+			// shader
+			if (!current.shaderDefined) {
+				current.shader = previous.shader;
+			}
+
 			// gps
 			if (!current.gpsDefined) {
 				current.gps = previous.gps;
@@ -3198,9 +3419,9 @@ This file is part of LifeViewer
 					current.step = ViewConstants.minStepSpeed;
 				}
 
-				// if step defined then default gens per second
-				if (current.stepDefined) {
-					current.gps = view.refreshRate;
+				// if step defined then default gens per second (unless the step is 1 and gens per second was also defined)
+				if (current.stepDefined && !(current.gpsDefined && current.step === ViewConstants.minStepSpeed)) {
+					current.gps = ViewConstants.defaultRefreshRate;
 				}
 			}
 

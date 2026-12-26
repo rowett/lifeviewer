@@ -1576,8 +1576,9 @@ This file is part of LifeViewer
 				}
 				break;
 
-			// space
+			// space or tab
 			case " ":
+			case "\t":
 				// check if x position should be negative
 				if (item === xPos) {
 					if (negative) {
@@ -1663,6 +1664,13 @@ This file is part of LifeViewer
 			// get height and width
 			pattern.height = maxY - minY + 1;
 			pattern.width = maxX - minX + 1;
+
+			// check if the pattern is too big
+			if (pattern.width > this.maxWidth || pattern.height > this.maxHeight) {
+				pattern.tooBig = true;
+				pattern.patternFormat = "Life 1.06";
+				return;
+			}
 
 			// allocate an array
 			pattern.lifeMap = Array.matrix(Type.Uint16, pattern.height, ((pattern.width - 1) >> 4) + 1, 0, allocator, "Pattern.lifeMap", false);
@@ -1966,6 +1974,7 @@ This file is part of LifeViewer
 				// ignore spaces
 				case " ":
 				case "\t":
+				case "\r":
 					break;
 
 				// other characters are invalid
@@ -1984,6 +1993,11 @@ This file is part of LifeViewer
 		// check for missing trailing newline
 		if (chr !== "\n") {
 			height += 1;
+
+			// check if the last row was the widest
+			if (width > maxWidth) {
+				maxWidth = width;
+			}
 		}
 
 		// check if processing a section
@@ -2020,6 +2034,13 @@ This file is part of LifeViewer
 			// get width and height
 			pattern.height = endY - startY + 1;
 			pattern.width = endX - startX + 1;
+
+			// check if the pattern is too big
+			if (pattern.width > this.maxWidth || pattern.height > this.maxHeight) {
+				pattern.tooBig = true;
+				pattern.patternFormat = "Life 1.05";
+				return;
+			}
 
 			// allocate the life array
 			pattern.lifeMap = Array.matrix(Type.Uint16, pattern.height, ((pattern.width - 1) >> 4) + 1, 0, allocator, "Pattern.lifeMap", false);
@@ -2084,6 +2105,12 @@ This file is part of LifeViewer
 							pattern.multiStateMap[y][x] = 1;
 						}
 						x += 1;
+						break;
+
+					// skip blanks since they were not included in the width
+					case " ":
+					case "\t":
+					case "\r":
 						break;
 
 					// ignore other characters
@@ -3087,6 +3114,15 @@ This file is part of LifeViewer
 						j += 1;
 						tempArray[j] = (c >> 4) & 1;
 						canonicalName += this.base64Characters[c & ((1 << 5) | (1 << 4))];
+
+						// Golly orders the bits differently for hexagonal MAP rules with more than two states or a postfix
+						// (nw n w c e s se rather than s se w c e nw n)
+						if (isHex && (generationsStates !== -1 || pattern.isHistory || pattern.isSuper || pattern.isExtended)) {
+							mask = 443;
+							for (i = 0; i < tempArray.length; i += 1) {
+								swapArray[i] = (i & 448) >> 6 | i & 56 | (i & 7) << 6;
+							}
+						}
 
 						// copy into array using the neighbourhood mask
 						for (i = 0; i < 512; i += 1) {
@@ -4344,7 +4380,7 @@ This file is part of LifeViewer
 						}
 					} else {
 						// check if upper range is greater than any earlier values
-						if (lower > this.maxBirthHROT) {
+						if (upper > this.maxBirthHROT) {
 							this.maxBirthHROT = upper;
 						}
 					}
@@ -4917,8 +4953,6 @@ This file is part of LifeViewer
 
 								case "g":
 									pattern.neighborhoodHROT = this.gaussianHROT;
-									// gaussian is totalistic (not outer totalistic)
-									outer = false;
 									this.index += 1;
 									result = true;
 									break;
@@ -5030,6 +5064,11 @@ This file is part of LifeViewer
 		if (result) {
 			// check for trailing characters
 			if (hoodIndex !== -1) {
+				// births should be followed by the neighbourhood
+				if (this.index !== rule.indexOf(",n")) {
+					result = false;
+					this.failureReason = "HROT expected ',N' after 'B' got '" + rule.substring(this.index, rule.indexOf(",n")).toUpperCase() + "'";
+				}
 				this.index = hoodIndex;
 			}
 
@@ -5949,7 +5988,7 @@ This file is part of LifeViewer
 									}
 
 									// HROT
-									offset = (pattern.neighborhoodHROT === this.weightedHROT || pattern.neighborhoodHROT === this.gaussianHROT) ? 0 : -1;
+									offset = (pattern.neighborhoodHROT === this.weightedHROT) ? 0 : -1;
 									pattern.ruleName = "R" + pattern.rangeHROT + ",";
 									pattern.ruleName += "C" + pattern.multiNumStates + ",";
 									pattern.ruleName += "S" + this.asMulti(pattern.survivalHROT, offset) + ",";
@@ -9835,6 +9874,9 @@ This file is part of LifeViewer
 								boundVars[boundVars.length] = varName;
 							}
 						}
+
+						// use the same order as Golly (alphabetical) since the first matching transition is used
+						boundVars.sort();
 
 						// second pass: iterate through the possible states for the bound variables adding
 						// a transition for each combination

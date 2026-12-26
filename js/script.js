@@ -33,7 +33,7 @@ This file is part of LifeViewer
 			/** @type {boolean} */ inQuotes = false,
 			/** @type {number} */ tokens = 0,
 			/** @type {Uint32Array} */ starts = new Uint32Array(l),
-			/** @type {Uint16Array} */ lengths = new Uint16Array(l),
+			/** @type {Uint32Array} */ lengths = new Uint32Array(l),
 			/** @type {Uint32Array} */ numbers = new Uint32Array(l),
 			/** @type {number} */ value = 0,
 			/** @type {number} */ isNumber = 0,
@@ -77,9 +77,9 @@ This file is part of LifeViewer
 						}
 					}
 				} else {
+					isNumber = 0;
 					if (!inToken) {
 						inToken = true;
-						isNumber = 0;
 						inComment = false;
 						j = i;
 					}
@@ -130,9 +130,9 @@ This file is part of LifeViewer
 						tokens += 1;
 					}
 				} else {
+					isNumber = 0;
 					if (!inToken) {
 						inToken = true;
-						isNumber = 0;
 						inComment = false;
 						j = i;
 					}
@@ -144,15 +144,16 @@ This file is part of LifeViewer
 				if (tokenizeNewline) {
 					if (!inComment) {
 						inQuotes = !inQuotes;
+						isNumber = 0;
 						if (!inToken) {
 							inToken = true;
 							j = i;
 						}
 					}
 				} else {
+					isNumber = 0;
 					if (!inToken) {
 						inToken = true;
-						isNumber = 0;
 						j = i;
 					}
 				}
@@ -175,9 +176,9 @@ This file is part of LifeViewer
 						}
 					}
 				} else {
+					isNumber = 0;
 					if (!inToken) {
 						inToken = true;
-						isNumber = 0;
 						inComment = false;
 						j = i;
 					}
@@ -501,7 +502,7 @@ This file is part of LifeViewer
 		} else {
 			// check if the token is a number
 			if (this.isNumeric(token)) {
-				result = parseFloat(token);
+				result = Number(token);
 			}
 		}
 

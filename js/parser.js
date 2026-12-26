@@ -323,8 +323,8 @@ This file is part of LifeViewer
 					if (blueValue < 0 || blueValue > 255) {
 						scriptErrors[scriptErrors.length] = [whichColour + " " + elementName + " " + redValue + " " + greenValue + " " + blueValue, "BLUE out of range"];
 					} else {
-						// colour is valid
-						badColour = false;
+						// colour is valid if red and green are also in range
+						badColour = redValue < 0 || redValue > 255 || greenValue < 0 || greenValue > 255;
 					}
 				} else {
 					// illegal or missing blue component
@@ -1078,6 +1078,12 @@ This file is part of LifeViewer
 		// major grid lines are not drawn on hexagonal or triangular grids or with an interval of 0
 		if (engine.isHex || engine.isTriangular) {
 			remove(ViewConstants.customThemeGridMajor, "not valid for this rule");
+
+			// the interval would create a custom theme with no effect
+			if (view.customGridMajor) {
+				scriptErrors[scriptErrors.length] = [Keywords.gridMajorWord + " " + engine.gridLineMajor, "not valid for this rule"];
+				view.customGridMajor = false;
+			}
 		} else {
 			if (view.customGridMajor && engine.gridLineMajor === 0) {
 				remove(ViewConstants.customThemeGridMajor, "not used with " + Keywords.gridMajorWord + " 0");
@@ -1415,7 +1421,8 @@ This file is part of LifeViewer
 					// find the next variable
 					varIndex = string.indexOf(Keywords.variablePrefixSymbol);
 				} else {
-					string = string.substring(varIndex + 1);
+					// a single hash at the end isn't a variable so leave it in place
+					string = string.substring(varIndex);
 					varIndex = -1;
 				}
 			}
@@ -1745,6 +1752,7 @@ This file is part of LifeViewer
 				/** @type {boolean} */ layers : false,
 				/** @type {boolean} */ depth : false,
 				/** @type {boolean} */ theme : false,
+				/** @type {boolean} */ shader : false,
 				/** @type {boolean} */ gps : false,
 				/** @type {boolean} */ step : false,
 				/** @type {boolean} */ loop : false,
@@ -2022,7 +2030,7 @@ This file is part of LifeViewer
 													itemValid = true;
 												} else {
 													itemValid = true;
-													scriptErrors[scriptErrors.length] = [nextToken + " " + x + " " + y + " " + numberValue, "third argument must from 0 to " + ((y - x) >> 1)];
+													scriptErrors[scriptErrors.length] = [nextToken + " " + x + " " + y + " " + numberValue, "third argument must be from 0 to " + ((y - x) >> 1)];
 												}
 											} else {
 												isNumeric = false;
@@ -2300,7 +2308,7 @@ This file is part of LifeViewer
 													itemValid = true;
 												} else {
 													itemValid = true;
-													scriptErrors[scriptErrors.length] = [nextToken + " " + x + " " + y + " " + numberValue, "third argument must from 0 to " + ((y - x) >> 1)];
+													scriptErrors[scriptErrors.length] = [nextToken + " " + x + " " + y + " " + numberValue, "third argument must be from 0 to " + ((y - x) >> 1)];
 												}
 											} else {
 												isNumeric = false;
@@ -2638,7 +2646,7 @@ This file is part of LifeViewer
 
 						// label alignment
 						case Keywords.labelAlignWord:
-							peekToken = scriptReader.getNextToken();
+							peekToken = scriptReader.peekAtNextToken();
 							itemValid = true;
 
 							switch (peekToken) {
@@ -2655,11 +2663,16 @@ This file is part of LifeViewer
 									break;
 
 								default:
-									if (peekToken !== "") {
+									if (peekToken !== "" && !this.isScriptCommand(peekToken)) {
 										scriptErrors[scriptErrors.length] = [nextToken + " " + peekToken, "argument must be " + Keywords.labelAlignLeftWord + ", " + Keywords.labelAlignCenterWord + " or " + Keywords.labelAlignRightWord];
 									} else {
 										itemValid = false;
 									}
+							}
+
+							// consume the argument if there was one
+							if (itemValid) {
+								scriptReader.getNextToken();
 							}
 							break;
 
@@ -2689,7 +2702,7 @@ This file is part of LifeViewer
 													itemValid = true;
 												} else {
 													itemValid = true;
-													scriptErrors[scriptErrors.length] = [nextToken + " " + x + " " + y + " " + numberValue, "third argument must from 0 to " + ((y - x) >> 1)];
+													scriptErrors[scriptErrors.length] = [nextToken + " " + x + " " + y + " " + numberValue, "third argument must be from 0 to " + ((y - x) >> 1)];
 												}
 											} else {
 												isNumeric = false;
@@ -3096,6 +3109,9 @@ This file is part of LifeViewer
 											stringToken += x + "," + y;
 										}
 									} else {
+										// mark not random cells (x can hold a value from an earlier command)
+										x = 0;
+
 										// concatenate subequent tokens that are valid RLE
 										transToken = scriptReader.peekAtNextToken();
 										while (transToken !== "" && !this.isScriptCommand(transToken) && !scriptReader.nextTokenIsNumeric() && view.manager.decodeRLEString(pattern, transToken, list, view.engine.allocator) !== -1) {
@@ -3194,7 +3210,7 @@ This file is part of LifeViewer
 										y = scriptReader.getNextTokenAsNumber();
 									}
 
-									if (x < ViewConstants.minRandomWidth || y < ViewConstants.minRandomWidth || x > ViewConstants.maxRandomWidth || y > ViewConstants.maxRandomHeight) {
+									if (x < ViewConstants.minRandomWidth || y < ViewConstants.minRandomHeight || x > ViewConstants.maxRandomWidth || y > ViewConstants.maxRandomHeight) {
 										scriptErrors[scriptErrors.length] = [Keywords.pasteWord + " " + Keywords.randomCellsWord, "invalid random box size"];
 										x = -1;
 									} else {
@@ -3404,6 +3420,7 @@ This file is part of LifeViewer
 										// check it is in range
 										if (numberValue >= 1) {
 											view.pasteEvery = numberValue;
+											view.pasteDelta = [];
 											view.pasteGen = 0;
 											view.pasteEnd = -1;
 
@@ -4198,6 +4215,7 @@ This file is part of LifeViewer
 							suppressErrors.layers = true;
 							suppressErrors.depth = true;
 							suppressErrors.theme = true;
+							suppressErrors.shader = true;
 							suppressErrors.gps = true;
 							suppressErrors.step = true;
 							suppressErrors.loop = true;
@@ -4941,11 +4959,6 @@ This file is part of LifeViewer
 
 									// set x in waypoint
 									currentWaypoint.x = -numberValue;
-
-									// adjust for hex grid if required
-									if (view.engine.isHex) {
-										currentWaypoint.x += 63.25;
-									}
 									currentWaypoint.xDefined = true;
 									view.initialX = false;
 									suppressErrors.x = false;
@@ -5062,7 +5075,7 @@ This file is part of LifeViewer
 									// check for negative zoom format
 									if (numberValue >= ViewConstants.minNegZoom && numberValue <= ViewConstants.maxNegZoom) {
 										// check if zoom already defined
-										if (currentWaypoint.zoomDefined && !view.initialZ) {
+										if (currentWaypoint.zoomDefined && !view.initialZ && !suppressErrors.zoom) {
 											if (currentWaypoint.zoom < 1) {
 												scriptErrors[scriptErrors.length] = [Keywords.zoomWord + " " + numberValue, "overwrites " + (-(1 / currentWaypoint.zoom))];
 											} else {
@@ -5074,6 +5087,7 @@ This file is part of LifeViewer
 										currentWaypoint.zoom = -(1 / numberValue);
 										currentWaypoint.zoomDefined = true;
 										view.initialZ = false;
+										suppressErrors.zoom = false;
 										itemValid = true;
 									}
 								}
@@ -5251,7 +5265,7 @@ This file is part of LifeViewer
 									// check if custom theme is defined
 									if (view.customTheme) {
 										// check if theme already defined at view waypoint
-										if (currentWaypoint.themeDefined && !view.initialTheme) {
+										if (currentWaypoint.themeDefined && !view.initialTheme && !suppressErrors.theme) {
 											// raise script error
 											this.raiseThemeError(view, scriptErrors, view.engine.numThemes, currentWaypoint.theme);
 										}
@@ -5260,6 +5274,7 @@ This file is part of LifeViewer
 										currentWaypoint.theme = view.engine.numThemes;
 										currentWaypoint.themeDefined = true;
 										view.initialTheme = false;
+										suppressErrors.theme = false;
 										itemValid = true;
 									} else {
 										// raise error
@@ -6308,12 +6323,12 @@ This file is part of LifeViewer
 
 								// check if X defined
 								if (currentWaypoint.xDefined) {
-									stringValue = "X " + currentWaypoint.x;
+									stringValue = "X " + -currentWaypoint.x;
 									if (currentWaypoint.yDefined) {
 										if (currentWaypoint.zoomDefined) {
-											stringValue += ", Y " + currentWaypoint.y + " and ZOOM " + currentWaypoint.zoom;
+											stringValue += ", Y " + -currentWaypoint.y + " and ZOOM " + currentWaypoint.zoom;
 										} else {
-											stringValue += " and Y " + currentWaypoint.y;
+											stringValue += " and Y " + -currentWaypoint.y;
 										}
 									} else {
 										if (currentWaypoint.zoomDefined) {
@@ -6322,7 +6337,7 @@ This file is part of LifeViewer
 									}
 								} else {
 									if (currentWaypoint.yDefined) {
-										stringValue = "Y " + currentWaypoint.y;
+										stringValue = "Y " + -currentWaypoint.y;
 										if (currentWaypoint.zoomDefined) {
 											stringValue += " and ZOOM " + currentWaypoint.zoom;
 										}
@@ -6363,7 +6378,7 @@ This file is part of LifeViewer
 				view.engine.yOff = view.engine.height / 2 - currentWaypoint.y;
 			}
 			if (currentWaypoint.xDefined) {
-				view.engine.xOff = view.engine.width / 2 - currentWaypoint.x;
+				view.engine.xOff = view.engine.width / 2 - currentWaypoint.x - view.hexCameraOffset();
 			}
 
 			// set zoom
@@ -6415,7 +6430,7 @@ This file is part of LifeViewer
 
 				// default gens per second
 				if (view.gensPerStep > 1) {
-					view.genSpeed = view.refreshRate;
+					view.genSpeed = ViewConstants.defaultRefreshRate;
 				}
 			}
 
@@ -6559,9 +6574,6 @@ This file is part of LifeViewer
 				scriptErrors[scriptErrors.length] = [Keywords.yOffsetWord + " " + view.yOffset, "pattern does not fit on grid at view offset"];
 				view.yOffset = 0;
 			}
-
-			// save number of script errors
-			view.numScriptErrors = scriptErrors.length;
 		}
 
 		// check if window title set
@@ -6731,4 +6743,7 @@ This file is part of LifeViewer
 		if (view.failureReason !== "") {
 			view.startFrom = -1;
 		}
+
+		// save number of script errors
+		view.numScriptErrors = scriptErrors.length;
 	};

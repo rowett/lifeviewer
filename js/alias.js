@@ -581,7 +581,6 @@ This file is part of LifeViewer
 		a.push(["HTech", "234e/2e3/3"]);
 		a.push(["Jellyfish", "2ak34-a5-i/2c36k7/4"]);
 		a.push(["KST", "1234-i5anq6kn/3r4kr5eiq6ack7e/3"]);
-		a.push(["Simple Brain", "234e/e3/3"]);
 		a.push(["Sliders", "012-e3-ae4acnqyz5acer6acn78/3j4-eikq5c/3"]);
 		a.push(["tGeneC1WC0", "2-i34q/2c34w5c/4"]);
 

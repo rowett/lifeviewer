@@ -355,7 +355,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1399,
+		/** @const {number} */ versionBuild : 1400,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -1335,6 +1335,9 @@ This file is part of LifeViewer
 		/** @type {number} */ this.pasteCentreX = -1;
 		/** @type {number} */ this.pasteCentreY = -1;
 
+		// parity of the grid position of the first cell in the paste buffer when it was copied (for triangular grids)
+		/** @type {number} */ this.pasteParity = 0;
+
 		// system clipboard text written by the last selection copy or cut and the paste buffer it was copied to
 		// (so a synced paste of that text can use the internal buffer, which keeps any hexagonal selection shape)
 		/** @type {string} */ this.pasteSyncText = "";
@@ -1346,7 +1349,7 @@ This file is part of LifeViewer
 		// selection box
 		/** @type {BoundingBox} */ this.selectionBox = new BoundingBox(0, 0, 0, 0);
 
-		// cell mask for non-rectangular (hexagonal) selections (only used while it matches the selection box)
+		// cell mask for non-rectangular (hexagonal and triangular) selections (only used while it matches the selection box)
 		/** @type {SelectionMask} */ this.selectionMask = null;
 
 		// cell where a hexagonal selection drag started
@@ -4434,18 +4437,7 @@ This file is part of LifeViewer
 			}
 
 			// update bounding box for all paste clips
-			if (x < this.pasteLeftX) {
-				this.pasteLeftX = x;
-			}
-			if (x > this.pasteRightX) {
-				this.pasteRightX = x;
-			}
-			if (y < this.pasteBottomY) {
-				this.pasteBottomY = y;
-			}
-			if (y > this.pasteTopY) {
-				this.pasteTopY = y;
-			}
+			this.extendPasteBox(leftX, bottomY, rightX, topY);
 
 			// allocate an array for the rle
 			stateMap = Array.matrix(Type.Uint8, topY - bottomY + 1, rightX - leftX + 1, 0, this.engine.allocator, "View.rle" + this.pasteList.length, false);
@@ -4480,6 +4472,22 @@ This file is part of LifeViewer
 		return found;
 	};
 
+	// extend the bounding box for all paste clips (which is used to size the grid)
+	View.prototype.extendPasteBox = function(/** @type {number} */ leftX, /** @type {number} */ bottomY, /** @type {number} */ rightX, /** @type {number} */ topY) {
+		if (leftX < this.pasteLeftX) {
+			this.pasteLeftX = leftX;
+		}
+		if (rightX > this.pasteRightX) {
+			this.pasteRightX = rightX;
+		}
+		if (bottomY < this.pasteBottomY) {
+			this.pasteBottomY = bottomY;
+		}
+		if (topY > this.pasteTopY) {
+			this.pasteTopY = topY;
+		}
+	};
+
 	// process rle snippet evolution
 	View.prototype.processEvolution = function() {
 		var	/** @type {number} */ i = 0,
@@ -4489,12 +4497,16 @@ This file is part of LifeViewer
 			item = null,
 			/** @type {number} */ state = 0,
 			/** @type {number} */ gens = 0,
-			/** @type {number} */ gridWidth = this.engine.width,
 			/** @type {number} */ xOff = 0,
 			/** @type {number} */ yOff = 0,
 			/** @type {number} */ minX = 0,
 			/** @type {number} */ minY = 0,
+			/** @type {number} */ maxX = 0,
+			/** @type {number} */ maxY = 0,
+			/** @type {number} */ width = 0,
+			/** @type {number} */ height = 0,
 			/** @type {BoundingBox} */ zoomBox = this.engine.zoomBox,
+			/** @type {BoundingBox} */ growBox = new BoundingBox(0, 0, 0, 0),
 			/** @type {Array<number>} */ cells = [];
 
 		// evolve rle snippets
@@ -4504,9 +4516,20 @@ This file is part of LifeViewer
 			if (gens > 0) {
 				// get the cell list
 				cells = item.cells;
-				xOff = (gridWidth >> 1) - (item.width >> 1);
-				yOff = (gridWidth >> 1) - (item.height >> 1);
 				i = 0;
+
+				// make sure the grid is big enough for the snippet and any bounded grid
+				width = Math.max(item.width, this.engine.boundedGridType === -1 ? 0 : this.engine.boundedGridWidth);
+				height = Math.max(item.height, this.engine.boundedGridType === -1 ? 0 : this.engine.boundedGridHeight);
+				growBox.leftX = (this.engine.width >> 1) - (width >> 1);
+				growBox.rightX = growBox.leftX + width - 1;
+				growBox.bottomY = (this.engine.height >> 1) - (height >> 1);
+				growBox.topY = growBox.bottomY + height - 1;
+				this.checkGridSize(this, growBox);
+
+				// put the snippet in the middle of the grid
+				xOff = (this.engine.width >> 1) - (item.width >> 1);
+				yOff = (this.engine.height >> 1) - (item.height >> 1);
 
 				// setup the bounding box to the snippet extent
 				zoomBox.leftX = xOff;
@@ -4524,6 +4547,16 @@ This file is part of LifeViewer
 
 				// now run the required number of generations
 				while (gens > 0) {
+					// check if the grid needs to grow (which moves the cells)
+					if (this.engine.population > 0) {
+						growBox.set(zoomBox);
+						width = this.engine.width;
+						height = this.engine.height;
+						this.checkGridSize(this, growBox);
+						xOff += (this.engine.width - width) >> 1;
+						yOff += (this.engine.height - height) >> 1;
+					}
+
 					// compute next generation with no history
 					this.engine.nextGeneration(true);
 					this.engine.convertToPensTile();
@@ -4536,6 +4569,8 @@ This file is part of LifeViewer
 				i = 0;
 				minX = ViewConstants.bigInteger;
 				minY = ViewConstants.bigInteger;
+				maxX = -ViewConstants.bigInteger;
+				maxY = -ViewConstants.bigInteger;
 				for (y = zoomBox.bottomY; y <= zoomBox.topY; y += 1) {
 					for (x = zoomBox.leftX; x <= zoomBox.rightX; x += 1) {
 						state = this.engine.getState(x, y, false);
@@ -4549,17 +4584,32 @@ This file is part of LifeViewer
 							if (cells[i + 1] < minY) {
 								minY = cells[i + 1];
 							}
+							if (cells[i] > maxX) {
+								maxX = cells[i];
+							}
+							if (cells[i + 1] > maxY) {
+								maxY = cells[i + 1];
+							}
 							i += 3;
 						}
 					}
 				}
 				item.cells = cells.slice();
 
+				// check if everything died
+				if (cells.length === 0) {
+					minX = item.leftX;
+					minY = item.bottomY;
+					maxX = minX;
+					maxY = minY;
+				}
+
 				// allocate an array for the rle
-				item.width = zoomBox.rightX - zoomBox.leftX + 1;
-				item.height = zoomBox.topY - zoomBox.bottomY + 1;
+				item.width = maxX - minX + 1;
+				item.height = maxY - minY + 1;
 				item.bottomY = minY;
 				item.leftX = minX;
+				this.extendPasteBox(minX, minY, maxX, maxY);
 				item.map = Array.matrix(Type.Uint8, item.height, item.width, 0, this.engine.allocator, "View.rle" + j, false);
 
 				// populate the array from the cell list
@@ -5417,6 +5467,7 @@ This file is part of LifeViewer
 
 		// copy [R]History states to the overlay grid if required
 		if (overlayGrid) {
+			this.engine.state5Changed = true;
 			for (y = 0; y < height; y += 1) {
 				if (y + panY >= dBottomY && y + panY <= dTopY) {
 					multiStateRow = pattern.multiStateMap[y];
@@ -6020,8 +6071,8 @@ This file is part of LifeViewer
 		if (me.engine.isHROT) {
 			gLeftX += me.engine.HROT.xrange * 2 + 1;
 			gRightX -= me.engine.HROT.xrange * 2 + 1;
-			gBottomY += me.engine.HROT.yrange * 2 + 1;
-			gTopY -= me.engine.HROT.yrange * 2 + 1;
+			gBottomY += me.engine.HROT.xrange * 2 + 1;
+			gTopY -= me.engine.HROT.xrange * 2 + 1;
 		}
 
 		// clip the selection to the grid
@@ -6190,6 +6241,12 @@ This file is part of LifeViewer
 		this.starField.create2D(this.engine.width / 2 - this.engine.camXOff, this.engine.height / 2 - this.engine.camYOff, this.engine.camZoom, this.engine.camAngle, displayWidth, displayHeight, data32, this.engine.pixelColours[0]);
 	};
 
+	// return whether the display can be tilted (not if editing or if there is a selection or paste displayed)
+	/** @returns {boolean} */
+	View.prototype.canTilt = function() {
+		return !(this.isSelection || this.drawingSelection || this.isPasting || this.modeList.current !== ViewConstants.modePan);
+	};
+
 	// convert a display position to grid cell coordinates (written to result[0] and result[1])
 	// this is the inverse of the cell rendering so it must use the same camera zoom (including any track origin zoom)
 	View.prototype.displayToCell = function(/** @type {number} */ mouseX, /** @type {number} */ mouseY, /** @type {Array<number>} */ result) {
@@ -6216,7 +6273,25 @@ This file is part of LifeViewer
 
 			// rotation
 			/** @type {number} */ theta = 0,
-			/** @type {number} */ radius = 0;
+			/** @type {number} */ radius = 0,
+
+			// distance for tilt
+			/** @type {number} */ pz = 1;
+
+		// check if the display is tilted
+		if (this.engine.tilt !== 0 && this.canTilt()) {
+			// this must match the projection in Life.drawGrid
+			pz = 1 - this.engine.tilt + (2 * this.engine.tilt * mouseY) / this.displayHeight;
+			displayX /= pz;
+			displayY /= pz;
+
+			// check for positions with no cells: over the horizon or beyond the edge of the projected display
+			if (pz <= 0 || Math.abs(displayX) > this.displayWidth / 2 || Math.abs(displayY) > this.displayHeight / 2) {
+				result[0] = -this.engine.maxGridSize;
+				result[1] = -this.engine.maxGridSize;
+				return;
+			}
+		}
 
 		// apply rotation to the display position
 		if (this.engine.camAngle !== 0) {
@@ -6774,17 +6849,17 @@ This file is part of LifeViewer
 			/** @type {number} */ rightX = leftX + this.engine.boundedGridWidth - 1,
 			/** @type {number} */ topY = bottomY + this.engine.boundedGridHeight - 1;
 
-		// check if there are mouse coordinates
-		if (this.viewMenu.mouseX === -1) {
+		// update cell location from mouse position
+		this.updateCellLocation(this.viewMenu.mouseX, this.viewMenu.mouseY);
+
+		// check if there are mouse coordinates (or if the mouse is off the edge of a tilted display)
+		if (this.viewMenu.mouseX === -1 || this.cellX === -this.engine.maxGridSize) {
 			// no coordinates to display
 			this.xyLabel.preText = "";
 
 			// delete label if generation statistics are hidden
 			this.xyLabel.deleted = !this.statsOn;
 		} else {
-			// update cell location from mouse position
-			this.updateCellLocation(this.viewMenu.mouseX, this.viewMenu.mouseY);
-
 			// read the state
 			stateDisplay = this.engine.getState(this.cellX, this.cellY, this.multiStateView && this.viewOnly);
 			rawState = this.engine.getStateNumber(this.cellX, this.cellY);
@@ -6828,7 +6903,7 @@ This file is part of LifeViewer
 						((yPos === bottomY - 1 || yPos === topY + 1) && (xPos >= leftX - 1 && xPos <= rightX + 1)) ||
 						(this.engine.isTriangular && ((xPos === leftX - 2 || xPos === rightX + 2) && (yPos > bottomY - 1 && yPos < topY + 1))) ||
 						(this.engine.isTriangular && (yPos === bottomY - 1 || yPos === topY + 1) && (xPos === leftX - 2))) &&
-						!(this.engine.isHex && (xPos === rightX + 1 && yPos === bottomY - 1) || (xPos === leftX - 1 && yPos === topY + 1))) {
+						!(this.engine.isHex && ((xPos === rightX + 1 && yPos === bottomY - 1) || (xPos === leftX - 1 && yPos === topY + 1)))) {
 						this.xyLabel.preText = xDisplay + "," + yDisplay + "=" + "[bounded]";
 						if (this.stateNumberDisplayed) {
 							this.xyLabel.preText += " " + String(rawState);
@@ -7148,7 +7223,7 @@ This file is part of LifeViewer
 					me.manualChange = false;
 
 					// create temporary position
-					me.elapsedTime = me.waypointManager.createTemporaryPosition(me.engine.width / 2 - me.engine.xOff, me.engine.height / 2 - me.engine.yOff, me.engine.zoom, me.engine.angle, me.engine.tilt, me.engine.layers, me.engine.layerDepth * ViewConstants.depthScale, me.engine.colourTheme, me.engine.cellRenderer, me.genSpeed, me.gensPerStep, me.engine.counter, me.elapsedTime);
+					me.elapsedTime = me.waypointManager.createTemporaryPosition(me.engine.width / 2 - me.engine.xOff - me.hexCameraOffset(), me.engine.height / 2 - me.engine.yOff, me.engine.zoom, me.engine.angle, me.engine.tilt, me.engine.layers, me.engine.layerDepth * ViewConstants.depthScale, me.engine.colourTheme, me.engine.cellRenderer, me.genSpeed, me.gensPerStep, me.engine.counter, me.elapsedTime);
 				}
 
 				// check for fit zoom
@@ -7160,7 +7235,7 @@ This file is part of LifeViewer
 					me.manualChange = false;
 
 					// copy fit zoom to current waypoint
-					currentWaypoint.x = me.engine.width / 2 - me.engine.xOff;
+					currentWaypoint.x = me.engine.width / 2 - me.engine.xOff - me.hexCameraOffset();
 					currentWaypoint.y = me.engine.height / 2 - me.engine.yOff;
 					if (me.thumbnail) {
 						me.engine.zoom *= me.thumbnailDivisor;
@@ -7202,7 +7277,7 @@ This file is part of LifeViewer
 
 					// set the camera position
 					me.engine.yOff = me.engine.height / 2 - currentWaypoint.y;
-					me.engine.xOff = me.engine.width / 2 - currentWaypoint.x;
+					me.engine.xOff = me.engine.width / 2 - currentWaypoint.x - me.hexCameraOffset();
 
 					// set zoom
 					me.engine.zoom = currentWaypoint.zoom;
@@ -7537,7 +7612,7 @@ This file is part of LifeViewer
 		}
 
 		// draw grid (disable tilt if selection displayed)
-		me.engine.drawGrid((!(me.isSelection || me.drawingSelection || me.isPasting || me.modeList.current !== ViewConstants.modePan)));
+		me.engine.drawGrid(me.canTilt());
 
 		// check if hexagons or triangles should be drawn
 		camZoom = me.engine.getYZoom(me.engine.camZoom);
@@ -7586,7 +7661,7 @@ This file is part of LifeViewer
 				me.engine.zoom = me.engine.zoom | 0;
 
 				me.engine.renderGrid(false, false);
-				me.engine.drawGrid((!(me.isSelection || me.drawingSelection || me.isPasting || me.modeList.current !== ViewConstants.modePan)));
+				me.engine.drawGrid(me.canTilt());
 
 				// check if hexagons or triangles should be drawn
 				if (!me.engine.forceRectangles && me.engine.isHex && camZoom >= 4) {
@@ -7621,7 +7696,7 @@ This file is part of LifeViewer
 			// check for grid capture or black and white capture
 			if (me.screenShotScheduled >= 2) {
 				// restore grid (disable tilt if selection displayed)
-				me.engine.drawGrid((!(me.isSelection || me.drawingSelection || me.isPasting || me.modeList.current !== ViewConstants.modePan)));
+				me.engine.drawGrid(me.canTilt());
 
 				// check if hexagons or triangles should be drawn
 				if (!me.engine.forceRectangles && me.engine.isHex && camZoom >= 4) {
@@ -8505,7 +8580,7 @@ This file is part of LifeViewer
 
 		// adjust for hex grid if required
 		if (this.engine.isHex) {
-			xVal += 63;
+			xVal += Math.floor(this.hexCameraOffset());
 			xValStr = String(xVal);
 		}
 
@@ -8669,8 +8744,8 @@ This file is part of LifeViewer
 			this.mergePasteExtension(this.engine.saveHistoryBox, historyBeforePaste, historyBox);
 		}
 
-		// check if Life just died
-		if (this.engine.population === 0 && initialPopulation !== 0) {
+		// check if Life just died (RuleTable and RuleTree rules with B0 bring an empty grid back to life)
+		if (this.engine.population === 0 && initialPopulation !== 0 && !this.engine.ruleTableB0) {
 			this.justDied = true;
 		} else {
 			this.justDied = false;
@@ -8797,7 +8872,7 @@ This file is part of LifeViewer
 				}
 			}
 		}
-		if (me.startFromTiming === -1 && (me.engine.population !== 0 || (me.pasteEvery || me.engine.counter <= me.maxPasteGen))) {
+		if (me.startFromTiming === -1 && (me.engine.population !== 0 || me.engine.ruleTableB0 || (me.pasteEvery || me.engine.counter <= me.maxPasteGen))) {
 			me.menuManager.notification.clear(false, false);
 		}
 		me.afterEdit("");
@@ -8856,7 +8931,7 @@ This file is part of LifeViewer
 
 		// stop if target reached or all cells died
 		if ((me.engine.counter >= me.startFrom) || me.lifeEnded()) {
-			me.stopStartFrom(me, me.engine.population === 0 && !(me.pasteEvery || me.engine.counter <= me.maxPasteGen), false);
+			me.stopStartFrom(me, me.engine.population === 0 && !(me.engine.ruleTableB0 || me.pasteEvery || me.engine.counter <= me.maxPasteGen), false);
 		}
 	};
 
@@ -8879,13 +8954,13 @@ This file is part of LifeViewer
 		me.updateOrigin();
 
 		// compute the next set of generations without stats for speed
-		while (me.identify && (performance.now() - startTime < timeLimit) && (me.engine.population > 0 || me.pasteEvery || me.engine.counter <= me.maxPasteGen)) {
+		while (me.identify && (performance.now() - startTime < timeLimit) && (me.engine.population > 0 || me.engine.ruleTableB0 || me.pasteEvery || me.engine.counter <= me.maxPasteGen)) {
 			if (me.engine.identifyDeferredCounter === -1) {
 				// compute next generation
 				me.computeNextGeneration();
 
 				// check if life just stopped
-				if (me.engine.population === 0) {
+				if (me.engine.population === 0 && !me.engine.ruleTableB0) {
 					// remember the generation that life stopped
 					if (me.diedGeneration === -1) {
 						me.diedGeneration = me.engine.counter;
@@ -8909,7 +8984,7 @@ This file is part of LifeViewer
 			}
 
 			// check if any cells are alive
-			if (me.engine.population > 0 || me.pasteEvery || me.engine.counter <= me.maxPasteGen) {
+			if (me.engine.population > 0 || me.engine.ruleTableB0 || me.pasteEvery || me.engine.counter <= me.maxPasteGen) {
 				// compute oscillators
 				identifyResult = me.engine.oscillating(me);
 				if (identifyResult.length > 0) {
@@ -10676,7 +10751,7 @@ This file is part of LifeViewer
 								} else {
 									if (name.substring(0, 6) === "dying ") {
 										number = Number(name.substring(6)) + 1;
-										if (number >= this.engine.multiNumStates) {
+										if (!(number >= 2 && number < this.engine.multiNumStates && number === Math.floor(number))) {
 											number = -1;
 										}
 									}
@@ -13115,7 +13190,12 @@ This file is part of LifeViewer
 
 			// keyboard handling
 			dialog.addEventListener("keydown", (e) => {
-				if (e.key === "Enter") okBtn.click();
+				if (e.key === "Enter") {
+					// answer with the focused button
+					e.preventDefault();
+					if (document.activeElement === cancelBtn) cancelBtn.click();
+					else okBtn.click();
+				}
 				else if (e.key === "Escape") cancelBtn.click();
 			});
 
@@ -14177,11 +14257,11 @@ This file is part of LifeViewer
 				}
 				count += 1;
 			}
-			if (state !== 0) {
+			if (lastState !== 0) {
 				if (count > 1) {
 					rleText += count;
 				}
-				rleText += outputState[state];
+				rleText += outputState[lastState];
 			}
 			if (y < rows - 1) {
 				rleText += "$\n";
@@ -14251,7 +14331,7 @@ This file is part of LifeViewer
 
 		// create the pattern
 		patternText = me.engine.beforeTitle;
-		patternText += "x = " + me.randomWidth + ", y = " + me.randomHeight + ", rule = ";
+		patternText += "x = " + columns + ", y = " + rows + ", rule = ";
 		patternText += (me.patternAliasName === "" ? me.patternRuleName : me.patternAliasName) + me.patternBoundedGridDef + "\n";
 		patternText += rleText;
 		patternText += me.engine.afterTitle;
@@ -14489,6 +14569,11 @@ This file is part of LifeViewer
 			currentLabel = wm.labelList[i];
 			currentWaypoint.isPOI = true;
 			currentWaypoint.x = -currentLabel.x + width / 2;
+
+			// moving down a hexagonal grid also moves cells left by half as much
+			if (this.engine.isHex) {
+				currentWaypoint.x += (currentLabel.y - height / 2) / 2;
+			}
 			currentWaypoint.xDefined = true;
 			currentWaypoint.y = -currentLabel.y + height / 2;
 			currentWaypoint.yDefined = true;
@@ -14515,7 +14600,7 @@ This file is part of LifeViewer
 
 		// save end point
 		if (poi.xDefined) {
-			me.endXPOI = poi.x;
+			me.endXPOI = poi.x + me.hexCameraOffset();
 		} else {
 			me.endXPOI = me.startXPOI;
 		}
@@ -14538,11 +14623,6 @@ This file is part of LifeViewer
 			me.endTiltPOI = poi.tilt;
 		} else {
 			me.endTiltPOI = me.startTiltPOI;
-		}
-
-		// check for hex mode
-		if (me.engine.isHex) {
-			me.endXPOI += me.engine.yOff / 2;
 		}
 
 		// check for depth
@@ -14609,12 +14689,20 @@ This file is part of LifeViewer
 
 		// set GPS
 		if (poi.gpsDefined) {
-			me.genSpeed = Math.sqrt((poi.gps - ViewConstants.minGenSpeed) / (me.refreshRate - ViewConstants.minGenSpeed));
+			me.genSpeed = poi.gps;
+
+			// default step to 1x
+			me.gensPerStep = ViewConstants.minStepSpeed;
 		}
 
 		// set STEP
 		if (poi.stepDefined) {
 			me.gensPerStep = poi.step;
+
+			// default gens per second
+			if (me.gensPerStep > 1) {
+				me.genSpeed = ViewConstants.defaultRefreshRate;
+			}
 		}
 
 		if (poi.gpsDefined || poi.stepDefined) {
@@ -14730,7 +14818,7 @@ This file is part of LifeViewer
 					number = 0;
 				} else {
 					number = parseInt(result, 10);
-					if (number < 25 || number > 500) {
+					if (!(number >= 25 && number <= 500)) {
 						me.menuManager.notification.notify("Invalid refresh rate specified", 15, 240, 15, true);
 						number = -1;
 					}
@@ -15522,7 +15610,7 @@ This file is part of LifeViewer
 			}
 
 			// copy to required buffer
-			me.pasteBuffers[number] = me.makePasteRecord(buffer, width, height, count, mask, x1, y1);
+			me.pasteBuffers[number] = me.makePasteRecord(buffer, width, height, count, mask, x1, y1, (x1 + y1 + xOff + yOff) & 1);
 			me.setPasteFromRecord(me.pasteBuffers[number]);
 			me.pasteBuffer = buffer;
 			me.pasteWidth = width;
@@ -15629,7 +15717,12 @@ This file is part of LifeViewer
 	// open clipboard pressed
 	View.prototype.openClipboardPressed = function(/** @type {View} */ me) {
 		/*jshint -W119 */
-		navigator.clipboard.readText().then(text => me.loadText(me, text));
+		if (navigator.clipboard) {
+			navigator.clipboard.readText().then(text => me.loadText(me, text)).catch(error => console.warn(error));
+		} else {
+			// browsers only provide the clipboard to secure (https) pages
+			me.menuManager.notification.notify("System clipboard not available", 15, 180, 15, true);
+		}
 	};
 
 	// copy pressed
@@ -15637,262 +15730,147 @@ This file is part of LifeViewer
 		me.processCopy(me, false, false);
 	};
 
-	// create weighted neighbourhood from selection and copy to clipboard
-	View.prototype.copyWeighted = function(/** @type {View} */ me) {
+	// get the cell states of the neighbourhood drawn in the selection, or null if the selection is not suitable
+	// flipParity is the parity of triangular cells that need the neighbourhood turned upside down (up and down triangles are mirror images)
+	/** @returns {Array<number>} */
+	View.prototype.getNeighbourhoodCells = function(/** @type {View} */ me, /** @type {string} */ name, /** @type {number} */ flipParity) {
 		var	/** @type {BoundingBox} */ selBox = me.selectionBox,
-			/** @type {number} */ x1 = selBox.leftX,
-			/** @type {number} */ y1 = selBox.bottomY,
-			/** @type {number} */ x2 = selBox.rightX,
-			/** @type {number} */ y2 = selBox.topY,
+			/** @type {SelectionMask} */ mask = me.engine.isHex ? me.getSelectionMask() : null,
+			/** @type {number} */ x1 = Math.min(selBox.leftX, selBox.rightX),
+			/** @type {number} */ y1 = Math.min(selBox.bottomY, selBox.topY),
+			/** @type {number} */ width = Math.abs(selBox.rightX - selBox.leftX) + 1,
+			/** @type {number} */ height = Math.abs(selBox.topY - selBox.bottomY) + 1,
 			/** @type {number} */ x = 0,
 			/** @type {number} */ y = 0,
-			/** @type {number} */ i = 0,
-			/** @type {number} */ width = 0,
-			/** @type {number} */ height = 0,
-			/** @type {number} */ state = 0,
-			/** @type {number} */ maxState = 0,
-			/** @type {number} */ swap = 0,
+			/** @type {number} */ row = 0,
 			/** @type {number} */ xOff = (me.engine.width >> 1) - (me.patternWidth >> 1) + (me.xOffset << 1),
 			/** @type {number} */ yOff = (me.engine.height >> 1) - (me.patternHeight >> 1) + (me.yOffset << 1),
-			/** @type {boolean} */ valid = true,
-			/** @type {string} */ output = "",
+			/** @type {string} */ message = "",
+			/** @type {boolean} */ flip = false,
 			/** @type {Array<number>} */ cells = [];
 
-		if (me.isSelection) {
-			// order selection
-			if (x1 > x2) {
-				swap = x1;
-				x1 = x2;
-				x2 = swap;
-			}
-			if (y1 > y2) {
-				swap = y1;
-				y1 = y2;
-				y2 = swap;
-			}
+		if (!me.isSelection) {
+			me.menuManager.notification.notify(name + " needs a selection", 15, 180, 15, true);
+			return null;
+		}
 
-			// compute width and height of selection
-			width = (x2 - x1 + 1);
-			height = (y2 - y1 + 1);
+		// hexagonal selections are screen rectangles so use the size and position of the middle row
+		if (mask !== null) {
+			y = y1 + (height >> 1);
+			x = x1;
+			while (x < x1 + width && !mask.contains(x, y)) {
+				x += 1;
+			}
+			x1 = x;
+			while (mask.contains(x, y)) {
+				x += 1;
+			}
+			width = x - x1;
+		}
 
-			// adjust in case specified is different than actual size
-			if (me.engine.boundedGridType !== -1) {
-				if (me.posDefined) {
-					xOff -= Math.floor((me.specifiedWidth - me.patternWidth) / 2);
-					yOff -= Math.floor((me.specifiedHeight - me.patternHeight) / 2);
-					if (((me.patternWidth & 1) === 1) && ((me.specifiedWidth & 1) === 0)) {
-						xOff -= 1;
-					}
-					if (((me.patternHeight & 1) === 1) && ((me.specifiedHeight & 1) === 0)) {
-						yOff -= 1;
-					}
-				} else {
-					xOff = me.panX;
-					yOff = me.panY;
+		// check selection is square and an odd number wide from 3 to 99
+		if (width !== height) {
+			message = " needs a square selection";
+		} else if ((width & 1) === 0) {
+			message = " size must be odd";
+		} else if (width < 3 || width > 99) {
+			message = " size must be >= 3 and <= 99";
+		}
+		if (message !== "") {
+			me.menuManager.notification.notify(name + message, 15, 180, 15, true);
+			return null;
+		}
+
+		// adjust in case specified is different than actual size
+		if (me.engine.boundedGridType !== -1) {
+			if (me.posDefined) {
+				xOff -= Math.floor((me.specifiedWidth - me.patternWidth) / 2);
+				yOff -= Math.floor((me.specifiedHeight - me.patternHeight) / 2);
+				if (((me.patternWidth & 1) === 1) && ((me.specifiedWidth & 1) === 0)) {
+					xOff -= 1;
 				}
-			}
-
-			// check selection is square and an odd number wide from 3 to 99
-			if (width !== height) {
-				me.menuManager.notification.notify("Weighted needs a square selection", 15, 180, 15, true);
-				valid = false;
+				if (((me.patternHeight & 1) === 1) && ((me.specifiedHeight & 1) === 0)) {
+					yOff -= 1;
+				}
 			} else {
-				if ((width & 1) === 0) {
-					me.menuManager.notification.notify("Weighted size must be odd", 15, 180, 15, true);
-					valid = false;
-				} else {
-					if (width < 3 || width > 99) {
-						me.menuManager.notification.notify("Weighted size must be >= 3 and <= 99", 15, 180, 15, true);
-						valid = false;
-					}
-				}
+				xOff = me.panX;
+				yOff = me.panY;
 			}
-
-			// check if selection is valid
-			if (valid) {
-				// create Weighted neighbourhood
-				output = "";
-				maxState = 0;
-				for (y = y1; y <= y2; y += 1) {
-					for (x = x1; x <= x2; x += 1) {
-						state = me.engine.getState(x + xOff, y + yOff, false);
-						cells[cells.length] = state;
-						if (state > maxState) {
-							maxState = state;
-						}
-					}
-				}
-
-				// determine whether to use single or double digit hex values
-				if (maxState <= 7) {
-					// use single digit
-					for (i = 0; i < cells.length; i += 1) {
-						state = cells[i];
-						output += me.manager.hexCharacters[state];
-					}
-				} else {
-					// use double digit
-					for (i = 0; i < cells.length; i += 1) {
-						state = cells[i];
-						output += me.manager.hexCharacters[state >> 4];
-						output += me.manager.hexCharacters[state & 15];
-					}
-				}
-
-				// add grid
-				if (me.engine.isHex) {
-					output += "H";
-				} else {
-					if (me.engine.isTriangular) {
-						output += "L";
-					}
-				}
-
-				// copy to external clipboard
-				me.copyToClipboard(me, output);
-				me.menuManager.notification.notify("Weighted R" + ((width - 1) >> 1) + " copied to clipboard", 15, 180, 15, true);
-			}
-		} else {
-			me.menuManager.notification.notify("Weighted needs a selection", 15, 180, 15, true);
-		}
-	};
-
-	// reverse a CoordCA neighbourhood string (for trianguluar rules)
-	/** @returns {string} */
-	View.prototype.reverseCoordCA = function(/** @type {string} */ rule) {
-		var	/** @type {string} */ result = "",
-			/** @type {string} */ hexDigits = this.manager.hexCharacters,
-			/** @type {number} */ digit = 0,
-			/** @type {number} */ newDigit = 0,
-			/** @type {number} */ i = 0;
-
-		// process each character in reverse
-		for (i = rule.length - 1; i >= 0; i -= 1) {
-			digit = hexDigits.indexOf(rule[i]);
-
-			// reverse bits in character
-			newDigit = ((digit & 1) << 3) | ((digit & 2) << 1) | ((digit & 4) >> 1) | ((digit & 8) >> 3);
-			result += hexDigits[newDigit];
 		}
 
-		return result;
+		// the middle cell and the top left cell of an odd sized square have the same parity
+		flip = me.engine.isTriangular && ((x1 + xOff + y1 + yOff) & 1) === flipParity;
+
+		// read the cells (cells outside a hexagonal selection are not in the neighbourhood)
+		for (row = 0; row < height; row += 1) {
+			y = y1 + (flip ? height - 1 - row : row);
+			for (x = x1; x < x1 + width; x += 1) {
+				cells[cells.length] = (mask === null || mask.contains(x, y)) ? me.engine.getState(x + xOff, y + yOff, false) : 0;
+			}
+		}
+
+		return cells;
 	};
 
-	// create CoordCA neighbourhood from selection and copy to clipboard
-	View.prototype.copyCoordCA = function(/** @type {View} */ me) {
-		var	/** @type {BoundingBox} */ selBox = me.selectionBox,
-			/** @type {number} */ x1 = selBox.leftX,
-			/** @type {number} */ y1 = selBox.bottomY,
-			/** @type {number} */ x2 = selBox.rightX,
-			/** @type {number} */ y2 = selBox.topY,
-			/** @type {number} */ value = 0,
-			/** @type {number} */ x = 0,
-			/** @type {number} */ y = 0,
-			/** @type {number} */ midX = 0,
-			/** @type {number} */ midY = 0,
+	// copy the neighbourhood to the clipboard
+	View.prototype.copyNeighbourhoodText = function(/** @type {View} */ me, /** @type {string} */ name, /** @type {string} */ output, /** @type {number} */ numCells) {
+		// add grid
+		if (me.engine.isHex) {
+			output += "H";
+		} else if (me.engine.isTriangular) {
+			output += "L";
+		}
+
+		// copy to external clipboard
+		me.copyToClipboard(me, output);
+		me.menuManager.notification.notify(name + " R" + ((Math.sqrt(numCells) - 1) >> 1) + " copied to clipboard", 15, 180, 15, true);
+	};
+
+	// copy selection as Weighted
+	View.prototype.copyWeighted = function(/** @type {View} */ me) {
+		var	/** @type {Array<number>} */ cells = me.getNeighbourhoodCells(me, "Weighted", 1),
 			/** @type {number} */ i = 0,
-			/** @type {number} */ width = 0,
-			/** @type {number} */ height = 0,
-			/** @type {number} */ state = 0,
-			/** @type {number} */ swap = 0,
-			/** @type {number} */ xOff = (me.engine.width >> 1) - (me.patternWidth >> 1) + (me.xOffset << 1),
-			/** @type {number} */ yOff = (me.engine.height >> 1) - (me.patternHeight >> 1) + (me.yOffset << 1),
-			/** @type {boolean} */ valid = true,
+			/** @type {number} */ maxState = 0,
 			/** @type {string} */ output = "";
 
-		if (me.isSelection) {
-			// order selection
-			if (x1 > x2) {
-				swap = x1;
-				x1 = x2;
-				x2 = swap;
-			}
-			if (y1 > y2) {
-				swap = y1;
-				y1 = y2;
-				y2 = swap;
-			}
-
-			// compute width and height of selection
-			width = (x2 - x1 + 1);
-			height = (y2 - y1 + 1);
-
-			// check selection is square and an odd number wide from 3 to 99
-			if (width !== height) {
-				me.menuManager.notification.notify("CoordCA needs a square selection", 15, 180, 15, true);
-				valid = false;
-			} else {
-				if ((width & 1) === 0) {
-					me.menuManager.notification.notify("CoordCA size must be odd", 15, 180, 15, true);
-					valid = false;
-				} else {
-					if (width < 3 || width > 99) {
-						me.menuManager.notification.notify("CoordCA size must be >= 3 and <= 99", 15, 180, 15, true);
-						valid = false;
-					}
+		if (cells !== null) {
+			// determine whether to use single or double digit hex values
+			for (i = 0; i < cells.length; i += 1) {
+				if (cells[i] > maxState) {
+					maxState = cells[i];
 				}
 			}
 
-			// adjust in case specified is different than actual size
-			if (me.engine.boundedGridType !== -1) {
-				if (me.posDefined) {
-					xOff -= Math.floor((me.specifiedWidth - me.patternWidth) / 2);
-					yOff -= Math.floor((me.specifiedHeight - me.patternHeight) / 2);
-					if (((me.patternWidth & 1) === 1) && ((me.specifiedWidth & 1) === 0)) {
-						xOff -= 1;
-					}
-					if (((me.patternHeight & 1) === 1) && ((me.specifiedHeight & 1) === 0)) {
-						yOff -= 1;
-					}
-				} else {
-					xOff = me.panX;
-					yOff = me.panY;
+			for (i = 0; i < cells.length; i += 1) {
+				if (maxState > 7) {
+					output += me.manager.hexCharacters[cells[i] >> 4];
+				}
+				output += me.manager.hexCharacters[cells[i] & 15];
+			}
+
+			me.copyNeighbourhoodText(me, "Weighted", output, cells.length);
+		}
+	};
+
+	// copy selection as CoordCA
+	View.prototype.copyCoordCA = function(/** @type {View} */ me) {
+		var	/** @type {Array<number>} */ cells = me.getNeighbourhoodCells(me, "CoordCA", 0),
+			/** @type {number} */ i = 0,
+			/** @type {number} */ value = 0,
+			/** @type {string} */ output = "";
+
+		if (cells !== null) {
+			// the middle cell is not part of the neighbourhood
+			cells.splice(cells.length >> 1, 1);
+			for (i = 0; i < cells.length; i += 1) {
+				value = (value << 1) | (cells[i] > 0 ? 1 : 0);
+				if ((i & 3) === 3) {
+					output += me.manager.hexCharacters[value];
+					value = 0;
 				}
 			}
 
-			// check if selection is valid
-			if (valid) {
-				// create CoordCA neighbourhood
-				output = "";
-				midY = y1 + ((y2 - y1 + 1) >> 1);
-				midX = x1 + ((x2 - x1 + 1) >> 1);
-				i = 3;
-				for (y = y1; y <= y2; y += 1) {
-					for (x = x1; x <= x2; x += 1) {
-						if (!(y === midY && x === midX)) {
-							state = me.engine.getState(x + xOff, y + yOff, false);
-							if (state > 0) {
-								value |= 1 << i;
-							}
-							i -= 1;
-							if (i < 0) {
-								output += me.manager.hexCharacters[value];
-								i = 3;
-								value = 0;
-							}
-						}
-					}
-				}
-
-				// add grid
-				if (me.engine.isHex) {
-					output += "H";
-				} else {
-					if (me.engine.isTriangular) {
-						// check if neighbourhood needs to be inverted
-						if (((x1 + xOff + y1 + yOff) & 1) === 0) {
-							output = me.reverseCoordCA(output);
-						}
-						output += "L";
-					}
-				}
-
-				// copy to external clipboard
-				me.copyToClipboard(me, output);
-				me.menuManager.notification.notify("CoordCA R" + ((width - 1) >> 1) + " copied to clipboard", 15, 180, 15, true);
-			}
-		} else {
-			me.menuManager.notification.notify("CoordCA needs a selection", 15, 180, 15, true);
+			me.copyNeighbourhoodText(me, "CoordCA", output, cells.length + 1);
 		}
 	};
 
@@ -15987,7 +15965,7 @@ This file is part of LifeViewer
 			}
 
 			// copy to required buffer
-			me.pasteBuffers[number] = me.makePasteRecord(buffer, width, height, count, mask, x1, y1);
+			me.pasteBuffers[number] = me.makePasteRecord(buffer, width, height, count, mask, x1, y1, (x1 + y1 + xOff + yOff) & 1);
 			me.setPasteFromRecord(me.pasteBuffers[number]);
 			me.pasteBuffer = buffer;
 			me.pasteWidth = width;
@@ -16463,8 +16441,8 @@ This file is part of LifeViewer
 				if (me.engine.isHROT) {
 					bLeftX += me.engine.HROT.xrange * 2 + 1;
 					bRightX -= me.engine.HROT.xrange * 2 + 1;
-					bBottomY += me.engine.HROT.yrange * 2 + 1;
-					bTopY -= me.engine.HROT.yrange * 2 + 1;
+					bBottomY += me.engine.HROT.xrange * 2 + 1;
+					bTopY -= me.engine.HROT.xrange * 2 + 1;
 				}
 
 				// use the inside of the bounded grid in any finite dimension
@@ -16774,7 +16752,7 @@ This file is part of LifeViewer
 			}
 
 			// copy to required buffer
-			this.pasteBuffers[this.currentPasteBuffer] = this.makePasteRecord(buffer, width, height, count, null, 0, 0);
+			this.pasteBuffers[this.currentPasteBuffer] = this.makePasteRecord(buffer, width, height, count, null, 0, 0, 0);
 			this.setPasteFromRecord(this.pasteBuffers[this.currentPasteBuffer]);
 			this.pasteBuffer = buffer;
 			this.pasteWidth = width;
@@ -17223,11 +17201,12 @@ This file is part of LifeViewer
 	// create a paste buffer record
 	/** @returns {Object} */
 	View.prototype.makePasteRecord = function(/** @type {Uint8Array} */ buffer, /** @type {number} */ width, /** @type {number} */ height, /** @type {number} */ count,
-			/** @type {SelectionMask} */ mask, /** @type {number} */ leftX, /** @type {number} */ bottomY) {
+			/** @type {SelectionMask} */ mask, /** @type {number} */ leftX, /** @type {number} */ bottomY, /** @type {number} */ parity) {
 		return {buffer: buffer, width: width, height: height, count: count,
 			mask: (mask === null ? null : mask.cells),
 			centreX: (mask === null ? -1 : mask.centreX - leftX),
-			centreY: (mask === null ? -1 : mask.centreY - bottomY)};
+			centreY: (mask === null ? -1 : mask.centreY - bottomY),
+			parity: parity};
 	};
 
 	// set the current paste mask and centre from a paste buffer record
@@ -17235,12 +17214,13 @@ This file is part of LifeViewer
 		this.pasteMask = record.mask ? record.mask : null;
 		this.pasteCentreX = (record.centreX === undefined) ? -1 : record.centreX;
 		this.pasteCentreY = (record.centreY === undefined) ? -1 : record.centreY;
+		this.pasteParity = (record.parity === undefined) ? 0 : record.parity;
 	};
 
-	// read the selection (or the masked part of it) for a hex transform
+	// read the selection (or the masked part of it) for a hexagonal or triangular transform
 	// returns the number of cells read into coords (x, y pairs) and states
 	/** @returns {number} */
-	View.prototype.readHexSource = function(/** @type {number} */ x1, /** @type {number} */ y1, /** @type {number} */ x2, /** @type {number} */ y2, /** @type {SelectionMask} */ mask,
+	View.prototype.readTransformSource = function(/** @type {number} */ x1, /** @type {number} */ y1, /** @type {number} */ x2, /** @type {number} */ y2, /** @type {SelectionMask} */ mask,
 			/** @type {number} */ xOff, /** @type {number} */ yOff, /** @type {Int32Array} */ coords, /** @type {Uint8Array} */ states) {
 		var	/** @type {number} */ x = 0,
 			/** @type {number} */ y = 0,
@@ -17267,8 +17247,54 @@ This file is part of LifeViewer
 		return n;
 	};
 
-	// flip or rotate the selection on a hexagonal grid
-	View.prototype.hexTransformSelection = function(/** @type {View} */ me, /** @type {number} */ op, /** @type {string} */ comment) {
+	// transform cell positions for a flip or rotation on a hexagonal or triangular grid
+	View.prototype.transformCells = function(/** @type {number} */ op, /** @type {Int32Array} */ source, /** @type {Int32Array} */ dest, /** @type {number} */ count,
+			/** @type {number} */ centreX, /** @type {number} */ centreY, /** @type {number} */ parity) {
+		var	/** @type {Array<number>} */ result = [0, 0],
+			/** @type {number} */ i = 0;
+
+		for (i = 0; i < count; i += 1) {
+			if (this.engine.isTriangular) {
+				TriangleOp.transform(op, source[i << 1], source[(i << 1) + 1], centreX, centreY, parity, result);
+				dest[i << 1] = result[0];
+				dest[(i << 1) + 1] = result[1];
+			} else {
+				HexOp.transform(op, source[i << 1] - centreX, source[(i << 1) + 1] - centreY, result);
+				dest[i << 1] = centreX + result[0];
+				dest[(i << 1) + 1] = centreY + result[1];
+			}
+		}
+	};
+
+	// get the centre for a flip or rotation of a box of cells on a hexagonal or triangular grid
+	// if the cells have a mask then hasCentre is true and maskX and maskY are the centre of the mask
+	/** @returns {Array<number>} */
+	View.prototype.getTransformCentre = function(/** @type {number} */ op, /** @type {number} */ x1, /** @type {number} */ y1, /** @type {number} */ x2, /** @type {number} */ y2,
+			/** @type {boolean} */ hasCentre, /** @type {number} */ maskX, /** @type {number} */ maskY, /** @type {number} */ parity, /** @type {boolean} */ other) {
+		var	/** @type {Array<number>} */ result = [maskX, maskY];
+
+		if (this.engine.isTriangular) {
+			if (op === HexOp.rotateCW || op === HexOp.rotateCCW) {
+				// rotations must be about a corner (moving a mask by an odd distance means its centre is not on one)
+				if (!hasCentre) {
+					TriangleOp.centre(x1, y1, x2, y2, parity, result);
+				} else if (((maskX + maskY + parity) & 1) === 0) {
+					result[0] += 1;
+				}
+			} else if (!hasCentre) {
+				result[0] = TriangleOp.flipLine(x1 + x2, other);
+				result[1] = TriangleOp.flipLine(y1 + y2 + 1, other);
+			}
+		} else if (!hasCentre) {
+			result[0] = x1 + ((x2 - x1) >> 1);
+			result[1] = y1 + ((y2 - y1) >> 1);
+		}
+
+		return result;
+	};
+
+	// flip or rotate the selection on a hexagonal or triangular grid
+	View.prototype.transformSelection = function(/** @type {View} */ me, /** @type {number} */ op, /** @type {string} */ comment) {
 		var	/** @type {BoundingBox} */ box = me.selectionBox,
 			/** @type {number} */ x1 = Math.min(box.leftX, box.rightX),
 			/** @type {number} */ x2 = Math.max(box.leftX, box.rightX),
@@ -17281,16 +17307,20 @@ This file is part of LifeViewer
 			/** @type {Int32Array} */ dest = new Int32Array(size * 2),
 			/** @type {Uint8Array} */ states = new Uint8Array(size),
 			/** @type {Array<number>} */ offsets = me.getSelectionOffsets(),
-			/** @type {Array<number>} */ delta = [0, 0],
-			/** @type {number} */ centreX = mask ? mask.centreX : x1 + ((x2 - x1) >> 1),
-			/** @type {number} */ centreY = mask ? mask.centreY : y1 + ((y2 - y1) >> 1),
+			/** @type {Array<number>} */ centre = [0, 0],
+			/** @type {boolean} */ isFlip = (op === HexOp.flipX || op === HexOp.flipY),
+			/** @type {number} */ parity = (offsets[0] + offsets[1]) & 1,
 			/** @type {number} */ n = 0,
+			/** @type {number} */ numDest = 0,
 			/** @type {number} */ i = 0,
 			/** @type {number} */ x = 0,
 			/** @type {number} */ y = 0,
+			/** @type {number} */ attempt = 0,
+			// a triangular flip without a line through the middle of the selection can use the line each side
+			/** @type {number} */ attempts = (me.engine.isTriangular && isFlip && mask === null) ? 2 : 1,
 			/** @type {BoundingBox} */ saved = new BoundingBox(box.leftX, box.bottomY, box.rightX, box.topY),
-			/** @type {BoundingBox} */ bounded = new BoundingBox(0, 0, 0, 0),
-			/** @type {boolean} */ fits = true,
+			/** @type {BoundingBox} */ allowed = new BoundingBox(0, 0, 0, 0),
+			/** @type {boolean} */ fits = false,
 			/** @type {number} */ wasState6 = 0;
 
 		if (!me.isSelection) {
@@ -17298,39 +17328,51 @@ This file is part of LifeViewer
 		}
 
 		// read the cells
-		n = me.readHexSource(x1, y1, x2, y2, mask, offsets[0], offsets[1], source, states);
+		n = me.readTransformSource(x1, y1, x2, y2, mask, offsets[0], offsets[1], source, states);
 		if (n === 0) {
 			return;
 		}
 
-		// transform the cell positions about the centre
-		for (i = 0; i < n; i += 1) {
-			HexOp.transform(op, source[i << 1] - centreX, source[(i << 1) + 1] - centreY, delta);
-			dest[i << 1] = centreX + delta[0];
-			dest[(i << 1) + 1] = centreY + delta[1];
-		}
-		newMask = SelectionMask.fromCells(dest, n, centreX, centreY);
+		while (!fits && attempt < attempts) {
+			// transform the cell positions about the centre
+			centre = me.getTransformCentre(op, x1, y1, x2, y2, mask !== null, mask ? mask.centreX : 0, mask ? mask.centreY : 0, parity, attempt > 0);
+			me.transformCells(op, source, dest, n, centre[0], centre[1], parity);
+			numDest = n;
+			newMask = SelectionMask.fromCells(dest, n, centre[0], centre[1]);
 
-		// check the result fits
-		me.setSelectionMask(newMask);
-		if (me.engine.boundedGridType !== -1) {
-			me.getBoundingBox(bounded, me.engine.isMargolus ? -1 : 0);
-			if (newMask.leftX + offsets[0] < bounded.leftX || newMask.rightX + offsets[0] > bounded.rightX || newMask.bottomY + offsets[1] < bounded.bottomY || newMask.topY + offsets[1] > bounded.topY) {
-				fits = false;
-				me.menuManager.notification.notify("Selection does not fit in bounded grid", 15, 180, 15, true);
-			}
-		} else {
-			if (me.checkSelectionSize(me)) {
-				fits = false;
-				me.menuManager.notification.notify("Selection does not fit on grid", 15, 180, 15, true);
+			// check the result fits
+			me.setSelectionMask(newMask);
+			if (me.engine.boundedGridType !== -1) {
+				me.getBoundingBox(allowed, me.engine.isMargolus ? -1 : 0);
+				allowed.leftX -= offsets[0];
+				allowed.rightX -= offsets[0];
+				allowed.bottomY -= offsets[1];
+				allowed.topY -= offsets[1];
+				fits = !(newMask.leftX < allowed.leftX || newMask.rightX > allowed.rightX || newMask.bottomY < allowed.bottomY || newMask.topY > allowed.topY);
 			} else {
+				// this clips the selection box to the grid if it does not fit
+				fits = !me.checkSelectionSize(me);
+				allowed.set(box);
+
 				// the grid may have grown
 				offsets = me.getSelectionOffsets();
 			}
+
+			// triangular selections change shape so allow empty cells to be outside the grid
+			if (!fits && me.engine.isTriangular) {
+				numDest = me.removeEmptyCells(dest, states, n, allowed);
+				if (numDest > 0) {
+					fits = true;
+					newMask = SelectionMask.fromCells(dest, numDest, centre[0], centre[1]);
+					me.setSelectionMask(newMask);
+				}
+			}
+			attempt += 1;
 		}
 
 		if (!fits) {
 			// restore the original selection
+			me.menuManager.notification.notify(me.engine.boundedGridType !== -1 ? "Selection does not fit in bounded grid" : "Selection does not fit on grid", 15, 180, 15, true);
 			box.set(saved);
 			me.selectionMask = mask;
 			return;
@@ -17346,8 +17388,13 @@ This file is part of LifeViewer
 		}
 
 		// write the cells at their new positions
-		for (i = 0; i < n; i += 1) {
+		for (i = 0; i < numDest; i += 1) {
 			wasState6 |= me.setStateWithUndo(dest[i << 1] + offsets[0], dest[(i << 1) + 1] + offsets[1], states[i], true, false);
+		}
+
+		// flipping a triangular rectangle gives a rectangle
+		if (me.engine.isTriangular && isFlip && mask === null && newMask.isFull()) {
+			me.selectionMask = null;
 		}
 
 		if ((me.engine.isLifeHistory || me.engine.isSuper) && wasState6) {
@@ -17362,30 +17409,100 @@ This file is part of LifeViewer
 		me.afterEdit(comment);
 	};
 
-	// flip or rotate the paste buffer on a hexagonal grid
-	View.prototype.hexTransformPaste = function(/** @type {View} */ me, /** @type {number} */ op) {
+	// remove empty cells outside the given box from lists of cell coordinates and states
+	// returns the number of cells left, or 0 (and leaves the lists alone) if there are non-empty cells outside the box
+	/** @returns {number} */
+	View.prototype.removeEmptyCells = function(/** @type {Int32Array} */ coords, /** @type {Uint8Array} */ states, /** @type {number} */ count, /** @type {BoundingBox} */ box) {
+		var	/** @type {number} */ pass = 0,
+			/** @type {number} */ i = 0,
+			/** @type {number} */ n = 0,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0;
+
+		// the first pass checks for non-empty cells and the second removes the empty ones
+		for (pass = 0; pass < 2; pass += 1) {
+			n = 0;
+			for (i = 0; i < count; i += 1) {
+				x = coords[i << 1];
+				y = coords[(i << 1) + 1];
+				if (x >= box.leftX && x <= box.rightX && y >= box.bottomY && y <= box.topY) {
+					if (pass === 1) {
+						coords[n << 1] = x;
+						coords[(n << 1) + 1] = y;
+						states[n] = states[i];
+					}
+					n += 1;
+				} else if (states[i] !== 0) {
+					return 0;
+				}
+			}
+		}
+
+		return n;
+	};
+
+	// get the parity of the paste position relative to the first cell in a paste of the given size
+	/** @returns {number} */
+	View.prototype.pasteAnchorParity = function(/** @type {number} */ width, /** @type {number} */ height) {
+		var	/** @type {number} */ dx = 0,
+			/** @type {number} */ dy = 0;
+
+		// get the horizontal position
+		switch ((this.pastePosition + 0.5) | 0) {
+		case ViewConstants.pastePositionN:
+		case ViewConstants.pastePositionMiddle:
+		case ViewConstants.pastePositionS:
+			dx = width >> 1;
+			break;
+		case ViewConstants.pastePositionNE:
+		case ViewConstants.pastePositionE:
+		case ViewConstants.pastePositionSE:
+			dx = width - 1;
+			break;
+		}
+
+		// get the vertical position
+		switch ((this.pastePosition + 0.5) | 0) {
+		case ViewConstants.pastePositionW:
+		case ViewConstants.pastePositionMiddle:
+		case ViewConstants.pastePositionE:
+			dy = height >> 1;
+			break;
+		case ViewConstants.pastePositionSW:
+		case ViewConstants.pastePositionS:
+		case ViewConstants.pastePositionSE:
+			dy = height - 1;
+			break;
+		}
+
+		return (dx + dy) & 1;
+	};
+
+	// flip or rotate the paste buffer on a hexagonal or triangular grid
+	View.prototype.transformPaste = function(/** @type {View} */ me, /** @type {number} */ op) {
 		var	/** @type {number} */ w = me.pasteWidth,
 			/** @type {number} */ h = me.pasteHeight,
 			/** @type {Uint8Array} */ mask = me.pasteMask,
-			/** @type {number} */ centreX = (me.pasteCentreX === -1) ? (w - 1) >> 1 : me.pasteCentreX,
-			/** @type {number} */ centreY = (me.pasteCentreY === -1) ? (h - 1) >> 1 : me.pasteCentreY,
+			/** @type {boolean} */ hasCentre = (mask !== null),
+			/** @type {Array<number>} */ centre = [0, 0],
+			/** @type {Int32Array} */ source = new Int32Array(w * h * 2),
 			/** @type {Int32Array} */ dest = new Int32Array(w * h * 2),
 			/** @type {Uint8Array} */ states = new Uint8Array(w * h),
-			/** @type {Array<number>} */ delta = [0, 0],
 			/** @type {SelectionMask} */ newMask = null,
+			/** @type {SelectionMask} */ padded = null,
 			/** @type {Uint8Array} */ newBuffer = null,
+			/** @type {number} */ anchor = 0,
 			/** @type {number} */ n = 0,
 			/** @type {number} */ i = 0,
 			/** @type {number} */ x = 0,
 			/** @type {number} */ y = 0;
 
-		// transform each cell in the buffer
+		// get each cell in the buffer
 		for (y = 0; y < h; y += 1) {
 			for (x = 0; x < w; x += 1) {
 				if (mask === null || mask[i] !== 0) {
-					HexOp.transform(op, x - centreX, y - centreY, delta);
-					dest[n << 1] = centreX + delta[0];
-					dest[(n << 1) + 1] = centreY + delta[1];
+					source[n << 1] = x;
+					source[(n << 1) + 1] = y;
 					states[n] = me.pasteBuffer[i];
 					n += 1;
 				}
@@ -17397,8 +17514,25 @@ This file is part of LifeViewer
 			return;
 		}
 
+		// transform the cells
+		centre = me.getTransformCentre(op, 0, 0, w - 1, h - 1, hasCentre, me.pasteCentreX, me.pasteCentreY, me.pasteParity, false);
+		me.transformCells(op, source, dest, n, centre[0], centre[1], me.pasteParity);
+		newMask = SelectionMask.fromCells(dest, n, centre[0], centre[1]);
+
+		// triangles must keep pointing the same way at the current paste position so add an empty column or row if needed
+		if (me.engine.isTriangular) {
+			anchor = me.pasteAnchorParity(w, h);
+			padded = newMask;
+			i = 0;
+			while (((padded.leftX + padded.bottomY + me.pasteAnchorParity(padded.width, padded.height)) & 1) !== anchor && i < 4) {
+				padded = newMask.cropped(newMask.leftX - (i === 0 ? 1 : 0), newMask.bottomY - (i === 2 ? 1 : 0), newMask.rightX + (i === 1 ? 1 : 0), newMask.topY + (i === 3 ? 1 : 0));
+				i += 1;
+			}
+			newMask = padded;
+			me.pasteParity = (me.pasteParity + newMask.leftX + newMask.bottomY) & 1;
+		}
+
 		// create the new buffer from the transformed cells
-		newMask = SelectionMask.fromCells(dest, n, centreX, centreY);
 		newBuffer = /** @type {!Uint8Array} */ (me.engine.allocator.allocate(Type.Uint8, newMask.width * newMask.height, "View.pasteBuffer", false));
 		for (i = 0; i < n; i += 1) {
 			newBuffer[(dest[(i << 1) + 1] - newMask.bottomY) * newMask.width + (dest[i << 1] - newMask.leftX)] = states[i];
@@ -17409,8 +17543,8 @@ This file is part of LifeViewer
 		me.pasteMask = newMask.cells;
 		me.pasteWidth = newMask.width;
 		me.pasteHeight = newMask.height;
-		me.pasteCentreX = centreX - newMask.leftX;
-		me.pasteCentreY = centreY - newMask.bottomY;
+		me.pasteCentreX = centre[0] - newMask.leftX;
+		me.pasteCentreY = centre[1] - newMask.bottomY;
 	};
 
 	// apply a permutation of paste buffer cells to the paste mask (for square grid flips and rotations)
@@ -17446,9 +17580,9 @@ This file is part of LifeViewer
 			/** @type {number} */ swap = 0,
 			/** @type {number} */ state = 0;
 
-		// check for hexagonal grid
-		if (me.engine.isHex) {
-			me.hexTransformPaste(me, HexOp.flipX);
+		// check for hexagonal or triangular grid
+		if (me.engine.isHex || me.engine.isTriangular) {
+			me.transformPaste(me, HexOp.flipX);
 			return;
 		}
 
@@ -17508,7 +17642,7 @@ This file is part of LifeViewer
 
 		// width of the border that cannot be edited
 		bx = engine.HROT.xrange * 2 + 1;
-		by = engine.HROT.yrange * 2 + 1;
+		by = engine.HROT.xrange * 2 + 1;
 
 		// clamp to the grid
 		x1 = Math.max(0, x1);
@@ -17572,9 +17706,9 @@ This file is part of LifeViewer
 			return;
 		}
 
-		// check for hexagonal grid
-		if (me.engine.isHex) {
-			me.hexTransformSelection(me, HexOp.flipX, "flip horizontally");
+		// check for hexagonal or triangular grid
+		if (me.engine.isHex || me.engine.isTriangular) {
+			me.transformSelection(me, HexOp.flipX, "flip horizontally");
 			return;
 		}
 
@@ -17661,9 +17795,9 @@ This file is part of LifeViewer
 			/** @type {number} */ swap = 0,
 			/** @type {number} */ state = 0;
 
-		// check for hexagonal grid
-		if (me.engine.isHex) {
-			me.hexTransformPaste(me, HexOp.flipY);
+		// check for hexagonal or triangular grid
+		if (me.engine.isHex || me.engine.isTriangular) {
+			me.transformPaste(me, HexOp.flipY);
 			return;
 		}
 
@@ -17723,9 +17857,9 @@ This file is part of LifeViewer
 			return;
 		}
 
-		// check for hexagonal grid
-		if (me.engine.isHex) {
-			me.hexTransformSelection(me, HexOp.flipY, "flip vertically");
+		// check for hexagonal or triangular grid
+		if (me.engine.isHex || me.engine.isTriangular) {
+			me.transformSelection(me, HexOp.flipY, "flip vertically");
 			return;
 		}
 
@@ -17809,9 +17943,9 @@ This file is part of LifeViewer
 			/** @type {number} */ value = 0,
 			/** @type {Uint8Array} */ newBuffer = null;
 
-		// check for hexagonal grid
-		if (me.engine.isHex) {
-			me.hexTransformPaste(me, clockwise ? HexOp.rotateCW : HexOp.rotateCCW);
+		// check for hexagonal or triangular grid
+		if (me.engine.isHex || me.engine.isTriangular) {
+			me.transformPaste(me, clockwise ? HexOp.rotateCW : HexOp.rotateCCW);
 			return;
 		}
 
@@ -17853,24 +17987,12 @@ This file is part of LifeViewer
 			return;
 		}
 
-		// hexagonal grids rotate by 60 degrees
-		if (me.engine.isHex) {
-			me.hexTransformSelection(me, clockwise ? HexOp.rotateCW : HexOp.rotateCCW, comment);
+		// hexagonal and triangular grids rotate by 60 degrees
+		if (me.engine.isHex || me.engine.isTriangular) {
+			me.transformSelection(me, clockwise ? HexOp.rotateCW : HexOp.rotateCCW, comment);
 		} else {
 			me.rotateSelection90(me, clockwise, comment);
 		}
-
-		/* TBD
-		if (me.engine.isHex) {
-			me.rotateSelection60(me, clockwise, comment);
-		} else {
-			if (me.engine.isTriangular) {
-				// me.rotateSelection120(me, clockwise, comment);
-			} else {
-				me.rotateSelection90(me, clockwise, comment);
-			}
-		}
-		*/
 	};
 
 	// rotate hex selection
@@ -18611,7 +18733,7 @@ This file is part of LifeViewer
 		}
 
 		// check if anything is alive
-		if (me.engine.population === 0) {
+		if (me.engine.population === 0 && !me.engine.ruleTableB0) {
 			me.menuManager.notification.notify("No live cells to Identify", 15, 120, 15, false);
 			me.identify = false;
 			me.resultsDisplayed = false;
@@ -19428,7 +19550,7 @@ This file is part of LifeViewer
 
 		// copy the text to the system clipboard
 		// check if ClipboardItem is available
-		if (window.ClipboardItem) {
+		if (window.ClipboardItem && navigator.clipboard) {
 			// attempt to create the clipboard item
 			try {
 				clipboardItem = new ClipboardItem({
@@ -19442,16 +19564,21 @@ This file is part of LifeViewer
 			}
 		}
 
-		if (clipboardItem) {
-			// write to the clipboard
-			navigator.clipboard.write([clipboardItem])
+		if (!navigator.clipboard) {
+			// browsers only provide the clipboard to secure (https) pages
+			me.menuManager.notification.notify("System clipboard not available", 15, 180, 15, true);
 		} else {
-			// just write text (Firefox)
-			navigator.clipboard.writeText(contents);
-		}
+			if (clipboardItem) {
+				// write to the clipboard
+				navigator.clipboard.write([clipboardItem]).catch(error => console.warn(error));
+			} else {
+				// just write text (Firefox)
+				navigator.clipboard.writeText(contents).catch(error => console.warn(error));
+			}
 
-		// display copy notification
-		me.menuManager.notification.notify("Copied to external clipboard", 15, 180, 15, true);
+			// display copy notification
+			me.menuManager.notification.notify("Copied to external clipboard", 15, 180, 15, true);
+		}
 
 		// check if a copy text box exists
 		if (copyElement) {
@@ -19506,6 +19633,12 @@ This file is part of LifeViewer
 		return ((first.red === second.red) && (first.green === second.green) && (first.blue === second.blue));
 	};
 
+	// camera x for the middle of the grid (cells in a hexagonal grid move left by half a cell for each row down)
+	/** @returns {number} */
+	View.prototype.hexCameraOffset = function() {
+		return this.engine.isHex ? this.engine.height / 4 - 0.75 : 0;
+	};
+
 	// add the current position to the clipboard as script commands
 	View.prototype.copyPosition = function(/** @type {View} */ me, /** @type {boolean} */ full) {
 		// comment prefix
@@ -19528,10 +19661,16 @@ This file is part of LifeViewer
 			/** @type {string} */ angleStr = String(me.engine.angle | 0),
 
 			// get the tile
-			/** @type {string} */ tiltStr = String(me.engine.tilt | 0),
+			/** @type {string} */ tiltStr = String(Number(me.engine.tilt.toFixed(2))),
 
 			// get the theme
 			/** @type {Theme} */ theme = me.engine.themes[me.engine.colourTheme];
+
+		// adjust for hex grid if required
+		if (me.engine.isHex) {
+			xVal += Math.floor(me.hexCameraOffset());
+			xValStr = String(xVal);
+		}
 
 		// check for non-zero generation
 		if (me.engine.counter !== 0) {
@@ -19546,7 +19685,7 @@ This file is part of LifeViewer
 		if (zoom === (zoom | 0)) {
 			zoomStr = String(zoom);
 		} else {
-			zoomStr = String(zoom.toFixed(2));
+			zoomStr = String(Number(zoom.toFixed(zoom < 1 ? 5 : 2)));
 		}
 		string += Keywords.zoomWord + " " + zoomStr + " ";
 
@@ -21151,7 +21290,7 @@ This file is part of LifeViewer
 
 		// copy position
 		if (!currentWaypoint.xDefined) {
-			currentWaypoint.x = this.engine.width / 2 - this.engine.xOff;
+			currentWaypoint.x = this.engine.width / 2 - this.engine.xOff - this.hexCameraOffset();
 		}
 
 		if (!currentWaypoint.yDefined) {
@@ -21180,7 +21319,7 @@ This file is part of LifeViewer
 
 		// depth
 		if (!currentWaypoint.depthDefined) {
-			currentWaypoint.depth = this.engine.layerDepth;
+			currentWaypoint.depth = this.engine.layerDepth * ViewConstants.depthScale;
 		}
 
 		// gps
@@ -21196,6 +21335,11 @@ This file is part of LifeViewer
 		// theme
 		if (!currentWaypoint.themeDefined) {
 			currentWaypoint.theme = this.engine.colourTheme;
+		}
+
+		// shader
+		if (!currentWaypoint.shaderDefined) {
+			currentWaypoint.shader = this.engine.cellRenderer;
 		}
 
 		// prepare the waypoint list
@@ -22187,6 +22331,7 @@ This file is part of LifeViewer
 		me.pasteMask = null;
 		me.pasteCentreX = -1;
 		me.pasteCentreY = -1;
+		me.pasteParity = 0;
 		me.selectionMask = null;
 		me.isPasting = false;
 		me.pasteWidth = 0;

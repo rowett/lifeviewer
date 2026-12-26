@@ -1,3 +1,47 @@
+Build 1400
+- hexagonal cell period and cell frequency maps now draw hexagons in the same shape as hexagonal selections, and the cell frequency table counts the cells in the map
+- arrows, polygons and labels now follow the grid when the camera is tilted (and are not tilted when drawing, selecting or pasting)
+- Rotate now rotates selections and pastes by 60 degrees on triangular grids and selections keep their shape
+- RuleTable and RuleTree rules with B0 no longer pause when the grid is empty, and can be used with Identify and STARTFROM
+- hexagonal MAP Generations, [R]History, [R]Super and [R]Investigator rules now use the same cell order as Golly
+- Gaussian HROT rules no longer add the extra 1 for the cell itself to the survival count (as Golly, so S values are now one lower)
+- [R]History state 5 cells that die and are born again are now state 3 (as Golly)
+- RuleTable transitions with more than one repeated variable are now matched in the same order as Golly
+- GRIDMAJOR interval is now a script error for hexagonal and triangular grids (as COLOR GRIDMAJOR) instead of creating a custom Theme
+- PCA cells born into the edge of the maximum size grid now count as a birth and a death (as other rules)
+- removed alias Simple Brain since the rule was not valid
+- fixed Viewer crashing after zooming out from Icons with Stars or Snow, or from Quality with Stars, Snow or grid lines (Pro)
+- fixed Flip X and Flip Y sometimes swapping the direction of triangles on triangular grids
+- fixed selections and Nudge in triangular Larger than Life rules including rows that can't be edited at the maximum grid size
+- fixed cell position under the mouse when the camera is tilted
+- fixed Identify reporting Still Life or an odd period for oscillators in Alternating rules, and Margolus Still Lifes reported as period 2
+- fixed Layers showing cell age when ALIVE and ALIVERAMP are the same colour and HISTORYSTATES is 0
+- fixed births including cells outside the Bounded Grid for RuleTable and RuleTree rules with B0
+- fixed Copy Neighbourhood on hexagonal grids (needs a selection as many cells wide as it is high) and upside down or mirrored on triangular grids
+- fixed RLE snippets with a number of generations (PASTE name[gens]) pasting nothing on rectangular grids, being clipped if they grew, and using a huge grid if they died
+- fixed the grid sometimes being too small for wide or tall PASTE snippets
+- fixed population, births and deaths including cells outside bounded grids for HROT von Neumann range 7 and higher (all ranges for Pro)
+- fixed deaths count for triangular rules on bounded Torus grids
+- fixed N-state weighted range 1 and Checkerboard and Aligned Checkerboard rules (Pro)
+- fixed population statistics and grid bounds for 1D RuleTable rules (Pro)
+- fixed hexagonal [R]History with square cells drawing nothing when Quality is on
+- fixed [R]History cells drawn one cell out near the left and top edges of the grid when Quality is on
+- fixed waypoint patterns using STEP or GPS with STEP 1 playing at the wrong speed on high refresh rate displays
+- fixed points of interest position and labels on hexagonal grids, and GPS in a point of interest breaking the speed control
+- fixed default layer depth for waypoints and points of interest
+- X, Y and ZOOM shown in Help and Copy Position are now correct for hexagonal grids and zooms less than 1
+- fixed script commands: commands after negative numbers losing arguments, LABELALIGN with no argument hiding the next command, SUPPRESS ignored by negative ZOOM, custom THEME and SHADER, out of range RED and GREEN values applied, PASTET EVERY keeping an earlier PASTET list
+- fixed HROT rules ignoring text before the neighbourhood and accepting birth ranges that are too big
+- fixed Life 1.05 patterns losing the last line if there is no line end, Life 1.06 patterns using tabs, and very large coordinates stopping the Viewer
+- fixed cut and copy on pages without clipboard access (not https)
+- fixed pan and zoom jumping when a finger is lifted or added while pinching
+- fixed End key in short Help topics and error lists
+- fixed Alt , Alt . and Alt / rotating hexagonal and triangular grids
+- fixed Control Alt Z also performing an Undo
+- fixed Enter pressed on Cancel in the Change Rule dialog changing the rule
+- fixed population graph scale on bounded grids when Pop is switched off, and graphs with only zero values
+- fixed cell information at the corners of bounded grids
+
 Build 1399
 - fixed THUMBLAUNCH with STARTFROM losing cells in triangular patterns
 - fixed PCA cells that die at the edge of the maximum size grid not creating history

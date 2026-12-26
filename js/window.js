@@ -167,9 +167,9 @@ This file is part of LifeViewer
 	};
 
 	// resize window
-	/* eslint-disable no-unused-vars */
 	PopupWindow.prototype.resizeWindow = function(/** @type {PopupWindow} */ me) {
-		var	/** @type {View} */ view = me.view;
+		var	/** @type {View} */ view = me.view,
+			/** @type {number} */ i = 0;
 
 		// check if window needs rescaling
 		view.displayWidth = view.origDisplayWidth;
@@ -204,7 +204,6 @@ This file is part of LifeViewer
 		view.drawState = i;
 		view.updateStatesList();
 
-		/* eslint-enable no-unused-vars */
 		// check the popup window is on the display
 		me.setWindowPosition(me.left + me.resizeDx, me.top);
 		me.resizeDx = 0;

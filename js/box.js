@@ -97,7 +97,87 @@ This file is part of LifeViewer
 		}
 	};
 
-	// cell mask for a selection or paste buffer that is not a whole rectangle (used for hexagonal editing)
+	// triangular grid transforms (using the same operation numbers as HexOp)
+	// cells with an odd grid x + y point up and the others point down, and each cell is two half cells wide and one row high
+	// the transforms are about a point on the lattice of cell corners: x is in cells and y is the line above row y
+	// corners are where x + y is odd: rotations must be about a corner but flips can be about any x or y
+	var TriangleOp = {};
+
+	// transform a cell with a triangular operation
+	// parity is 0 or 1 and is added to x + y to give the grid parity
+	// the result is written to result[0] (x) and result[1] (y)
+	TriangleOp.transform = function(/** @type {number} */ op, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ centreX, /** @type {number} */ centreY, /** @type {number} */ parity, /** @type {Array<number>} */ result) {
+		var	// horizontal distance from the centre
+			/** @type {number} */ dx = x - centreX,
+
+			// vertical distance of the middle of the triangle from the centre in thirds of a row
+			/** @type {number} */ dy = 3 * (y - centreY) + 1 + ((x + y + parity) & 1);
+
+		switch (op) {
+		case HexOp.flipX:
+			result[0] = centreX - dx;
+			result[1] = y;
+			break;
+
+		case HexOp.flipY:
+			result[0] = x;
+			result[1] = 2 * centreY - 1 - y;
+			break;
+
+		case HexOp.rotateCW:
+			result[0] = centreX + (dx - dy) / 2;
+			result[1] = centreY + Math.floor((3 * dx + dy) / 6);
+			break;
+
+		case HexOp.rotateCCW:
+			result[0] = centreX + (dx + dy) / 2;
+			result[1] = centreY + Math.floor((dy - 3 * dx) / 6);
+			break;
+
+		default:
+			result[0] = x;
+			result[1] = y;
+		}
+	};
+
+	// get the corner to rotate about for a box of cells: the nearest to the middle of the box
+	// the result is written to result[0] (x) and result[1] (y)
+	TriangleOp.centre = function(/** @type {number} */ leftX, /** @type {number} */ bottomY, /** @type {number} */ rightX, /** @type {number} */ topY, /** @type {number} */ parity, /** @type {Array<number>} */ result) {
+		var	/** @type {number} */ midX = (leftX + rightX) / 2,
+			/** @type {number} */ midY = (bottomY + topY + 1) / 2,
+			/** @type {number} */ best = -1,
+			/** @type {number} */ distance = 0,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0;
+
+		for (y = Math.floor(midY) - 1; y <= Math.ceil(midY) + 1; y += 1) {
+			for (x = Math.floor(midX) - 1; x <= Math.ceil(midX) + 1; x += 1) {
+				if (((x + y + parity) & 1) !== 0) {
+					distance = (x - midX) * (x - midX) + 3 * (y - midY) * (y - midY);
+					if (best === -1 || distance < best) {
+						best = distance;
+						result[0] = x;
+						result[1] = y;
+					}
+				}
+			}
+		}
+	};
+
+	// get the line to flip about for the given sum of the first and last coordinates
+	// if the middle is not on a line then alternate between the lines each side so flipping twice gives the original
+	/** @returns {number} */
+	TriangleOp.flipLine = function(/** @type {number} */ sum, /** @type {boolean} */ other) {
+		var	/** @type {number} */ result = sum >> 1;
+
+		if ((sum & 1) !== 0 && ((result & 1) === 0) !== other) {
+			result += 1;
+		}
+
+		return result;
+	};
+
+	// cell mask for a selection or paste buffer that is not a whole rectangle (used for hexagonal and triangular editing)
 	// coordinates are the same as the selection box, the centre is the fixed point for flips and rotations
 	/**
 	 * @constructor

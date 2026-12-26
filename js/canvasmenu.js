@@ -3268,7 +3268,7 @@ This file is part of LifeViewer
 			/** @type {Array<number>} */ activeCol = [0, 0, 0],
 			/** @type {Array<number>} */ inactiveCol = [0, 0, 0],
 			/** @type {number} */ topY = 205,
-			/** @type {number} */ leftX = oc.canvas.width - (thirdTab + 4) * xScale,
+			/** @type {number} */ leftX = 0,
 			/** @type {number} */ rowY = 16;
 
 		// scale information display
@@ -3277,10 +3277,13 @@ This file is part of LifeViewer
 			yScale = this.currentMenu.yScale;
 		}
 
+		// position at the right of the display
+		leftX = oc.canvas.width / xScale - (thirdTab + 4);
+
 		// draw the shaded rectangle
 		oc.globalAlpha = 0.7;
 		oc.fillStyle = this.bgCol;
-		oc.fillRect(leftX, ((topY - 12) * yScale) | 0, ((thirdTab + 4) * xScale) | 0, ((itemList.length * rowY + 6) * yScale) | 0);
+		oc.fillRect(leftX * xScale, ((topY - 12) * yScale) | 0, ((thirdTab + 4) * xScale) | 0, ((itemList.length * rowY + 6) * yScale) | 0);
 		oc.globalAlpha = 1;
 
 		oc.fillStyle = "black";
@@ -3305,7 +3308,7 @@ This file is part of LifeViewer
 				if (j > 0 && wasmUpdate > jsUpdate) {
 					oc.fillStyle = this.adjustColour(activeCol, lastUpdate - latestUpdate);
 				}
-				oc.fillText(message, ((leftX + firstTab - j - width) * xScale) | 0, ((topY - j + (rowY * i)) * yScale) | 0);
+				oc.fillText(message, ((leftX + firstTab - j) * xScale - width) | 0, ((topY - j + (rowY * i)) * yScale) | 0);
 
 				js = manager.getJSTime(name);
 				message = js.toFixed(2);
@@ -3318,7 +3321,7 @@ This file is part of LifeViewer
 						oc.fillStyle = this.adjustColour(inactiveCol, lastUpdate - latestUpdate);
 					}
 				}
-				oc.fillText(message, ((secondTab - j - width + leftX) * xScale) | 0, ((topY - j + (rowY * i)) * yScale) | 0);
+				oc.fillText(message, ((secondTab - j + leftX) * xScale - width) | 0, ((topY - j + (rowY * i)) * yScale) | 0);
 
 				if (manager.items[name].lastWASMUpdate > 0 && manager.items[name].lastJSUpdate > 0) {
 					if (js > 0 && wasm > 0) {
@@ -3334,7 +3337,7 @@ This file is part of LifeViewer
 						}
 						message = ratio.toFixed(1) + "\u00D7";
 						width = oc.measureText(message).width;
-						oc.fillText(message, ((thirdTab - j - width + leftX) * xScale) | 0, ((topY - j + (rowY * i)) * yScale) | 0);
+						oc.fillText(message, ((thirdTab - j + leftX) * xScale - width) | 0, ((topY - j + (rowY * i)) * yScale) | 0);
 					}
 				}
 				oc.fillStyle = this.adjustColour(inactiveCol, lastUpdate - latestUpdate);
@@ -3978,7 +3981,7 @@ This file is part of LifeViewer
 							me.cancelPinch();
 
 							// mouse down for the remaining touch
-							me.performDown(me, me.touchId1X, me.touchId2X);
+							me.performDown(me, me.touchId1X, me.touchId1Y);
 						}
 					}
 				}
@@ -3995,7 +3998,9 @@ This file is part of LifeViewer
 				if (thisChange.identifier === me.currentTouchId1) {
 					// matches the first touch so check if single or pinch is in progress
 					if (me.currentTouchId2 === -1) {
-						// currently processing single so move it
+						// currently processing single so move it (and remember where it is in case a pinch starts)
+						me.touchId1X = thisChange.pageX;
+						me.touchId1Y = thisChange.pageY;
 						me.performMove(me, thisChange.pageX, thisChange.pageY);
 					} else {
 						// currently processing pinch so move it
@@ -4007,7 +4012,9 @@ This file is part of LifeViewer
 					if (thisChange.identifier === me.currentTouchId2) {
 						// matches the second touch so check if single or pinch is in progress
 						if (me.currentTouchId1 === -1) {
-							// currently processing single so move it
+							// currently processing single so move it (and remember where it is in case a pinch starts)
+							me.touchId2X = thisChange.pageX;
+							me.touchId2Y = thisChange.pageY;
 							me.performMove(me, thisChange.pageX, thisChange.pageY);
 						} else {
 							// currently processing pinch so move it
@@ -4054,7 +4061,7 @@ This file is part of LifeViewer
 							me.cancelPinch();
 
 							// mouse down for the remaining touch
-							me.performDown(me, me.touchId1X, me.touchId2X);
+							me.performDown(me, me.touchId1X, me.touchId1Y);
 						}
 					}
 				}

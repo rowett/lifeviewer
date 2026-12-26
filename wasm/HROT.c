@@ -3151,7 +3151,7 @@ void nextGenerationCheckerboardN(
     const int32_t yrange,
     const int32_t maxGenState)
 {
-	nextGenerationCheckerBoth2(counts, countsWidth, colourGrid, colourGridWidth, leftX, bottomY, rightX, topY, xrange, yrange, maxGenState, 1);
+	nextGenerationCheckerBothN(counts, countsWidth, colourGrid, colourGridWidth, leftX, bottomY, rightX, topY, xrange, yrange, maxGenState, 1);
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -3168,7 +3168,7 @@ void nextGenerationAlignedCheckerboardN(
     const int32_t yrange,
     const int32_t maxGenState)
 {
-	nextGenerationCheckerBoth2(counts, countsWidth, colourGrid, colourGridWidth, leftX, bottomY, rightX, topY, xrange, yrange, maxGenState, 0);
+	nextGenerationCheckerBothN(counts, countsWidth, colourGrid, colourGridWidth, leftX, bottomY, rightX, topY, xrange, yrange, maxGenState, 0);
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -3459,7 +3459,7 @@ void nextGenerationWeightedN(
 	// check for square range 1
 	if (xrange == 1 && yrange == 1 && !isTriangular)
 	{
-		nextGenerationWeighted2R1(counts, countsWidth, colourGrid, colourGridWidth, weightedNeighbourhood, bottomY, leftX, topY, rightX, xrange, maxGenState);
+		nextGenerationWeightedNR1(counts, countsWidth, colourGrid, colourGridWidth, weightedNeighbourhood, bottomY, leftX, topY, rightX, xrange, maxGenState);
 	}
 	else
 	{
@@ -5487,7 +5487,7 @@ void nextGenerationHROTVN2(
 	g_cchtPlusHalfccwdPlus1 = ccht + halfccwd + 1;
 
 	// calculate final neighborhood counts and update the corresponding cells in the grid
-	for (uint32_t i = yrange; i <= nrows - yrange; i++)
+	for (uint32_t i = yrange; i < nrows - yrange; i++)
 	{
 		const uint32_t im1 = i - 1;
 		const uint32_t ipr = i + yrange;
@@ -5520,7 +5520,7 @@ void nextGenerationHROTVN2(
 		const int32_t jFastHi = (int32_t)ncols - (int32_t)xrange - 2;
 
 		uint32_t j = xrange;
-		while (j <= ncols - xrange)
+		while (j < ncols - xrange)
 		{
 			if (allDirect && (int32_t)j >= jFastLo && (int32_t)(j + 3) <= jFastHi)
 			{
@@ -5664,7 +5664,7 @@ void nextGenerationHROTVNN(
 	g_cchtPlusHalfccwdPlus1 = ccht + halfccwd + 1;
 
 	// calculate final neighborhood counts and update the corresponding cells in the grid
-	for (uint32_t i = yrange; i <= nrows - yrange; i++)
+	for (uint32_t i = yrange; i < nrows - yrange; i++)
 	{
 		const uint32_t im1 = i - 1;
 		const uint32_t ipr = i + yrange;
@@ -5697,7 +5697,7 @@ void nextGenerationHROTVNN(
 		const int32_t jFastHi = (int32_t)ncols - (int32_t)xrange - 2;
 
 		uint32_t j = xrange;
-		while (j <= ncols - xrange)
+		while (j < ncols - xrange)
 		{
 			if (allDirect && (int32_t)j >= jFastLo && (int32_t)(j + 3) <= jFastHi)
 			{

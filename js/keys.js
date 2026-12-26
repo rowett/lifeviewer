@@ -595,42 +595,47 @@ This file is part of LifeViewer
 
 					// , for rotate anticlockwise
 					case 188:
-						// get the current value
-						value = me.angleItem.current[0];
+						if (!me.angleItem.locked) {
+							// get the current value
+							value = me.angleItem.current[0];
 
-						// decrease by an eighth
-						value -= 45;
+							// decrease by an eighth
+							value -= 45;
 
-						// wrap if required
-						if (value < 0) {
-							value += 360;
+							// wrap if required
+							if (value < 0) {
+								value += 360;
+							}
+
+							// update UI
+							me.angleItem.current = me.viewAngleRange([value, value], true, me);
 						}
-
-						// update UI
-						me.angleItem.current = me.viewAngleRange([value, value], true, me);
 						break;
 
 					// . for rotate clockwise
 					case 190:
-						// get the current value
-						value = me.angleItem.current[0];
+						if (!me.angleItem.locked) {
+							// get the current value
+							value = me.angleItem.current[0];
 
-						// increase by an eighth
-						value += 45;
+							// increase by an eighth
+							value += 45;
 
-						// wrap if required
-						if (value >= 360) {
-							value -= 360;
+							// wrap if required
+							if (value >= 360) {
+								value -= 360;
+							}
+
+							// update UI
+							me.angleItem.current = me.viewAngleRange([value, value], true, me);
 						}
-
-						// update UI
-						me.angleItem.current = me.viewAngleRange([value, value], true, me);
 						break;
 
 					// '/' for snap angle to nearest 45 degrees
 					case 191:
-						// get the current value
-						me.snapToNearest45Pressed(me);
+						if (!me.angleItem.locked) {
+							me.snapToNearest45Pressed(me);
+						}
 						break;
 
 					// back tick to toggle WASM on/off
@@ -926,15 +931,16 @@ This file is part of LifeViewer
 						if (!me.randomizePatternButton.locked) {
 							me.randomPattern(me, true);
 						}
-					}
-					// check for shift
-					if (shiftKey) {
-						// redo edit
-						me.redo(me);
 					} else {
-						// undo edit
-						if (!me.undoButton.locked) {
-							me.undo(me);
+						// check for shift
+						if (shiftKey) {
+							// redo edit
+							me.redo(me);
+						} else {
+							// undo edit
+							if (!me.undoButton.locked) {
+								me.undo(me);
+							}
 						}
 					}
 				} else {
@@ -2225,12 +2231,12 @@ This file is part of LifeViewer
 				// check if help displayed
 				if (me.displayHelp) {
 					// move to bottom
-					me.displayHelp = me.numHelpLines - me.numHelpPerPage;
+					me.displayHelp = Math.max(1, me.numHelpLines - me.numHelpPerPage);
 				} else {
 					// check if errors displayed
 					if (me.displayErrors) {
 						// move to bottom
-						me.displayErrors = me.scriptErrors.length - me.numHelpPerPage;
+						me.displayErrors = Math.max(1, me.scriptErrors.length - me.numHelpPerPage + 1);
 					} else {
 						// check if multiverse mode is on
 						if (DocConfig.multi) {

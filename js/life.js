@@ -108,6 +108,12 @@ This file is part of LifeViewer
 		// maxmimum memory to compute strict volatility
 		/** @const {number} */ maxStrictMemory : 256 * 1024 * 1024,
 
+		// maximum number of cells in a hex cell map drawn with two pixels per cell
+		/** @const {number} */ maxHexMapCells : 4194304,
+
+		// minimum pixel width of cells in a hex cell map to draw them as hexagons
+		/** @const {number} */ minHexMapCellSize : 4,
+
 		// buffer full
 		/** @const {string} */ bufferFullMessage : "Buffer Full",
 
@@ -414,14 +420,12 @@ This file is part of LifeViewer
 
 		// always return true if the pattern is [R]History since history states are saved in RLE
 		if (!isLifeHistory) {
-			// check if the alive start and end colour are the same, the dead start and end colour are the same and the dead and unoccupied colour are the same
-			if ((this.aliveRange.startColour.isSameColour(this.aliveRange.endColour)) && (this.deadRange.startColour.isSameColour(this.deadRange.endColour)) && (this.deadRange.startColour.isSameColour(this.unoccupied))) {
-				result = false;
-			}
-
-			// check if there are ALIVESTATES and HISTORYSTATES are both 0
-			if (view.historyStates === 0 && view.aliveStates === 0) {
-				result = false;
+			// alive cells look the same if there are no age states or the alive start and end colour are the same
+			if (view.aliveStates === 0 || this.aliveRange.startColour.isSameColour(this.aliveRange.endColour)) {
+				// dead cells look the same if there are no history states or the dead start, dead end and unoccupied colour are the same
+				if (view.historyStates === 0 || (this.deadRange.startColour.isSameColour(this.deadRange.endColour) && this.deadRange.startColour.isSameColour(this.unoccupied))) {
+					result = false;
+				}
 			}
 		}
 
@@ -589,6 +593,10 @@ This file is part of LifeViewer
 		/** @type {number} */ this.cellPeriodWidth = 0;
 		/** @type {number} */ this.cellPeriodHeight = 0;
 		/** @type {number} */ this.origCellPeriodWidth = 0;
+
+		// left edge (in half cells) and width of hex cell maps
+		/** @type {number} */ this.hexMapLeft = 0;
+		/** @type {number} */ this.hexMapWidth = 0;
 
 		// oscillator population subperiod
 		/** @type {Uint32Array} */ this.popSubPeriod = null;
@@ -1195,6 +1203,13 @@ This file is part of LifeViewer
 
 		// state6 tile grid for [R]History
 		/** @type {Array<Uint16Array>} */ this.state6TileGrid = null;
+
+		// live state 5 cells for [R]History as pairs of 16bit word index in the bit grid and mask
+		/** @type {Uint32Array} */ this.state5Cells = null;
+		/** @type {number} */ this.state5Length = 0;
+
+		// whether the list of live state 5 cells needs to be created because the overlay grid changed
+		/** @type {boolean} */ this.state5Changed = true;
 
 		// colour definitions
 		/** @type {Uint8Array} */ this.redChannel = /** @type {!Uint8Array} */ (this.allocator.allocate(Type.Uint8, 256, "Life.redChannel", false));
@@ -3440,6 +3455,327 @@ This file is part of LifeViewer
 		return result;
 	};
 
+	// get the first and last cell in each row of a hex cell map (including the border row at the top and bottom)
+	// like a hex selection the map is the screen rectangle around the cells, but for a bounded grid it is the whole grid
+	/** @returns {Int32Array} */
+	Life.prototype.getHexMapRows = function() {
+		var	/** @type {number} */ width = this.origCellPeriodWidth,
+			/** @type {number} */ height = this.cellPeriodHeight,
+			/** @type {Int32Array} */ rows = new Int32Array((height + 2) << 1),
+			/** @type {number} */ minS = 2 * width,
+			/** @type {number} */ maxS = -height,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0,
+			/** @type {number} */ last = 0;
+
+		if (this.boundedGridType !== -1) {
+			// whole grid with a border one cell wide
+			for (y = -1; y <= height; y += 1) {
+				rows[(y + 1) << 1] = (y === height ? 0 : -1);
+				rows[((y + 1) << 1) + 1] = (y === -1 ? width - 1 : width);
+			}
+			minS = -height - 1;
+			maxS = 2 * width;
+		} else {
+			// find the screen x range of the cells in half cells (2x - y)
+			for (y = 0; y < height; y += 1) {
+				x = 0;
+				while (x < width && this.cellPeriod[y * width + x] === 0) {
+					x += 1;
+				}
+				if (x < width) {
+					last = width - 1;
+					while (this.cellPeriod[y * width + last] === 0) {
+						last -= 1;
+					}
+					minS = Math.min(minS, 2 * x - y);
+					maxS = Math.max(maxS, 2 * last - y);
+				}
+			}
+
+			// rows alternate in width as for hex selections (see SelectionMask.hexScreenBox) with a border one cell wide
+			minS -= 3;
+			maxS += 3;
+			for (y = -1; y <= height; y += 1) {
+				rows[(y + 1) << 1] = Math.ceil((minS + y) / 2);
+				rows[((y + 1) << 1) + 1] = Math.floor((maxS + y) / 2);
+			}
+		}
+
+		// save the left edge and the width without the border in cells
+		this.hexMapLeft = minS;
+		this.hexMapWidth = (maxS - minS) / 2 + 1 - this.cellBorderSize - this.cellBorderSize;
+
+		return rows;
+	};
+
+	// get the pixel width of the cells in a hex cell map that fits in the given size
+	/** @returns {number} */
+	Life.prototype.getHexMapCellSize = function(/** @type {number} */ width, /** @type {number} */ height) {
+		var	/** @type {number} */ cellWidth = this.hexMapWidth + this.cellBorderSize + this.cellBorderSize,
+			/** @type {number} */ cellHeight = (this.cellPeriodHeight + 1) * ViewConstants.hexagonalYFactor + 2 / Math.sqrt(3),
+			/** @type {number} */ result = Math.floor(Math.min(width / cellWidth, height / cellHeight));
+
+		if (result < LifeConstants.minHexMapCellSize) {
+			// too small for hexagons so draw rectangles
+			// rows are offset by half a cell so use two pixels per cell unless the map is very large
+			result = (this.hexMapWidth * this.cellPeriodHeight <= LifeConstants.maxHexMapCells) ? 2 : 1;
+		}
+
+		return result;
+	};
+
+	// get the margin round a hex cell map for the outside half of the grid lines
+	/** @returns {number} */
+	Life.prototype.hexMapMargin = function(/** @type {number} */ cellSize) {
+		return Math.ceil(cellSize / 16) + 1;
+	};
+
+	// get the colour of a cell in a hex cell map (0 if outside the map)
+	// s is the screen x position in half cells (2x - y)
+	/** @returns {number} */
+	Life.prototype.hexMapColour = function(/** @type {number} */ s, /** @type {number} */ y, /** @type {Int32Array} */ rows, /** @type {Uint32Array} */ colours, /** @type {number} */ blackCol, /** @type {number} */ borderCol) {
+		var	/** @type {number} */ x = (s + y) >> 1,
+			/** @type {number} */ height = this.cellPeriodHeight,
+			/** @type {number} */ first = 0,
+			/** @type {number} */ last = 0;
+
+		if (y < -1 || y > height) {
+			return 0;
+		}
+
+		first = rows[(y + 1) << 1];
+		last = rows[((y + 1) << 1) + 1];
+		if (x < first || x > last) {
+			return 0;
+		}
+
+		if (y === -1 || y === height || x === first || x === last) {
+			return borderCol;
+		}
+
+		// cells outside the box around the pattern are never alive
+		return (x >= 0 && x < this.origCellPeriodWidth) ? colours[y * this.origCellPeriodWidth + x] : blackCol;
+	};
+
+	// mix two colours where 0 is transparent (amount is how much of the second colour to use)
+	/** @returns {number} */
+	Life.prototype.mixMapColours = function(/** @type {number} */ colour1, /** @type {number} */ colour2, /** @type {number} */ amount) {
+		var	/** @type {number} */ alphaShift = this.littleEndian ? 24 : 0,
+			/** @type {number} */ result = 0,
+			/** @type {number} */ i = 0;
+
+		if (colour1 === 0 || colour2 === 0) {
+			// fade the visible colour
+			if (colour1 !== 0) {
+				colour2 = colour1;
+				amount = 1 - amount;
+			}
+			if (colour2 === 0) {
+				return 0;
+			}
+			return ((colour2 & ~(255 << alphaShift)) | (Math.round(255 * amount) << alphaShift)) >>> 0;
+		}
+
+		for (i = 0; i < 32; i += 8) {
+			result |= Math.round(((colour1 >>> i) & 255) * (1 - amount) + ((colour2 >>> i) & 255) * amount) << i;
+		}
+
+		return result >>> 0;
+	};
+
+	// draw a hex cell map
+	Life.prototype.drawHexMap = function(/** @type {Uint32Array} */ data32, /** @type {number} */ rowWidth, /** @type {number} */ colHeight, /** @type {number} */ cellSize, /** @type {Int32Array} */ rows, /** @type {Uint32Array} */ colours,
+			/** @type {number} */ blackCol, /** @type {number} */ borderCol, /** @type {number} */ gridCol, /** @type {boolean} */ drawGrid) {
+		var	/** @type {number} */ height = this.cellPeriodHeight,
+			/** @type {number} */ margin = this.hexMapMargin(cellSize),
+			/** @type {number} */ rowSize = cellSize * ViewConstants.hexagonalYFactor,
+			/** @type {number} */ edgeSize = (drawGrid ? cellSize / 16 : 0) + 0.5,
+			/** @type {number} */ lastS = 0,
+			/** @type {number} */ lastRow = -2,
+			/** @type {number} */ cellColour = 0,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0,
+			/** @type {number} */ i = 0,
+			/** @type {number} */ j = 0,
+			/** @type {number} */ k = 0,
+			/** @type {number} */ s = 0,
+			/** @type {number} */ first = 0,
+			/** @type {number} */ last = 0,
+			/** @type {number} */ row = 0,
+			/** @type {number} */ colour = 0,
+			/** @type {number} */ other = 0,
+			/** @type {number} */ edge = 0,
+			/** @type {number} */ dx = 0,
+			/** @type {number} */ dy = 0,
+			/** @type {number} */ d = 0,
+			/** @type {number} */ nearY = 0,
+			/** @type {number} */ screenS = 0,
+
+			// the nearest three cells to each pixel in one cell width (position, row and distance squared)
+			/** @type {Int32Array} */ nearS = new Int32Array(cellSize * 3),
+			/** @type {Int32Array} */ nearRow = new Int32Array(cellSize * 3),
+			/** @type {Float64Array} */ nearDist = new Float64Array(cellSize * 3);
+
+		// draw rectangles if the cells are too small for hexagons
+		if (cellSize < LifeConstants.minHexMapCellSize) {
+			for (y = -1; y <= height; y += 1) {
+				first = rows[(y + 1) << 1];
+				last = rows[((y + 1) << 1) + 1];
+				row = (y + 1) * cellSize * rowWidth + (((2 * first - y - this.hexMapLeft) * cellSize) >> 1);
+				for (x = first; x <= last; x += 1) {
+					colour = this.hexMapColour(2 * x - y, y, rows, colours, blackCol, borderCol);
+					for (i = 0; i < cellSize; i += 1) {
+						data32.fill(colour, row + i * rowWidth, row + i * rowWidth + cellSize);
+					}
+					row += cellSize;
+				}
+			}
+			return;
+		}
+
+		// the hexagon a pixel is in is the one with the nearest centre, and the distances give how far it is from the edge
+		for (y = 0; y < colHeight; y += 1) {
+			// find the nearest cells for the first cell width in the row since the rest of the row repeats
+			nearDist.fill(1e30);
+			dy = (y + 0.5 - margin - cellSize / Math.sqrt(3)) / rowSize - 1;
+			nearY = Math.round(dy);
+			for (x = 0; x < cellSize; x += 1) {
+				screenS = (x + 0.5 - margin) * 2 / cellSize - 1 + this.hexMapLeft;
+				for (j = nearY - 1; j <= nearY + 1; j += 1) {
+					s = j + 2 * Math.round((screenS - j) / 2) - 2;
+					for (i = 0; i < 3; i += 1) {
+						dx = (screenS - s) * cellSize / 2;
+						d = dx * dx + (dy - j) * (dy - j) * rowSize * rowSize;
+
+						// insert in order
+						k = x * 3 + 2;
+						if (d < nearDist[k]) {
+							while (k > x * 3 && d < nearDist[k - 1]) {
+								nearDist[k] = nearDist[k - 1];
+								nearS[k] = nearS[k - 1];
+								nearRow[k] = nearRow[k - 1];
+								k -= 1;
+							}
+							nearDist[k] = d;
+							nearS[k] = s;
+							nearRow[k] = j;
+						}
+						s += 2;
+					}
+				}
+			}
+
+			// draw the row
+			row = y * rowWidth;
+			k = 0;
+			s = 0;
+			lastRow = -2;
+			cellColour = 0;
+			for (x = 0; x < rowWidth; x += 1) {
+				// look up the cell when the nearest cell changes
+				if (nearS[k] + s !== lastS || nearRow[k] !== lastRow) {
+					lastS = nearS[k] + s;
+					lastRow = nearRow[k];
+					cellColour = this.hexMapColour(lastS, lastRow, rows, colours, blackCol, borderCol);
+				}
+				colour = cellColour;
+
+				// check for pixels on the edge of the cell
+				edge = (nearDist[k + 1] - nearDist[k]) / (2 * cellSize);
+				if (edge < edgeSize) {
+					other = this.hexMapColour(nearS[k + 1] + s, nearRow[k + 1], rows, colours, blackCol, borderCol);
+					if (colour === 0 && other === 0) {
+						// pixels outside the map can still be by the corner of a cell
+						other = this.hexMapColour(nearS[k + 2] + s, nearRow[k + 2], rows, colours, blackCol, borderCol);
+						edge = (nearDist[k + 2] - nearDist[k]) / (2 * cellSize);
+					}
+
+					if ((colour !== 0 || other !== 0) && edge < edgeSize) {
+						if (drawGrid) {
+							// grid lines are centred on the edges
+							colour = this.mixMapColours(colour, gridCol, Math.min(1, edgeSize - edge));
+						} else {
+							colour = this.mixMapColours(colour, other, edgeSize - edge);
+						}
+					}
+				}
+				data32[row + x] = colour;
+
+				// next pixel
+				k += 3;
+				if (k === cellSize * 3) {
+					k = 0;
+					s += 2;
+				}
+			}
+		}
+	};
+
+	// draw the border and grid lines for a square cell map
+	Life.prototype.drawSquareMapBorder = function(/** @type {Uint32Array} */ data32, /** @type {number} */ rowWidth, /** @type {number} */ colHeight, /** @type {number} */ cellSize, /** @type {number} */ pixCol,
+			/** @type {number} */ gridCol, /** @type {number} */ boundedCol, /** @type {boolean} */ drawGrid) {
+		var	/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0,
+			/** @type {number} */ cx = 0,
+			/** @type {number} */ cy = 0,
+			/** @type {number} */ row = 0,
+			/** @type {number} */ row2 = 0,
+			/** @type {number} */ bottom = (this.cellPeriodHeight + 1) * cellSize * rowWidth,
+			/** @type {number} */ boxWidth = (this.origCellPeriodWidth + 2) * cellSize,
+			/** @type {number} */ boxHeight = (this.cellPeriodHeight + 2) * cellSize;
+
+		// draw the bounded grid or border cells
+		for (cy = 0; cy < cellSize; cy += 1) {
+			row = cy * rowWidth;
+			for (x = 0; x < boxWidth; x += 1) {
+				data32[row + x] = pixCol;
+				data32[row + bottom + x] = pixCol;
+			}
+		}
+
+		for (y = cellSize; y < boxHeight - cellSize; y += 1) {
+			row = y * rowWidth;
+			row2 = row + boxWidth - cellSize;
+			for (cx = 0; cx < cellSize; cx += 1) {
+				data32[row + cx] = pixCol;
+				data32[row2 + cx] = pixCol;
+			}
+		}
+
+		if (drawGrid) {
+			// draw the grid
+			for (y = 0; y <= boxHeight; y += cellSize) {
+				row = y * rowWidth;
+				for (x = 0; x <= boxWidth; x += 1) {
+					data32[row + x] = gridCol;
+				}
+			}
+			for (y = 0; y < boxHeight; y += 1) {
+				row = y * rowWidth;
+				for (x = 0; x <= boxWidth; x += cellSize) {
+					data32[row + x] = gridCol;
+				}
+			}
+		} else {
+			// draw a border
+			if (this.boundedGridType !== -1) {
+				pixCol = boundedCol;
+			} else {
+				pixCol = gridCol;
+			}
+			row = rowWidth * (colHeight - 1);
+			for (x = 0; x < rowWidth; x += 1) {
+				data32[x] = pixCol;
+				data32[x + row] = pixCol;
+			}
+			for (y = 0; y < colHeight; y += 1) {
+				data32[y * rowWidth] = pixCol;
+				data32[y * rowWidth + rowWidth - 1] = pixCol;
+			}
+		}
+	};
+
 	// create cell period map
 	Life.prototype.createCellPeriodMap = function(/** @type {View} */ view) {
 		var	/** @type {number} */ numCols = 0,
@@ -3448,7 +3784,6 @@ This file is part of LifeViewer
 			/** @type {number} */ cx = 0,
 			/** @type {number} */ cy = 0,
 			/** @type {number} */ row = 0,
-			/** @type {number} */ row2 = 0,
 			/** @type {number} */ p = 0,
 			/** @type {number} */ s = 0,
 			/** @type {number} */ hue = 0,
@@ -3459,6 +3794,7 @@ This file is part of LifeViewer
 			/** @type {number} */ pixCol = 0,
 			/** @type {number} */ gridCol = 0xff505050,
 			/** @type {number} */ boundedCol = 0xff808080,
+			/** @type {number} */ blackCol = 0xff000000,
 			/** @type {number} */ cellBorderSize = this.cellBorderSize,
 			/** @type {number} */ gridBorderSize = 0,
 			/** @type {number} */ cellSize = 0,
@@ -3472,53 +3808,57 @@ This file is part of LifeViewer
 			/** @type {number} */ legendWidth = 50,
 			/** @type {number} */ width = this.displayWidth - (displayScale * (legendWidth + legendWidth + 20)),
 			/** @type {number} */ height = this.displayHeight - (displayScale * 90),
-			/** @type {number} */ offset = 0,
 			/** @type {number} */ i = 0,
-			/** @type {number} */ vy = 0,
-			/** @type {number} */ vo = 0,
-			/** @type {number} */ sx = 0,
-			/** @type {number} */ ex = 0,
-			/** @type {number} */ inc = 0,
-			/** @type {number} */ xPos = 0,
 			/** @type {Array<number>} */ subPeriodIndices = [],
 			/** @type {Array<string>} */ subPeriodColours = LifeConstants.subPeriodColours,
-			/** @type {number} */ cellPeriodWidth = this.origCellPeriodWidth;
+			/** @type {number} */ cellPeriodWidth = this.origCellPeriodWidth,
+			/** @type {Int32Array} */ rows = null,
+			/** @type {Uint32Array} */ hexColours = this.isHex ? new Uint32Array(this.cellPeriod.length) : null;
 
 		// adjust the colours based on endian
 		if (!this.littleEndian) {
 			gridCol = 0x505050ff;
 			boundedCol = 0x808080ff;
+			blackCol = 0x000000ff;
 		}
 
 		// check for hex cells
 		if (this.isHex) {
-			cellPeriodWidth += Math.ceil(this.cellPeriodHeight / 2);
+			rows = this.getHexMapRows();
+			cellPeriodWidth = this.hexMapWidth;
 		}
 
-		// default to large cell size
-		this.cellPeriodCellSize = 8;
-		cellSize = this.cellPeriodCellSize;
-
-		// determine the image scale to select cell borders
-		x = width / ((cellPeriodWidth + cellBorderSize + cellBorderSize) * cellSize);
-		y = height / ((this.cellPeriodHeight + cellBorderSize + cellBorderSize) * cellSize);
-		if (x > y) {
-			s = y;
+		if (this.isHex) {
+			// hexagons are drawn at the size they are displayed
+			cellSize = this.getHexMapCellSize(width, height);
+			drawGrid = (cellSize >= 8);
+			this.cellPeriodCellSize = cellSize;
 		} else {
-			s = x;
-		}
+			// default to large cell size
+			this.cellPeriodCellSize = 8;
+			cellSize = this.cellPeriodCellSize;
 
-		// make cells integer width and enable grid if scale > 1
-		if (s >= 1) {
-			s |= 0;
-			drawGrid = true;
+			// determine the image scale to select cell borders
+			x = width / ((cellPeriodWidth + cellBorderSize + cellBorderSize) * cellSize);
+			y = height / ((this.cellPeriodHeight + cellBorderSize + cellBorderSize) * cellSize);
+			if (x > y) {
+				s = y;
+			} else {
+				s = x;
+			}
 
-			// add an extra line at the right and the bottom to complete the grid
-			gridBorderSize = 1;
-		} else {
-			// switch to smaller cell size
-			this.cellPeriodCellSize = 1;
-			cellSize = 1;
+			// make cells integer width and enable grid if scale > 1
+			if (s >= 1) {
+				s |= 0;
+				drawGrid = true;
+
+				// add an extra line at the right and the bottom to complete the grid
+				gridBorderSize = 1;
+			} else {
+				// switch to smaller cell size
+				this.cellPeriodCellSize = 1;
+				cellSize = 1;
+			}
 		}
 
 		// find subperiods excluding period 1 and oscillator period
@@ -3573,13 +3913,13 @@ This file is part of LifeViewer
 
 		// resize the image and canvas to fix the period map with "cellSize" cells
 		rowWidth = cellSize * (cellPeriodWidth + cellBorderSize + cellBorderSize) + gridBorderSize;
-		if (this.isHex) {
-			if ((this.cellPeriodHeight & 1) === 0) {
-				rowWidth += cellSize / 2;
-			}
-		}
-		rowWidth |= 0;
+		rowWidth = Math.ceil(rowWidth);
 		colHeight = cellSize * (this.cellPeriodHeight + cellBorderSize + cellBorderSize) + gridBorderSize;
+		if (this.isHex && cellSize >= LifeConstants.minHexMapCellSize) {
+			// allow for the outside half of the grid lines and the points of the hexagons
+			rowWidth += this.hexMapMargin(cellSize) * 2;
+			colHeight = Math.ceil(cellSize * ((this.cellPeriodHeight + 1) * ViewConstants.hexagonalYFactor + 2 / Math.sqrt(3))) + this.hexMapMargin(cellSize) * 2;
+		}
 		this.cellPeriodCanvas.width = rowWidth;
 		this.cellPeriodCanvas.height = colHeight;
 
@@ -3591,29 +3931,22 @@ This file is part of LifeViewer
 		data = this.cellPeriodContext.getImageData(0, 0, this.cellPeriodCanvas.width, this.cellPeriodCanvas.height);
 		data32 = new Uint32Array(data.data.buffer);
 
-		// check for hex grid
-		if (this.isHex) {
-			// set the offset for drawing
-			inc = -cellSize / 2;
-			offset = (this.cellPeriodHeight >> 1) * cellSize - inc;
-			if ((this.cellPeriodHeight & 1) === 0) {
-				offset += inc;
-			}
-		}
-
 		// draw the cells
 		for (y = 0; y < this.cellPeriodHeight; y += 1) {
 			for (x = 0; x < this.origCellPeriodWidth; x += 1) {
 				p = this.cellPeriod[y * this.origCellPeriodWidth + x];
 				pixCol = this.cellPeriodRGB[p];
-				for (cy = 0; cy < cellSize; cy += 1) {
-					row = ((y + cellBorderSize) * cellSize + cy) * rowWidth + ((x + cellBorderSize) * cellSize) + offset;
-					for (cx = 0; cx < cellSize; cx += 1) {
-						data32[(row + cx) | 0] = pixCol;
+				if (this.isHex) {
+					hexColours[y * this.origCellPeriodWidth + x] = pixCol;
+				} else {
+					for (cy = 0; cy < cellSize; cy += 1) {
+						row = ((y + cellBorderSize) * cellSize + cy) * rowWidth + ((x + cellBorderSize) * cellSize);
+						for (cx = 0; cx < cellSize; cx += 1) {
+							data32[row + cx] = pixCol;
+						}
 					}
 				}
 			}
-			offset += inc;
 		}
 
 		// draw the bounded grid if required
@@ -3622,158 +3955,14 @@ This file is part of LifeViewer
 			pixCol = boundedCol;
 		} else  {
 			// draw border of black cells
-			pixCol = 0xff000000;
+			pixCol = blackCol;
 		}
 
-		// check for hex grid
-		sx = 0;
-		ex = (this.origCellPeriodWidth + 2) * cellSize;
-
+		// hex maps have a different shape
 		if (this.isHex) {
-			// set the offset for drawing
-			inc = -cellSize / 2;
-			offset = (this.cellPeriodHeight >> 1) * cellSize - inc;
-			if ((this.cellPeriodHeight & 1) === 0) {
-				offset += inc;
-			}
-			sx = cellSize;
-			ex = (this.origCellPeriodWidth + 1) * cellSize;
-		}
-
-		// draw the bounded grid or border cells
-		y = 0;
-		offset -= inc;
-		for (cy = 0; cy < cellSize; cy += 1) {
-			// draw top row
-			row = cy * rowWidth + offset;
-			for (x = 0; x < ex; x += 1) {
-				data32[row + x] = pixCol;
-			}
-
-			// draw bottom row
-			row += (this.cellPeriodHeight + 1) * cellSize * rowWidth - offset;
-			for (x = sx; x < (this.origCellPeriodWidth + 2) * cellSize; x += 1) {
-				data32[row + x] = pixCol;
-			}
-		}
-		offset += inc;
-
-		for (y = 0; y < this.cellPeriodHeight; y += 1) {
-			for (cy = 0; cy < cellSize; cy += 1) {
-				row = ((y + cellBorderSize) * cellSize + cy) * rowWidth + offset;
-				row2 = row + cellSize * (this.origCellPeriodWidth + 1);
-				for (cx = 0; cx < cellSize; cx += 1) {
-					data32[row + cx] = pixCol;
-					data32[row2 + cx] = pixCol;
-				}
-			}
-			offset += inc;
-		}
-
-		// draw the grid if required
-		if (drawGrid) {
-			// check for hex grid
-			if (this.isHex) {
-				// set the offset for drawing
-				offset = (this.cellPeriodHeight >> 1) * cellSize - inc + cellSize;
-				if ((this.cellPeriodHeight & 1) === 0) {
-					offset += inc;
-				}
-			}
-
-			// draw the grid
-			for (y = -1; y <= this.cellPeriodHeight + 1; y += 1) {
-				offset += inc;
-				row = ((y + cellBorderSize) * cellSize) * rowWidth;
-
-				if (this.isHex && y === -1) {
-					ex = (this.origCellPeriodWidth + cellBorderSize) * cellSize;
-				} else {
-					ex = (this.origCellPeriodWidth + cellBorderSize + cellBorderSize) * cellSize;
-				}
-
-				if (this.isHex && y === this.cellPeriodHeight) {
-					sx = -inc;
-				} else if (this.isHex && y === this.cellPeriodHeight + 1) {
-					sx = cellSize - inc;
-				} else {
-					sx = 0;
-				}
-
-				for (x = sx + offset; x < ex + offset + 1; x += 1) {
-					if (x >= 0) {
-						data32[row + x] = gridCol;
-					}
-				}
-				if (this.isHex && y > 0) {
-					for (cx = 0; cx < -inc; cx += 1) {
-						if (x + cx < rowWidth) {
-							data32[row + x + cx] = gridCol;
-						}
-					}
-				}
-			}
-
-			sx = -1;
-			ex = this.origCellPeriodWidth + 1;
-			if (this.isHex) {
-				offset = (this.cellPeriodHeight >> 1) * cellSize - inc;
-				sx += 1;
-				ex += 1;
-				if ((this.cellPeriodHeight & 1) === 0) {
-					offset += inc;
-				}
-			}
-
-			for (x = sx; x <= ex; x += 1) {
-				vy = 0;
-				vo = offset;
-				for (y = 0; y < (this.cellPeriodHeight + cellBorderSize + cellBorderSize) * cellSize; y += 1) {
-					if ((vy % cellSize) === 0) {
-						vo +=inc;
-					}
-					vy += 1;
-
-					xPos = ((x + cellBorderSize) * cellSize) + vo;
-					if (xPos >= 0 && xPos < this.cellPeriodCanvas.width) {
-						if (this.isHex && ((x === ex && y < cellSize) || (x === sx && y >= (this.cellPeriodHeight + cellBorderSize) * cellSize))) {
-							// do nothing
-						} else {
-							data32[(y * rowWidth) + xPos] = gridCol;
-						}
-					}
-				}
-			}
+			this.drawHexMap(data32, rowWidth, colHeight, cellSize, rows, hexColours, blackCol, (drawGrid || this.boundedGridType !== -1) ? pixCol : gridCol, gridCol, drawGrid);
 		} else {
-			// draw a border
-			if (this.isHex) {
-				offset = colHeight >> 1;
-				inc = -0.5;
-			}
-
-			if (this.boundedGridType !== -1) {
-				pixCol = boundedCol;
-			} else {
-				pixCol = gridCol;
-			}
-
-			ex = 0;
-			if ((this.cellPeriodHeight & 1) !== 0) {
-				ex += inc;
-			}
-
-			row = rowWidth * (colHeight - 1);
-			for (x = 0; x < rowWidth - offset; x += 1) {
-				data32[x + offset] = pixCol;
-				data32[x + row] = pixCol;
-			}
-
-			for (y = 0; y < colHeight; y += 1) {
-				data32[y * rowWidth + (offset | 0)] = pixCol;
-				data32[y * rowWidth + rowWidth - 1 + (ex | 0)] = pixCol;
-				offset += inc;
-				ex += inc;
-			}
+			this.drawSquareMapBorder(data32, rowWidth, colHeight, cellSize, pixCol, gridCol, boundedCol, drawGrid);
 		}
 
 		// convert RGB array
@@ -3821,7 +4010,6 @@ This file is part of LifeViewer
 			/** @type {number} */ cx = 0,
 			/** @type {number} */ cy = 0,
 			/** @type {number} */ row = 0,
-			/** @type {number} */ row2 = 0,
 			/** @type {number} */ p = 0,
 			/** @type {number} */ s = 0,
 			/** @type {number} */ hue = 0,
@@ -3832,6 +4020,7 @@ This file is part of LifeViewer
 			/** @type {number} */ pixCol = 0,
 			/** @type {number} */ gridCol = 0xff505050,
 			/** @type {number} */ boundedCol = 0xff808080,
+			/** @type {number} */ blackCol = 0xff000000,
 			/** @type {number} */ cellBorderSize = this.cellBorderSize,
 			/** @type {number} */ gridBorderSize = 0,
 			/** @type {number} */ cellSize = 0,
@@ -3845,53 +4034,58 @@ This file is part of LifeViewer
 			/** @type {number} */ legendWidth = 50,
 			/** @type {number} */ width = this.displayWidth - (displayScale * (legendWidth + legendWidth + 20)),
 			/** @type {number} */ height = this.displayHeight - (displayScale * 90),
-			/** @type {number} */ offset = 0,
-			/** @type {number} */ vy = 0,
-			/** @type {number} */ vo = 0,
-			/** @type {number} */ sx = 0,
-			/** @type {number} */ ex = 0,
-			/** @type {number} */ inc = 0,
-			/** @type {number} */ xPos = 0,
 			/** @type {Object} */ index = {},
 			/** @type {Uint32Array} */ sortedCounts = new Uint32Array(cellCounts),
 			/** @type {Array<number>} */ uniqueCounts = [],
-			/** @type {number} */ cellPeriodWidth = this.origCellPeriodWidth;
+			/** @type {number} */ zeroCount = 0,
+			/** @type {number} */ cellPeriodWidth = this.origCellPeriodWidth,
+			/** @type {Int32Array} */ rows = null,
+			/** @type {Uint32Array} */ hexColours = this.isHex ? new Uint32Array(this.cellPeriod.length) : null;
 
 		// adjust the colours based on endian
 		if (!this.littleEndian) {
 			gridCol = 0x505050ff;
 			boundedCol = 0x808080ff;
+			blackCol = 0x000000ff;
 		}
 
 		// check for hex cells
 		if (this.isHex) {
-			cellPeriodWidth += Math.ceil(this.cellPeriodHeight / 2);
+			rows = this.getHexMapRows();
+			cellPeriodWidth = this.hexMapWidth;
 		}
 
-		// default to large cell size
-		this.cellPeriodCellSize = 8;
-		cellSize = this.cellPeriodCellSize;
-
-		// determine the image scale to select cell borders
-		x = width / ((cellPeriodWidth + cellBorderSize + cellBorderSize) * cellSize);
-		y = height / ((this.cellPeriodHeight + cellBorderSize + cellBorderSize) * cellSize);
-		if (x > y) {
-			s = y;
+		if (this.isHex) {
+			// hexagons are drawn at the size they are displayed
+			cellSize = this.getHexMapCellSize(width, height);
+			drawGrid = (cellSize >= 8);
+			this.cellPeriodCellSize = cellSize;
 		} else {
-			s = x;
-		}
+			// default to large cell size
+			this.cellPeriodCellSize = 8;
+			cellSize = this.cellPeriodCellSize;
 
-		// make cells integer width and enable grid if scale > 1
-		if (s >= 1) {
-			s |= 0;
-			drawGrid = true;
+			// determine the image scale to select cell borders
+			x = width / ((cellPeriodWidth + cellBorderSize + cellBorderSize) * cellSize);
+			y = height / ((this.cellPeriodHeight + cellBorderSize + cellBorderSize) * cellSize);
+			if (x > y) {
+				s = y;
+			} else {
+				s = x;
+			}
 
-			// add an extra line at the right and the bottom to complete the grid
-			gridBorderSize = 1;
-		} else {
-			// switch to smaller cell size
-			this.cellPeriodCellSize = 1;
-			cellSize = 1;
+			// make cells integer width and enable grid if scale > 1
+			if (s >= 1) {
+				s |= 0;
+				drawGrid = true;
+
+				// add an extra line at the right and the bottom to complete the grid
+				gridBorderSize = 1;
+			} else {
+				// switch to smaller cell size
+				this.cellPeriodCellSize = 1;
+				cellSize = 1;
+			}
 		}
 
 		// get the unique cell counts from the sorted cell counts list
@@ -3910,6 +4104,23 @@ This file is part of LifeViewer
 		}
 
 		uniqueCounts[uniqueCounts.length] = y;
+
+		// hex maps are a different shape to the box so count the cells in the map that were never alive
+		if (this.isHex) {
+			for (y = 1; y <= this.cellPeriodHeight; y += 1) {
+				zeroCount += rows[(y << 1) + 1] - rows[y << 1] - 1;
+			}
+			for (i = 0; i < cellCounts.length; i += 1) {
+				if (cellCounts[i] !== 0) {
+					zeroCount -= 1;
+				}
+			}
+			if (zeroCount > 0 && uniqueCounts[0] !== 0) {
+				uniqueCounts.unshift(0);
+			} else if (zeroCount === 0 && uniqueCounts[0] === 0) {
+				uniqueCounts.shift();
+			}
+		}
 		numCols = uniqueCounts.length;
 
 		// save the unique cell counts
@@ -3969,6 +4180,9 @@ This file is part of LifeViewer
 		for (i = 0; i < cellCounts.length; i += 1) {
 			this.uniqueCellCountsCounts[index[cellCounts[i]]] += 1;
 		}
+		if (zeroCount > 0) {
+			this.uniqueCellCountsCounts[0] = zeroCount;
+		}
 
 		x = 0;
 		for (i = 0; i < this.uniqueCellCountsCounts.length; i += 1) {
@@ -3978,13 +4192,13 @@ This file is part of LifeViewer
 		// make the first colour black if there are cells with zero count
 		// resize the image and canvas to fix the period map with "cellSize" cells
 		rowWidth = cellSize * (cellPeriodWidth + cellBorderSize + cellBorderSize) + gridBorderSize;
-		if (this.isHex) {
-			if ((this.cellPeriodHeight & 1) === 0) {
-				rowWidth += cellSize / 2;
-			}
-		}
-		rowWidth |= 0;
+		rowWidth = Math.ceil(rowWidth);
 		colHeight = cellSize * (this.cellPeriodHeight + cellBorderSize + cellBorderSize) + gridBorderSize;
+		if (this.isHex && cellSize >= LifeConstants.minHexMapCellSize) {
+			// allow for the outside half of the grid lines and the points of the hexagons
+			rowWidth += this.hexMapMargin(cellSize) * 2;
+			colHeight = Math.ceil(cellSize * ((this.cellPeriodHeight + 1) * ViewConstants.hexagonalYFactor + 2 / Math.sqrt(3))) + this.hexMapMargin(cellSize) * 2;
+		}
 		this.cellFrequencyCanvas.width = rowWidth;
 		this.cellFrequencyCanvas.height = colHeight;
 
@@ -3996,16 +4210,6 @@ This file is part of LifeViewer
 		data = this.cellFrequencyContext.getImageData(0, 0, this.cellFrequencyCanvas.width, this.cellFrequencyCanvas.height);
 		data32 = new Uint32Array(data.data.buffer);
 
-		// check for hex grid
-		if (this.isHex) {
-			// set the offset for drawing
-			inc = -cellSize / 2;
-			offset = (this.cellPeriodHeight >> 1) * cellSize - inc;
-			if ((this.cellPeriodHeight & 1) === 0) {
-				offset += inc;
-			}
-		}
-
 		// draw the cells
 		for (y = 0; y < this.cellPeriodHeight; y += 1) {
 			for (x = 0; x < this.origCellPeriodWidth; x += 1) {
@@ -4016,14 +4220,17 @@ This file is part of LifeViewer
 					pixCol = this.cellFrequencyRGB[index[p]];
 				}
 
-				for (cy = 0; cy < cellSize; cy += 1) {
-					row = ((y + cellBorderSize) * cellSize + cy) * rowWidth + ((x + cellBorderSize) * cellSize) + offset;
-					for (cx = 0; cx < cellSize; cx += 1) {
-						data32[(row + cx) | 0] = pixCol;
+				if (this.isHex) {
+					hexColours[y * this.origCellPeriodWidth + x] = pixCol;
+				} else {
+					for (cy = 0; cy < cellSize; cy += 1) {
+						row = ((y + cellBorderSize) * cellSize + cy) * rowWidth + ((x + cellBorderSize) * cellSize);
+						for (cx = 0; cx < cellSize; cx += 1) {
+							data32[row + cx] = pixCol;
+						}
 					}
 				}
 			}
-			offset += inc;
 		}
 
 		// draw the bounded grid if required
@@ -4032,158 +4239,14 @@ This file is part of LifeViewer
 			pixCol = boundedCol;
 		} else  {
 			// draw border of black cells
-			pixCol = 0xff000000;
+			pixCol = blackCol;
 		}
 
-		// check for hex grid
-		sx = 0;
-		ex = (this.origCellPeriodWidth + 2) * cellSize;
-
+		// hex maps have a different shape
 		if (this.isHex) {
-			// set the offset for drawing
-			inc = -cellSize / 2;
-			offset = (this.cellPeriodHeight >> 1) * cellSize - inc;
-			if ((this.cellPeriodHeight & 1) === 0) {
-				offset += inc;
-			}
-			sx = cellSize;
-			ex = (this.origCellPeriodWidth + 1) * cellSize;
-		}
-
-		// draw the bounded grid or border cells
-		y = 0;
-		offset -= inc;
-		for (cy = 0; cy < cellSize; cy += 1) {
-			// draw top row
-			row = cy * rowWidth + offset;
-			for (x = 0; x < ex; x += 1) {
-				data32[row + x] = pixCol;
-			}
-
-			// draw bottom row
-			row += (this.cellPeriodHeight + 1) * cellSize * rowWidth - offset;
-			for (x = sx; x < (this.origCellPeriodWidth + 2) * cellSize; x += 1) {
-				data32[row + x] = pixCol;
-			}
-		}
-		offset += inc;
-
-		for (y = 0; y < this.cellPeriodHeight; y += 1) {
-			for (cy = 0; cy < cellSize; cy += 1) {
-				row = ((y + cellBorderSize) * cellSize + cy) * rowWidth + offset;
-				row2 = row + cellSize * (this.origCellPeriodWidth + 1);
-				for (cx = 0; cx < cellSize; cx += 1) {
-					data32[row + cx] = pixCol;
-					data32[row2 + cx] = pixCol;
-				}
-			}
-			offset += inc;
-		}
-
-		// draw the grid if required
-		if (drawGrid) {
-			// check for hex grid
-			if (this.isHex) {
-				// set the offset for drawing
-				offset = (this.cellPeriodHeight >> 1) * cellSize - inc + cellSize;
-				if ((this.cellPeriodHeight & 1) === 0) {
-					offset += inc;
-				}
-			}
-
-			// draw the grid
-			for (y = -1; y <= this.cellPeriodHeight + 1; y += 1) {
-				offset += inc;
-				row = ((y + cellBorderSize) * cellSize) * rowWidth;
-
-				if (this.isHex && y === -1) {
-					ex = (this.origCellPeriodWidth + cellBorderSize) * cellSize;
-				} else {
-					ex = (this.origCellPeriodWidth + cellBorderSize + cellBorderSize) * cellSize;
-				}
-
-				if (this.isHex && y === this.cellPeriodHeight) {
-					sx = -inc;
-				} else if (this.isHex && y === this.cellPeriodHeight + 1) {
-					sx = cellSize - inc;
-				} else {
-					sx = 0;
-				}
-
-				for (x = sx + offset; x < ex + offset + 1; x += 1) {
-					if (x >= 0) {
-						data32[row + x] = gridCol;
-					}
-				}
-				if (this.isHex && y > 0) {
-					for (cx = 0; cx < -inc; cx += 1) {
-						if (x + cx < rowWidth) {
-							data32[row + x + cx] = gridCol;
-						}
-					}
-				}
-			}
-
-			sx = -1;
-			ex = this.origCellPeriodWidth + 1;
-			if (this.isHex) {
-				offset = (this.cellPeriodHeight >> 1) * cellSize - inc;
-				sx += 1;
-				ex += 1;
-				if ((this.cellPeriodHeight & 1) === 0) {
-					offset += inc;
-				}
-			}
-
-			for (x = sx; x <= ex; x += 1) {
-				vy = 0;
-				vo = offset;
-				for (y = 0; y < (this.cellPeriodHeight + cellBorderSize + cellBorderSize) * cellSize; y += 1) {
-					if ((vy % cellSize) === 0) {
-						vo +=inc;
-					}
-					vy += 1;
-
-					xPos = ((x + cellBorderSize) * cellSize) + vo;
-					if (xPos >= 0 && xPos < this.cellPeriodCanvas.width) {
-						if (this.isHex && ((x === ex && y < cellSize) || (x === sx && y >= (this.cellPeriodHeight + cellBorderSize) * cellSize))) {
-							// do nothing
-						} else {
-							data32[(y * rowWidth) + xPos] = gridCol;
-						}
-					}
-				}
-			}
+			this.drawHexMap(data32, rowWidth, colHeight, cellSize, rows, hexColours, blackCol, (drawGrid || this.boundedGridType !== -1) ? pixCol : gridCol, gridCol, drawGrid);
 		} else {
-			// draw a border
-			if (this.isHex) {
-				offset = colHeight >> 1;
-				inc = -0.5;
-			}
-
-			if (this.boundedGridType !== -1) {
-				pixCol = boundedCol;
-			} else {
-				pixCol = gridCol;
-			}
-
-			ex = 0;
-			if ((this.cellPeriodHeight & 1) !== 0) {
-				ex += inc;
-			}
-
-			row = rowWidth * (colHeight - 1);
-			for (x = 0; x < rowWidth - offset; x += 1) {
-				data32[x + offset] = pixCol;
-				data32[x + row] = pixCol;
-			}
-
-			for (y = 0; y < colHeight; y += 1) {
-				data32[y * rowWidth + (offset | 0)] = pixCol;
-				data32[y * rowWidth + rowWidth - 1 + (ex | 0)] = pixCol;
-				offset += inc;
-				ex += inc;
-			}
+			this.drawSquareMapBorder(data32, rowWidth, colHeight, cellSize, pixCol, gridCol, boundedCol, drawGrid);
 		}
 
 		// convert RGB array
@@ -4590,7 +4653,13 @@ This file is part of LifeViewer
 		}
 
 		// make cells integer width if scale >= 1
-		if (s >= 1) {
+		if (this.isHex && cellSize >= LifeConstants.minHexMapCellSize) {
+			// hexagons are already the right size and shape
+			s = 1;
+			yFactor = 1;
+		} else if (cellSize === 2 && s >= 0.5) {
+			s = ((s * 2) | 0) / 2;
+		} else if (s >= 1) {
 			s |= 0;
 		}
 
@@ -4790,7 +4859,13 @@ This file is part of LifeViewer
 		}
 
 		// make cells integer width if scale >= 1
-		if (s >= 1) {
+		if (this.isHex && cellSize >= LifeConstants.minHexMapCellSize) {
+			// hexagons are already the right size and shape
+			s = 1;
+			yFactor = 1;
+		} else if (cellSize === 2 && s >= 0.5) {
+			s = ((s * 2) | 0) / 2;
+		} else if (s >= 1) {
 			s |= 0;
 		}
 
@@ -6250,6 +6325,10 @@ This file is part of LifeViewer
 		var	/** @type {number} */ p = 0,
 			/** @type {number} */ bitRowIn16Bits = 0,
 			/** @type {number} */ bitFrameIn16Bits = 0,
+
+			// whether odd and even generations are computed differently (alternating rules, or Margolus where the partition alternates)
+			/** @type {boolean} */ rulesAlternate = this.isMargolus || this.altSpecified,
+
 			/** @type {boolean} */ computeStrict = false,
 			/** @type {Uint16Array} */ frames = null,
 			/** @type {Uint32Array} */ cellCounts = null,
@@ -6493,7 +6572,7 @@ This file is part of LifeViewer
 					//console.log(p, "gen", this.counter, "hash1", hash1, "firstHash", firstHash1);
 
 				} else {
-					if (p === 2 && this.isMargolus && hash0Lower === hash1Lower && hash0Upper === hash1Upper) {
+					if (p === 2 && rulesAlternate && hash0Lower === hash1Lower && hash0Upper === hash1Upper) {
 						this.getHash(extent);
 						hash2Lower = this.hashLower;
 						hash2Upper = this.hashUpper
@@ -6516,7 +6595,7 @@ This file is part of LifeViewer
 					// check if verifying
 					while (this.modValue === -1 && modChecks.length > 0 && modChecks[0].checkGen === p) {
 						// get the correct generation values
-						if (this.isMargolus && hash0Lower === hash1Lower && hash0Upper === hash1Upper) {
+						if (rulesAlternate && hash0Lower === hash1Lower && hash0Upper === hash1Upper) {
 							checkWidth = width2;
 							checkHeight = height2;
 							checkGenDelta = 2;
@@ -6563,8 +6642,8 @@ This file is part of LifeViewer
 
 					// check if Mod found after verification
 					if (this.modValue === -1) {
-						// no Mod found so check if at a subperiod (Margolus partitions alternate so only even Mods are possible)
-						if (p > 0 && (period % p === 0) && !(this.isMargolus && (p & 1) === 1)) {
+						// no Mod found so check if at a subperiod (if the rule or partition alternates only even Mods are possible)
+						if (p > 0 && (period % p === 0) && !(rulesAlternate && (p & 1) === 1)) {
 							// ensure bounding box is the same size as the source
 							if ((((extent.rightX - extent.leftX + 1) === width0) && ((extent.topY - extent.bottomY) + 1) === height0) || ((extent.rightX - extent.leftX + 1) === height0) && ((extent.topY - extent.bottomY + 1) === width0)) {
 
@@ -6575,15 +6654,15 @@ This file is part of LifeViewer
 								t1 = performance.now() - t1;
 								//console.log("checkModHash", t1.toFixed(2) + "ms");
 
-								if (modMatch !== 0 && !(this.isMargolus && hash0Lower === hash1Lower && hash0Upper === hash1Upper && p < 2)) {
+								if (modMatch !== 0 && !(rulesAlternate && hash0Lower === hash1Lower && hash0Upper === hash1Upper && p < 2)) {
 									// potential Mod found so create verification record
-									if (this.isMargolus && hash0Lower === hash1Lower && hash0Upper === hash1Upper) {
+									if (rulesAlternate && hash0Lower === hash1Lower && hash0Upper === hash1Upper) {
 										modChecks[modChecks.length] = new ModCheck(p + 2, modMatch);
 									} else {
 										modChecks[modChecks.length] = new ModCheck(p + 1, modMatch);
 									}
 
-									//console.log(p, "gen", this.counter, "type", modMatch, "check at", p + (this.isMargolus && hash0 === hash1 ? 2 : 1), "delta", deltaX, deltaY);
+									//console.log(p, "gen", this.counter, "type", modMatch, "check at", p + (rulesAlternate && hash0 === hash1 ? 2 : 1), "delta", deltaX, deltaY);
 									//for (cx = 0; cx <= LifeConstants.modRot90FlipY; cx += 1) { if ((modMatch & (1 << cx)) !== 0) { console.log(LifeConstants.modTypeName[cx]); } }
 
 								}
@@ -6988,7 +7067,7 @@ This file is part of LifeViewer
 			// compute Mod for spaceship
 			this.computeStrictVolatility(period, view, false, deltaXOrig, deltaYOrig);
 		} else {
-			if (period === 1 || (period === 2 && this.isMargolus && this.hashListLower[0] === this.hashListLower[1] && this.hashListUpper[0] === this.hashListUpper[1])) {
+			if (message === "Still Life") {
 				type = "Still Life";
 			} else {
 				// oscillator
@@ -7000,7 +7079,7 @@ This file is part of LifeViewer
 		}
 
 		// check if Life died during volatility and mod calculation
-		if (this.population === 0) {
+		if (this.population === 0 && !this.ruleTableB0) {
 			if (this.isPCA || this.isMargolus) {
 				return ["Life ended at generation " + (this.counterMargolus + view.genOffset), "Empty"];
 			} else {
@@ -7274,6 +7353,9 @@ This file is part of LifeViewer
 			/** @type {number} */ deltaX2 = 0,
 			/** @type {number} */ deltaY2 = 0,
 
+			// whether odd and even generations are computed differently (alternating rules, or Margolus where the partition alternates)
+			/** @type {boolean} */ rulesAlternate = this.isMargolus || this.altSpecified,
+
 			// message
 			/** @type {string} */ message = "",
 
@@ -7307,8 +7389,8 @@ This file is part of LifeViewer
 
 		// check buffer
 		if (this.oscLength < LifeConstants.negOscillatorGens) {
-			// check population
-			if (this.population === 0) {
+			// check population (an empty grid is not the end for RuleTable and RuleTree rules with B0)
+			if (this.population === 0 && !this.ruleTableB0) {
 				result = ["Empty pattern", "Empty"];
 				boxWidth = 0;
 				boxHeight = 0;
@@ -7348,13 +7430,18 @@ This file is part of LifeViewer
 									period = this.counter - this.negGenList[i];
 
 									if (this.negBoxList[j + 1] === boxLocation) {
-										// check for odd period Margolus
-										if ((period & 1) === 1 && this.isMargolus) {
+										// check for odd period when the rule or partition alternates
+										if ((period & 1) === 1 && rulesAlternate) {
 											saveResults = false;
 										} else {
 											// pattern hasn't moved
-											if (period === 1 || (period === 2 && this.isMargolus && this.negHashListLower[0] === this.negHashListLower[1] && this.negHashListUpper[0] === this.negHashListUpper[1])) {
+											// (for alternating rules a Still Life must also have been the same in the previous generation)
+											nextI = i + 1;
+											if (period === 1 || (period === 2 && rulesAlternate && nextI < this.oscLength && this.negGenList[nextI] === this.counter - 1 &&
+												hashLower === this.negHashListLower[nextI] && hashUpper === this.negHashListUpper[nextI] &&
+												this.population === this.negPopList[nextI] && boxSize === this.negBoxList[nextI << 1] && boxLocation === this.negBoxList[(nextI << 1) + 1])) {
 												message = "Still Life";
+												period = 1;
 											} else {
 												message = "Oscillator period " + period;
 											}
@@ -7370,17 +7457,18 @@ This file is part of LifeViewer
 										while (!saveResults && nextI < this.oscLength && hashLower === this.negHashListLower[nextI] && hashUpper === this.negHashListUpper[nextI]) {
 											// check if it has the same population and bounding box
 											if ((this.population === this.negPopList[nextI]) && boxSize === this.negBoxList[nextI << 1]) {
-												// check if the periods are the same (and even for Margolus whose partition alternates)
+												// check if the periods are the same (and even if the rule or partition alternates)
 												period = this.counter - this.negGenList[nextI];
-												if (this.negGenList[nextI] - this.negGenList[i] === period && !(this.isMargolus && (period & 1) === 1)) {
-													// finally check the deltas
+												if (this.negGenList[nextI] - this.negGenList[i] === period && !(rulesAlternate && (period & 1) === 1)) {
+													// calculate the deltas
 													deltaX = (this.negBoxList[(nextI << 1) + 1] >> 16) - (this.negBoxList[(i << 1) + 1] >> 16);
 													deltaY = (this.negBoxList[(nextI << 1) + 1] & 65535) - (this.negBoxList[(i << 1) + 1] & 65535);
 
 													deltaX2 = leftX - (this.negBoxList[(nextI << 1) + 1] >> 16);
 													deltaY2 = bottomY - (this.negBoxList[(nextI << 1) + 1] & 65535);
 
-													if (deltaX === deltaX2 && deltaY === deltaY2) {
+													// check the deltas (an odd move changes which way up each triangle is, and the Margolus partition for each cell)
+													if (deltaX === deltaX2 && deltaY === deltaY2 && !(this.isTriangular && ((deltaX + deltaY) & 1) !== 0) && !(this.isMargolus && ((deltaX | deltaY) & 1) !== 0)) {
 														message = this.spaceshipSpeed(period, deltaX, deltaY);
 														saveResults = true;
 													}
@@ -9770,6 +9858,9 @@ This file is part of LifeViewer
 					overlayGrid[y][x] = 0;
 				} else {
 					overlayGrid[y][x] = ViewConstants.stateMap[state] + 128;
+					if (state === 5) {
+						this.state5Changed = true;
+					}
 				}
 			}
 
@@ -10141,6 +10232,9 @@ This file is part of LifeViewer
 						overlayGrid[y][x] = 0;
 					} else {
 						overlayGrid[y][x] = ViewConstants.stateMap[state] + 128;
+						if (state === 5) {
+							this.state5Changed = true;
+						}
 					}
 				}
 
@@ -10759,6 +10853,7 @@ This file is part of LifeViewer
 			overlayGrid.whole.fill(0);
 			this.smallOverlayGrid.whole.fill(0);
 			snapshot.restoreColourGridUsingTile(overlayGrid, this.colourTileHistoryGrid, this, snapshot.overlayBuffer);
+			this.state5Changed = true;
 			this.populateState6MaskFromColGrid();
 		} else {
 			if (this.isSuper) {
@@ -11228,6 +11323,7 @@ This file is part of LifeViewer
 				}
 				if (currentOverlayGrid) {
 					this.copyGridToCenter(currentHeight, yOffset, xOffset, this.overlayGrid, currentOverlayGrid);
+					this.state5Changed = true;
 					// ignore small overlay grid it will be generated next time it is needed
 				}
 
@@ -13520,6 +13616,7 @@ This file is part of LifeViewer
 			smallColourGrid.whole.fill(unoccupied);
 			if (overlayGrid) {
 				overlayGrid.whole.fill(unoccupied);
+				this.state5Changed = true;
 				smallOverlayGrid.whole.fill(unoccupied);
 			}
 		}
@@ -17006,7 +17103,11 @@ This file is part of LifeViewer
 			/** @type {number} */ y = 0,
 
 			/** @type {Array<Uint8Array>} */ colourGrid = this.colourGrid,
-			/** @type {Uint8Array} */ colourRow = null;
+			/** @type {Uint8Array} */ colourRow = null,
+
+			// previous generation
+			/** @type {Array<Uint8Array>} */ prevGrid = this.nextColourGrid,
+			/** @type {Uint8Array} */ prevRow = null;
 
 		// cells up to a tile outside the bounded grid are cleared, beyond the border tiles markSkipBoundedTiles marks
 		this.invalidateSkip();
@@ -17014,6 +17115,7 @@ This file is part of LifeViewer
 		// swap grids every generation
 		if ((this.counter & 1) !== 0) {
 			colourGrid = this.nextColourGrid;
+			prevGrid = this.colourGrid;
 		}
 
 		// clip box around bounded grid to grid
@@ -17060,13 +17162,18 @@ This file is part of LifeViewer
 		this.colourTileHistoryGrid.whole.fill(0);
 		this.setBoundedTiles();
 
-		// recalculate population
+		// recalculate population and births since the iterator included the cells outside the grid
 		this.population = 0;
+		this.births = 0;
 		for (y = bottomY; y <= topY; y += 1) {
 			colourRow = colourGrid[y];
+			prevRow = prevGrid[y];
 			for (x = leftX; x <= rightX; x += 1) {
 				if (colourRow[x] !== 0) {
 					this.population += 1;
+					if (prevRow[x] === 0) {
+						this.births += 1;
+					}
 				}
 			}
 		}
@@ -17095,9 +17202,10 @@ This file is part of LifeViewer
 			/** @type {number} */ rightX = leftX + this.boundedGridWidth - 1,
 			/** @type {number} */ topY = bottomY + this.boundedGridHeight - 1,
 
-			// left and right extent in 16bit words
-			/** @type {number} */ left16 = (leftX - extra) >> 4,
-			/** @type {number} */ right16 = (rightX + extra) >> 4,
+			// left and right extent in 16bit words of the rows above and below the grid (including every column cleared at the sides so
+			// that the cells in the corners are only counted once)
+			/** @type {number} */ left16 = Math.max(0, (leftX - 4) >> 4),
+			/** @type {number} */ right16 = Math.min((this.width >> 4) - 1, (rightX + 4) >> 4),
 
 			// top and bottom row
 			/** @type {Uint16Array} */ topRow = null,
@@ -17225,7 +17333,7 @@ This file is part of LifeViewer
 					}
 
 					// clear left and right boundary
-					for (y = bottomY - extra + 1; y <= topY + extra - 1; y += 1) {
+					for (y = bottomY; y <= topY; y += 1) {
 						gridy = grid[y];
 						prevGridy = prevGrid[y];
 						now = gridy[leftWord] & ~leftMask;
@@ -21413,11 +21521,103 @@ This file is part of LifeViewer
 		}
 	};
 
+	// find the live state 5 cells in the [R]History overlay
+	Life.prototype.findState5Cells = function() {
+		var	/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0,
+			/** @type {number} */ word = 0,
+			/** @type {number} */ last = -1,
+			/** @type {number} */ leftX = Math.max(this.zoomBox.leftX, 0),
+			/** @type {number} */ rightX = Math.min(this.zoomBox.rightX, this.width - 1),
+			/** @type {number} */ bottomY = Math.max(this.zoomBox.bottomY, 0),
+			/** @type {number} */ topY = Math.min(this.zoomBox.topY, this.height - 1),
+			/** @const {number} */ state5 = ViewConstants.stateMap[5] + 128,
+			/** @const {number} */ stride = this.grid16[0].length,
+			/** @type {Uint8Array} */ overlayRow = null,
+			/** @type {Array<number>} */ cells = [];
+
+		if (this.overlayGrid) {
+			for (y = bottomY; y <= topY; y += 1) {
+				overlayRow = this.overlayGrid[y];
+				x = overlayRow.indexOf(state5, leftX);
+				while (x !== -1 && x <= rightX) {
+					// add the cell to the mask for its 16 cells in the bit grid
+					word = y * stride + (x >> 4);
+					if (word !== last) {
+						cells.push(word, 0);
+						last = word;
+					}
+					cells[cells.length - 1] |= 32768 >> (x & 15);
+					x = overlayRow.indexOf(state5, x + 1);
+				}
+			}
+		}
+
+		this.state5Cells = new Uint32Array(cells);
+		this.state5Length = cells.length;
+		this.state5Changed = false;
+	};
+
+	// [R]History state 5 cells become state 4 when they die (and so state 3 if they are born again)
+	// this only checks the live state 5 cells so the iterators and renderers do not need to know about it
+	Life.prototype.processState5Cells = function() {
+		var	/** @type {Uint32Array} */ cells = this.state5Cells,
+			/** @type {Uint16Array} */ grid = /** @type {!Uint16Array} */ ((this.counter & 1) !== 0 ? this.nextGrid16.whole : this.grid16.whole),
+			/** @const {number} */ stride = this.grid16[0].length,
+			/** @const {number} */ state4 = ViewConstants.stateMap[4] + 128,
+			/** @const {number} */ state5 = ViewConstants.stateMap[5] + 128,
+			/** @const {number} */ length = this.state5Length,
+			/** @type {Uint8Array} */ overlayRow = null,
+			/** @type {number} */ word = 0,
+			/** @type {number} */ mask = 0,
+			/** @type {number} */ died = 0,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ i = 0,
+			/** @type {number} */ to = 0;
+
+		for (i = 0; i < length; i += 2) {
+			word = cells[i];
+			mask = cells[i + 1];
+			died = mask & ~grid[word];
+			if (died !== 0) {
+				mask &= ~died;
+				overlayRow = this.overlayGrid[(word / stride) | 0];
+				for (x = (word % stride) << 4; died !== 0; x += 1) {
+					// ignore cells that were edited
+					if ((died & 32768) !== 0 && overlayRow[x] === state5) {
+						overlayRow[x] = state4;
+					}
+					died = (died << 1) & 65535;
+				}
+			}
+
+			// keep the cells that are still alive
+			if (mask !== 0) {
+				if (to !== i) {
+					cells[to] = word;
+					cells[to + 1] = mask;
+				}
+				to += 2;
+			}
+		}
+		this.state5Length = to;
+	};
+
 	// compute the next generation unless rule is none
 	Life.prototype.nextGeneration = function(/** @type {boolean} */ noHistory) {
 		// do nothing if rule is none
 		if (!this.isNone) {
+			// find the live state 5 cells if the overlay changed
+			if (this.isLifeHistory && this.state5Changed) {
+				this.findState5Cells();
+			}
+
 			this.processNextGen(noHistory);
+
+			// process any state 5 cells that died
+			if (this.isLifeHistory && this.state5Length > 0) {
+				this.processState5Cells();
+			}
 		} else {
 			this.counter += 1;
 		}
@@ -21772,7 +21972,10 @@ This file is part of LifeViewer
 			/** @type {number} */ popOffset = 0,
 			/** @type {number} */ popMask = (1 << LifeConstants.popChunkPower) - 1,
 			/** @type {number} */ maxPopSamples = LifeConstants.maxPopSamples,
-			/** @type {number} */ dataPoints = this.counter;
+			/** @type {number} */ dataPoints = this.counter,
+
+			// maximum value on the y axis (at least 1 so if all values are zero the graph is drawn along the x axis)
+			/** @type {number} */ maxData = this.maxDataValue > 0 ? this.maxDataValue : 1;
 
 		// ensure data points is no bigger than maximum allowed
 		if (dataPoints > maxPopSamples) {
@@ -21788,7 +21991,7 @@ This file is part of LifeViewer
 		if (lines) {
 			ctx.strokeStyle = graphCol;
 			ctx.beginPath();
-			y = (graphHeight - graphHeight * (graphData[0][0] / this.maxDataValue)) | 0;
+			y = (graphHeight - graphHeight * (graphData[0][0] / maxData)) | 0;
 			ctx.moveTo(borderX + borderAxis + 0.5, y + borderY + borderAxis + 0.5);
 		} else {
 			ctx.fillStyle = graphCol;
@@ -21833,7 +22036,7 @@ This file is part of LifeViewer
 			// check if there is data for this point
 			if (i <= this.counter) {
 				x = borderX + borderAxis + 1 + i;
-				y = (graphHeight - graphHeight * (minVal / this.maxDataValue)) | 0;
+				y = (graphHeight - graphHeight * (minVal / maxData)) | 0;
 				// check whether using lines or points
 				if (lines) {
 					// drawing lines
@@ -21841,7 +22044,7 @@ This file is part of LifeViewer
 
 					// check if there was a range of values at this sample point
 					if (minVal !== maxVal) {
-						y = (graphHeight - graphHeight * (maxVal / this.maxDataValue)) | 0;
+						y = (graphHeight - graphHeight * (maxVal / maxData)) | 0;
 						ctx.lineTo(x + 0.5, y + borderY + borderAxis + 0.5);
 					}
 				} else {
@@ -21851,7 +22054,7 @@ This file is part of LifeViewer
 						if (minVal === maxVal) {
 							ctx.fillRect(x + 0.5, y + borderY + borderAxis + 0.5, 1, 1);
 						} else {
-							y = (graphHeight - graphHeight * (maxVal / this.maxDataValue)) | 0;
+							y = (graphHeight - graphHeight * (maxVal / maxData)) | 0;
 							ctx.fillRect(x + 0.5, y + borderY + borderAxis + 0.5, 1, 1);
 						}
 					}
@@ -21923,7 +22126,7 @@ This file is part of LifeViewer
 					}
 				}
 			}
-			if (view.graphShowPopulation) {
+			if (this.boundedGridType !== -1 || view.graphShowPopulation) {
 				if (this.maxPopValue > this.maxDataValue) {
 					this.maxDataValue = this.maxPopValue;
 				}
@@ -22692,13 +22895,7 @@ This file is part of LifeViewer
 			/** @type {number} */ deadState = this.isPCA ? this.historyStates : 0,
 
 			// number of cells cleared
-			/** @type {number} */ cleared = 0,
-
-			// PCA cells cleared that were only born this generation (already counted as births)
-			/** @type {number} */ unborn = 0,
-
-			// previous generation grid (PCA)
-			/** @type {Array<Uint8Array>} */ prevGrid = this.nextColourGrid;
+			/** @type {number} */ cleared = 0;
 
 		// cells are being removed outside the RuleTree / RuleTable iterator
 		this.invalidateSkip();
@@ -22706,7 +22903,6 @@ This file is part of LifeViewer
 		// swap grids every generation
 		if ((this.counter & 1) !== 0) {
 			colourGrid = this.nextColourGrid;
-			prevGrid = this.colourGrid;
 		}
 
 		// stack the current cell
@@ -22718,7 +22914,6 @@ This file is part of LifeViewer
 		if (colourGrid[y][x] > deadState) {
 			if (this.isPCA) {
 				cleared += this.bitCounts16[colourGrid[y][x] - this.historyStates];
-				unborn += this.pcaBornBits(colourGrid[y][x], prevGrid[y][x]);
 			} else {
 				cleared += 1;
 			}
@@ -22757,7 +22952,6 @@ This file is part of LifeViewer
 							if (this.isPCA) {
 								// remove the cells
 								cleared += this.bitCounts16[colourRow[tx] - this.historyStates];
-								unborn += this.pcaBornBits(colourRow[tx], prevGrid[ty][tx]);
 							} else {
 								// remove the cell
 								cleared += 1;
@@ -22799,23 +22993,10 @@ This file is part of LifeViewer
 			}
 		}
 
-		// update statistics (PCA cells born this generation and removed again were neither born nor died)
+		// update statistics
 		this.population -= cleared;
-		this.births -= unborn;
-		this.deaths += cleared - unborn;
+		this.deaths += cleared;
 	};
-
-	// number of PCA bits in a cell that were born this generation (not in the cell in the previous generation)
-	/** @returns {number} */
-	Life.prototype.pcaBornBits = function(/** @type {number} */ current, /** @type {number} */ previous) {
-		var	/** @type {number} */ deadState = this.historyStates;
-
-		current = (current > deadState ? current - deadState : 0);
-		previous = (previous > deadState ? previous - deadState : 0);
-
-		return this.bitCounts16[current & ~previous];
-	};
-
 
 	// remove [R]Extended pattern starting at a given cell
 	Life.prototype.removeExtendedPattern = function(/** @type {number} */ x, /** @type {number} */ y) {
@@ -23313,7 +23494,7 @@ This file is part of LifeViewer
 			me = this;
 
 		// kill an edge cell: it ends this generation dead so any bits it had last generation died and any
-		// bits the iterator gave it were not born
+		// bits the iterator gave it were born and then died (as for cells killed by the boundary in other rules)
 		var killCell = function(/** @type {number} */ cx, /** @type {number} */ cy) {
 			var	/** @type {number} */ deadState = me.historyStates,
 				/** @type {number} */ c = current[cy][cx],
@@ -23341,8 +23522,7 @@ This file is part of LifeViewer
 			if (cx >= done.leftX && cx <= done.rightX && cy >= done.bottomY && cy <= done.topY) {
 				// the iterator counted the cell
 				me.population -= me.bitCounts16[c];
-				me.births -= me.bitCounts16[c & ~p];
-				me.deaths += me.bitCounts16[c & p];
+				me.deaths += me.bitCounts16[c];
 			} else {
 				// the iterator did not process the cell
 				me.deaths += me.bitCounts16[p];
@@ -33970,7 +34150,8 @@ This file is part of LifeViewer
 			break;
 		}
 
-		if (Controller.useWASM && Controller.wasmEnableNextGenerationRuleLoader && this.view.wasmEnabled) {
+		// get the results from WASM (there is no WASM version for 1D)
+		if (Controller.useWASM && Controller.wasmEnableNextGenerationRuleLoader && this.view.wasmEnabled && this.ruleTableNeighbourhood !== PatternConstants.ruleTableOneD) {
 			this.population = this.sharedBuffer[0];
 			this.births = this.sharedBuffer[1];
 			this.deaths = this.sharedBuffer[2];
@@ -50565,6 +50746,11 @@ This file is part of LifeViewer
 						}
 					}
 
+					// clear the bounded grid border
+					if (this.boundedGridType !== -1) {
+						this.drawBoundedGridBorder(colourGrid, 0);
+					}
+
 					leftX = minX;
 					rightX = maxX;
 					if (leftX > rightX) {
@@ -50964,7 +51150,15 @@ This file is part of LifeViewer
 		ctx.globalAlpha = 0.5;
 		if (!this.isHex) {
 			if (!this.forceRectangles && this.isTriangular && this.zoom >= 4) {
-				this.drawTriangleSelection(mouseCellX, mouseCellY, mouseCellX + width - 1, mouseCellY + height - 1, 0, 0);
+				if (view.pasteMask !== null) {
+					this.drawTriangleCellsInSelection(mouseCellX, mouseCellY, mouseCellX + width - 1, mouseCellY + height - 1, 0, 0, view.pasteMask);
+				} else {
+					this.drawTriangleSelection(mouseCellX, mouseCellY, mouseCellX + width - 1, mouseCellY + height - 1, 0, 0);
+				}
+			} else if (view.pasteMask !== null) {
+				ctx.beginPath();
+				this.drawMaskRows(ctx, view.pasteMask, width, height, x1, y1, xZoom, yZoom);
+				ctx.fill();
 			} else {
 				if (this.angle !== 0) {
 					ctx.beginPath();
@@ -51175,7 +51369,9 @@ This file is part of LifeViewer
 					ctx.lineTo(x1 + start * xZoom, y1 + yZoom + 1);
 				}
 			}
-			x1 -= xZoom / 2;
+			if (this.isHex) {
+				x1 -= xZoom / 2;
+			}
 			y1 += yZoom;
 		}
 	};
@@ -51232,7 +51428,16 @@ This file is part of LifeViewer
 		ctx.globalAlpha = 0.5;
 		if (!this.isHex) {
 			if (this.isTriangular && !this.forceRectangles && this.zoom >= 4) {
-				this.drawTriangleSelection(selBox.leftX, selBox.bottomY, selBox.rightX, selBox.topY, xOff, yOff);
+				if (mask !== null) {
+					// draw just the cells in a triangular selection
+					this.drawTriangleCellsInSelection(selBox.leftX, selBox.bottomY, selBox.rightX, selBox.topY, xOff, yOff, mask.cells);
+				} else {
+					this.drawTriangleSelection(selBox.leftX, selBox.bottomY, selBox.rightX, selBox.topY, xOff, yOff);
+				}
+			} else if (mask !== null) {
+				ctx.beginPath();
+				this.drawMaskRows(ctx, mask.cells, width, height, x1, y1, xZoom, yZoom);
+				ctx.fill();
 			} else {
 				if (this.angle !== 0) {
 					ctx.beginPath();
@@ -53705,6 +53910,19 @@ This file is part of LifeViewer
 		}
 	};
 
+	// update the image data from the canvas so rendering can continue on top of it
+	Life.prototype.readImageData = function() {
+		var	/** @type {ImageData} */ imageData = this.context.getImageData(0, 0, this.context.canvas.width, this.context.canvas.height);
+
+		if (Controller.useWASM) {
+			// copy the pixels since the WASM renderers can only write to the image data in WASM memory
+			this.data32.set(new Uint32Array(imageData.data.buffer));
+		} else {
+			this.imageData = imageData;
+			this.data32 = new Uint32Array(imageData.data.buffer);
+		}
+	};
+
 	// render the grid using icons
 	Life.prototype.renderGridProjectionIcons = function(/** @type {Array<Uint8Array>} */ grid, /** @type {number} */ leftX, /** @type {number} */ bottomY, /** @type {number} */ rightX, /** @type {number} */ topY, /** @type {boolean} */ drawingSnow, /** @type {boolean} */ drawingStars) {
 		var	/** @const {HTMLCanvasElement} */ iconCanvas = this.iconCanvas,
@@ -54125,8 +54343,7 @@ This file is part of LifeViewer
 		// update the image data if further rendering is required
 		if (drawingSnow || drawingStars) {
 			// update the image data array from the rendered image
-			this.imageData = this.context.getImageData(0, 0, this.context.canvas.width, this.context.canvas.height);
-			this.data32 = new Uint32Array(this.imageData.data.buffer);
+			this.readImageData();
 
 			// draw snow if enabled - TBD snow will stop on grid lines since it is drawn after when the icon renderer is used
 			if (drawingSnow) {
@@ -54355,8 +54572,7 @@ This file is part of LifeViewer
 		// update the image data if further rendering is required
 		if (drawingSnow || drawingStars || drawGridLines) {
 			// update the image data array from the rendered image
-			this.imageData = this.context.getImageData(0, 0, this.context.canvas.width, this.context.canvas.height);
-			this.data32 = new Uint32Array(this.imageData.data.buffer);
+			this.readImageData();
 
 			// draw vertical grid lines
 			if (drawGridLines) {
@@ -54407,8 +54623,8 @@ This file is part of LifeViewer
 			/** @type {number} */ width = rightX - leftX,
 			/** @type {number} */ height = topY - bottomY,
 			/** @type {number} */ yZoom = this.getYZoom(this.camZoom),
-			/** @type {number} */ dx = -(leftX - Math.floor(leftX)) * this.camZoom,
-			/** @type {number} */ dy = -(bottomY - Math.floor(bottomY)) * yZoom,
+			/** @type {number} */ dx = leftX < 0 ? -(leftX - Math.ceil(leftX)) * this.camZoom : -(leftX - Math.floor(leftX)) * this.camZoom,
+			/** @type {number} */ dy = bottomY < 0 ? -(bottomY - Math.ceil(bottomY)) * yZoom : -(bottomY - Math.floor(bottomY)) * yZoom,
 			/** @type {number} */ x = 0,
 			/** @type {number} */ y = 0,
 			/** @type {number} */ i = 0,
@@ -54666,8 +54882,7 @@ This file is part of LifeViewer
 		// update the image data if further rendering is required
 		if (drawingSnow || drawingStars || drawGridLines) {
 			// update the image data array from the rendered image
-			this.imageData = this.context.getImageData(0, 0, this.context.canvas.width, this.context.canvas.height);
-			this.data32 = new Uint32Array(this.imageData.data.buffer);
+			this.readImageData();
 
 			// draw vertical grid lines
 			if (drawGridLines) {
@@ -56775,7 +56990,7 @@ This file is part of LifeViewer
 			boundLeft = bottomLeftX;
 		}
 		if (bottomRightX < boundLeft) {
-			boundLeft = bottomLeftX;
+			boundLeft = bottomRightX;
 		}
 
 		// set the right X extent
@@ -56811,13 +57026,19 @@ This file is part of LifeViewer
 			boundBottom = bottomRightY;
 		}
 
+		// adjust for hex grid
+		if (this.isHex) {
+			boundLeft += boundBottom / 2;
+			boundRight += boundTop / 2;
+		}
+
 		// check whether clipping is required
 		// (use floor since a cell partly off the left or bottom of the grid has a negative fractional bound)
 		if (Math.floor(boundLeft) < 0 || Math.floor(boundRight) >= this.width || Math.floor(boundBottom) < 0 || Math.floor(boundTop) >= this.height) {
 			// check angle
 			if (this.camAngle === 0) {
 				// render with clipping and no rotation
-				if (this.pretty && this.camZoom >= 1 && this.layers === 1 && this.tilt === 0) {
+				if (this.pretty && !this.isHex && this.camZoom >= 1 && this.layers === 1 && this.tilt === 0) {
 					this.createPixelColours(1);
 					this.renderGridOverlayProjectionPretty(bottomGrid, layersGrid, boundLeft, boundBottom, boundRight, boundTop, drawingSnow, drawingStars);
 				} else {
@@ -56870,7 +57091,7 @@ This file is part of LifeViewer
 			// check angle
 			if (this.camAngle === 0) {
 				// render with no clipping and no rotation
-				if (this.pretty && this.camZoom >= 1 && this.layers === 1 && this.tilt === 0) {
+				if (this.pretty && !this.isHex && this.camZoom >= 1 && this.layers === 1 && this.tilt === 0) {
 					this.createPixelColours(1);
 					this.renderGridOverlayProjectionPretty(bottomGrid, layersGrid, boundLeft, boundBottom, boundRight, boundTop, drawingSnow, drawingStars);
 				} else {

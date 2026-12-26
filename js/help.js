@@ -1636,12 +1636,12 @@ This file is part of LifeViewer
 		if (value < 1) {
 			value = -1 / value;
 		}
-		y = this.renderHelpLine(view, "View", "X " + -((view.engine.width / 2 - (view.engine.xOff + view.engine.originX)) | 0) + "  Y " + -((view.engine.height / 2 - (view.engine.yOff + view.engine.originY)) | 0) + "  Z " + (value.toFixed(2)) + "  ANGLE " + (view.engine.angle.toFixed(0)), ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "View", "X " + (Math.floor(view.hexCameraOffset()) - ((view.engine.width / 2 - (view.engine.xOff + view.engine.originX)) | 0)) + "  Y " + -((view.engine.height / 2 - (view.engine.yOff + view.engine.originY)) | 0) + "  Z " + (value.toFixed(2)) + "  ANGLE " + (view.engine.angle.toFixed(0)), ctx, x, y, height, helpLine);
 		value = view.savedZoom;
 		if (value < 1) {
-			value = 1 / value;
+			value = -1 / value;
 		}
-		y = this.renderHelpLine(view, "Saved View", "X " + -((view.engine.width / 2 - view.savedX) | 0) + "  Y " + -((view.engine.height / 2 - view.savedY) | 0) + "  Z " + (value.toFixed(2)) + "  ANGLE " + (view.savedAngle.toFixed(0)), ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "Saved View", "X " + (Math.floor(view.hexCameraOffset()) - ((view.engine.width / 2 - view.savedX) | 0)) + "  Y " + -((view.engine.height / 2 - view.savedY) | 0) + "  Z " + (value.toFixed(2)) + "  ANGLE " + (view.savedAngle.toFixed(0)), ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "Origin", "X " + view.engine.originX.toFixed(2) + "  Y " + view.engine.originY.toFixed(2) + "  Z " + view.engine.originZ.toFixed(3), ctx, x, y, height, helpLine);
 		if (view.viewOnly) {
 			if (view.multiStateView) {
