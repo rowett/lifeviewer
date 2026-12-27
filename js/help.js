@@ -623,7 +623,7 @@ This file is part of LifeViewer
 
 		y = this.renderHelpLine(view, "", ViewConstants.externalViewerTitle + " " + editionName + " build " + ViewConstants.versionBuild + " by " + ViewConstants.versionAuthor, ctx, x, y, height, helpLine);
 		if (Controller.useWASM) {
-			y = this.renderHelpLine(view, "", "Alpha release for testing", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, "", "Beta release for testing", ctx, x, y, height, helpLine);
 		}
 		if (view.chromeBug) {
 			y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);

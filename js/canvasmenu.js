@@ -3725,7 +3725,7 @@ This file is part of LifeViewer
 		// draw info if required
 		if (Controller.useWASM) {
 			var beta1 = "LifeViewer Pro";
-			var beta2 = "Alpha release";
+			var beta2 = "Beta release";
 			var beta3 = Controller.pageScanTime.toFixed(1) + "ms";
 
 			oc.font = ((16 * xScale) | 0) + "px Arial";

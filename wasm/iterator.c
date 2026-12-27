@@ -1313,6 +1313,14 @@ void nextGenerationGenerations(
 		tileRowOffset += tileGridWidth;
 	}
 
+	// ensure the box is not blank
+	if (newLeftX >= width) {
+		newLeftX = 0;
+		newBottomY = 0;
+		newRightX = width - 1;
+		newTopY = height - 1;
+	}
+
 	*shared++ = population;
 	*shared++ = births;
 	*shared++ = deaths;

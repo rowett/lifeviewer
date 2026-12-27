@@ -68,7 +68,7 @@ JSCRIPT = lvwasm.js
 DEST = $(REPO)/js/
 
 # WASM javascript file
-$(JSCRIPT): $(B64)
+$(JSCRIPT): $(B64) makejs.sh
 	./makejs.sh $(REPO) $< > $@ && cp $@ $(DEST)
 
 # Create base64 encoding of binary WASM

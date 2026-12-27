@@ -5044,6 +5044,7 @@ static inline void applyCellUpdate2(
     const uint32_t aliveMax,
     const uint32_t deadStart,
     const uint32_t deadMin,
+    const uint32_t deadSnap,
     const uint32_t x,
     uint32_t *const minX, uint32_t *const maxX,
     uint32_t *const minX1, uint32_t *const maxX1,
@@ -5065,7 +5066,7 @@ static inline void applyCellUpdate2(
 			// state is still dead
 			if (state > deadMin)
 			{
-				state--;
+				state = (state == deadSnap) ? deadMin : state - 1;
 			}
 		}
 	}
@@ -5184,6 +5185,11 @@ static inline void applyCellUpdateN(
 		if (state == maxGenState)
 		{
 			(*population)++;
+		}
+
+		// the alive bounding box includes dying cells
+		if (state > deadState)
+		{
 			*liveRowAlive = true;
 			if (x < *minX1)
 				*minX1 = x;
@@ -5248,10 +5254,10 @@ void cumulativeVNCounts2(
 
 		if (!rowsValid)
 		{
-			for (int32_t j = 0; j <= ncols; j++)
+			for (int32_t j = 0; j < ncols; j++)
 			{
 				int32_t val = getCount2L(im1, j - 1, countRowIm1) + getCount2L(im1, j + 1, countRowIm1) - getCount2L(im2, j, countRowIm2);
-				if (rowHasColour && j < ncols && colourRow[j] >= aliveStart)
+				if (rowHasColour && colourRow[j] >= aliveStart)
 				{
 					val += 1;
 				}
@@ -5262,10 +5268,10 @@ void cumulativeVNCounts2(
 
 		// --- left edge: general, correctness-preserving ---
 		int32_t j = 0;
-		for (; j < interiorLo && j <= ncols; j++)
+		for (; j < interiorLo && j < ncols; j++)
 		{
 			int32_t val = getCount2L(im1, j - 1, countRowIm1) + getCount2L(im1, j + 1, countRowIm1) - getCount2L(im2, j, countRowIm2);
-			if (rowHasColour && j < ncols && colourRow[j] >= aliveStart)
+			if (rowHasColour && colourRow[j] >= aliveStart)
 			{
 				val += 1;
 			}
@@ -5304,10 +5310,10 @@ void cumulativeVNCounts2(
 		}
 
 		// --- right edge: general ---
-		for (j = (interiorHi + 1 > interiorLo ? interiorHi + 1 : interiorLo); j <= ncols; j++)
+		for (j = (interiorHi + 1 > interiorLo ? interiorHi + 1 : interiorLo); j < ncols; j++)
 		{
 			int32_t val = getCount2L(im1, j - 1, countRowIm1) + getCount2L(im1, j + 1, countRowIm1) - getCount2L(im2, j, countRowIm2);
-			if (rowHasColour && j < ncols && colourRow[j] >= aliveStart)
+			if (rowHasColour && colourRow[j] >= aliveStart)
 			{
 				val += 1;
 			}
@@ -5371,10 +5377,10 @@ void cumulativeVNCountsN(
 
 		if (!rowsValid)
 		{
-			for (int32_t j = 0; j <= ncols; j++)
+			for (int32_t j = 0; j < ncols; j++)
 			{
 				int32_t val = getCount2L(im1, j - 1, countRowIm1) + getCount2L(im1, j + 1, countRowIm1) - getCount2L(im2, j, countRowIm2);
-				if (rowHasColour && j < ncols && colourRow[j] == maxGridState)
+				if (rowHasColour && colourRow[j] == maxGridState)
 				{
 					val += 1;
 				}
@@ -5385,10 +5391,10 @@ void cumulativeVNCountsN(
 
 		// --- left edge: general, correctness-preserving ---
 		int32_t j = 0;
-		for (; j < interiorLo && j <= ncols; j++)
+		for (; j < interiorLo && j < ncols; j++)
 		{
 			int32_t val = getCount2L(im1, j - 1, countRowIm1) + getCount2L(im1, j + 1, countRowIm1) - getCount2L(im2, j, countRowIm2);
-			if (rowHasColour && j < ncols && colourRow[j] == maxGridState)
+			if (rowHasColour && colourRow[j] == maxGridState)
 			{
 				val += 1;
 			}
@@ -5427,10 +5433,10 @@ void cumulativeVNCountsN(
 		}
 
 		// --- right edge: general ---
-		for (j = (interiorHi + 1 > interiorLo ? interiorHi + 1 : interiorLo); j <= ncols; j++)
+		for (j = (interiorHi + 1 > interiorLo ? interiorHi + 1 : interiorLo); j < ncols; j++)
 		{
 			int32_t val = getCount2L(im1, j - 1, countRowIm1) + getCount2L(im1, j + 1, countRowIm1) - getCount2L(im2, j, countRowIm2);
-			if (rowHasColour && j < ncols && colourRow[j] == maxGridState)
+			if (rowHasColour && colourRow[j] == maxGridState)
 			{
 				val += 1;
 			}
@@ -5459,6 +5465,7 @@ void nextGenerationHROTVN2(
     const uint32_t aliveMax,
     const uint32_t deadStart,
     const uint32_t deadMin,
+    const uint32_t deadSnap,
     const uint32_t ccht,
     const uint32_t halfccwd,
     uint32_t *const shared,
@@ -5550,7 +5557,7 @@ void nextGenerationHROTVN2(
 				{
 					uint32_t x = leftX + j;
 					applyCellUpdate2(counts4[lane], colourRow, comboList, colourTileRow,
-							     aliveStart, aliveMax, deadStart, deadMin, x,
+							     aliveStart, aliveMax, deadStart, deadMin, deadSnap, x,
 							     &minX, &maxX, &minX1, &maxX1,
 							     &population, &births, &deaths,
 							     &rowAlive, &liveRowAlive);
@@ -5568,7 +5575,7 @@ void nextGenerationHROTVN2(
 
 				uint32_t x = leftX + j;
 				applyCellUpdate2(count, colourRow, comboList, colourTileRow,
-						     aliveStart, aliveMax, deadStart, deadMin, x,
+						     aliveStart, aliveMax, deadStart, deadMin, deadSnap, x,
 						     &minX, &maxX, &minX1, &maxX1,
 						     &population, &births, &deaths,
 						     &rowAlive, &liveRowAlive);
@@ -5815,6 +5822,7 @@ void updateGridFromCounts2(
     const uint32_t aliveMax,
     const uint32_t deadStart,
     const uint32_t deadMin,
+    const uint32_t deadSnap,
     uint32_t *const shared,
     const uint32_t engineWidth,
     const uint32_t engineHeight)
@@ -5838,9 +5846,10 @@ void updateGridFromCounts2(
 	const v128_t one = wasm_u8x16_splat(1);		  // one
 	const v128_t two = wasm_u8x16_splat(2);		  // two
 	const v128_t penBaseSet = wasm_u8x16_splat(64);	  // base pen color for newly set cells
-	const v128_t penMaxSet = wasm_u8x16_splat(127);	  // maximum pen color for set cells after increment
-	const v128_t penBaseClear = wasm_u8x16_splat(63); // base pen color for newly cleared cells
+	const v128_t penMaxSet = wasm_u8x16_splat(aliveMax); // maximum pen color for set cells after increment
+	const v128_t penBaseClear = wasm_u8x16_splat(deadStart); // pen color for newly cleared cells
 	const v128_t penMinClear = wasm_u8x16_splat(1);	  // minimum pen color for cleared cells after decrement
+	const v128_t penSnap = wasm_u8x16_splat(deadSnap); // pen color that becomes the minimum next generation
 	const v128_t increment = wasm_u8x16_splat(1);	  // increment/decrement by 1
 
 	// compute the rest of the grid
@@ -5886,7 +5895,7 @@ void updateGridFromCounts2(
 					// state is still dead
 					if (state > deadMin)
 					{
-						state--;
+						state = (state == deadSnap) ? deadMin : state - 1;
 					}
 				}
 			}
@@ -6017,15 +6026,18 @@ void updateGridFromCounts2(
 			// determine which pens were originally 0 so we can ignore them during decrement saturation
 			v128_t pensWereNotZero = wasm_u8x16_gt(pens, zero);
 
-			// set alive lanes to 63 and decrement the dead lanes
-			v128_t pensDead = wasm_v128_bitselect(penBaseClear, wasm_u8x16_sub_sat(pens, increment), pensIfAlive);
+			// decrement the dead lanes
+			v128_t pensDead = wasm_u8x16_sub_sat(pens, increment);
 
-			// saturate dead lanes that were decremented to a minimum value of 1
-			v128_t pensNeedingSat = wasm_u8x16_lt(pensDead, penMinClear);
+			// saturate dead lanes that were decremented to a minimum value of 1 (or have used all of the history states)
+			v128_t pensNeedingSat = wasm_v128_or(wasm_u8x16_lt(pensDead, penMinClear), wasm_i8x16_eq(pens, penSnap));
 
 			// remove any lanes that were originally 0
 			pensNeedingSat = wasm_v128_and(pensNeedingSat, pensWereNotZero);
 			pensDead = wasm_v128_bitselect(penMinClear, pensDead, pensNeedingSat);
+
+			// set alive lanes to the pen for newly cleared cells
+			pensDead = wasm_v128_bitselect(penBaseClear, pensDead, pensIfAlive);
 
 			// now pick the dead or alive result based on the cells
 			pens = wasm_v128_bitselect(pensAlive, pensDead, cells);
@@ -6108,7 +6120,7 @@ void updateGridFromCounts2(
 					// state is still dead
 					if (state > deadMin)
 					{
-						state--;
+						state = (state == deadSnap) ? deadMin : state - 1;
 					}
 				}
 			}
@@ -6119,7 +6131,7 @@ void updateGridFromCounts2(
 				{
 					// cell dies
 					deaths++;
-					state = aliveStart - 1;
+					state = deadStart;
 				}
 				else
 				{
@@ -6637,6 +6649,7 @@ void nextGenerationHROTMoore2(
     const uint32_t aliveMax,
     const uint32_t deadStart,
     const uint32_t deadMin,
+    const uint32_t deadSnap,
     uint32_t *restrict const shared,
     uint32_t minY,
     uint32_t maxY,
@@ -6657,6 +6670,7 @@ void nextGenerationHROTMoore2(
 	const v128_t penBaseClear = wasm_u8x16_splat(deadStart); // base pen color for newly cleared cells
 	const v128_t penMinClear = wasm_u8x16_splat(deadMin);	   // minimum pen color for cleared cells after decrement
 	const v128_t increment = wasm_u8x16_splat(1);		   // increment/decrement by 1
+	const v128_t penSnap = wasm_u8x16_splat(deadSnap);	   // pen color that becomes the minimum next generation
 
 	// compute the rest of the grid
 	int32_t *restrict countRowYpr = counts + (bottomY + 1 + yrange) * countsWidth;
@@ -6698,7 +6712,7 @@ void nextGenerationHROTMoore2(
 				}
 				else if (state > deadMin)
 				{
-					state--;
+					state = (state == deadSnap) ? deadMin : state - 1;
 				}
 			}
 			else
@@ -6805,6 +6819,7 @@ void nextGenerationHROTMoore2(
 			v128_t pensAboveDeadMin = wasm_u8x16_gt(pens, penMinClear);
 			v128_t decremented = wasm_u8x16_sub_sat(pens, increment);
 			v128_t faded = wasm_v128_bitselect(decremented, pens, pensAboveDeadMin);
+			faded = wasm_v128_bitselect(penMinClear, faded, wasm_i8x16_eq(pens, penSnap));
 			v128_t pensDead = wasm_v128_bitselect(penBaseClear, faded, pensIfAlive);
 
 			pens = wasm_v128_bitselect(pensAlive, pensDead, cells);
@@ -6863,7 +6878,7 @@ void nextGenerationHROTMoore2(
 				}
 				else if (state > deadMin)
 				{
-					state--;
+					state = (state == deadSnap) ? deadMin : state - 1;
 				}
 			}
 			else
@@ -6980,9 +6995,9 @@ void nextGenerationHROTMooreN(
 
 	uint32_t alignedStart = (leftXp1 + 15) & ~15;
 	const uint32_t alignedEnd = rightX & ~15;
-	if (alignedStart > rightX + xrange)
+	if (alignedStart > rightX)
 	{
-		alignedStart = rightX + xrange + 1;
+		alignedStart = rightX + 1;
 	}
 
 	for (uint32_t y = bottomY + 1; y <= topY; y++)

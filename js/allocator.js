@@ -124,6 +124,12 @@ This file is part of LifeViewer
 
 		// wasm top of memory pointer
 		/** @type {number} */ this.wasmMemTop = 0;
+
+		// sizes of current wasm heap allocations (keyed by the array so an array from before a reset can't be released)
+		/** @type {Map<Object,number>} */ this.wasmBlocks = new Map();
+
+		// released parts of the wasm heap as [offset, size] in offset order
+		/** @type {Array<Array<number>>} */ this.wasmFree = [];
 	}
 
 	// reset the allocator
@@ -135,6 +141,74 @@ This file is part of LifeViewer
 		this.numFrees = 0;
 		this.totalBytes = 0;
 		this.totalFreedBytes = 0;
+		this.wasmBlocks.clear();
+		this.wasmFree = [];
+	};
+
+	// release an allocation so the memory can be reused (does nothing unless it is a current wasm heap allocation)
+	Allocator.prototype.release = function(/** @type {Object} */ array) {
+		var	/** @type {number|undefined} */ size = array ? this.wasmBlocks.get(array) : 0,
+			/** @type {number} */ offset = 0,
+			/** @type {Array<Array<number>>} */ free = this.wasmFree,
+			/** @type {number} */ i = 0;
+
+		if (size) {
+			this.wasmBlocks.delete(array);
+			offset = array.byteOffset;
+
+			// find where the block goes
+			while (i < free.length && free[i][0] < offset) {
+				i += 1;
+			}
+			free.splice(i, 0, [offset, size]);
+
+			// join with the next and previous blocks
+			if (i + 1 < free.length && free[i][0] + free[i][1] === free[i + 1][0]) {
+				free[i][1] += free[i + 1][1];
+				free.splice(i + 1, 1);
+			}
+			if (i > 0 && free[i - 1][0] + free[i - 1][1] === free[i][0]) {
+				free[i - 1][1] += free[i][1];
+				free.splice(i, 1);
+			}
+
+			// give the last block back to the heap
+			i = free.length - 1;
+			if (free[i][0] + free[i][1] === this.wasmPointer) {
+				this.wasmPointer = free[i][0];
+				free.pop();
+			}
+		}
+	};
+
+	// release an array matrix
+	Allocator.prototype.releaseMatrix = function(/** @type {Array} */ matrix) {
+		if (matrix) {
+			this.release(matrix.whole);
+		}
+	};
+
+	// find released memory for an allocation, returns the offset or -1 if there is none
+	/** @returns {number} */
+	Allocator.prototype.reuse = function(/** @type {number} */ size) {
+		var	/** @type {number} */ result = -1,
+			/** @type {number} */ i = 0,
+			/** @type {Array<number>} */ block = null;
+
+		while (i < this.wasmFree.length && result === -1) {
+			block = this.wasmFree[i];
+			if (block[1] >= size) {
+				result = block[0];
+				block[0] += size;
+				block[1] -= size;
+				if (block[1] === 0) {
+					this.wasmFree.splice(i, 1);
+				}
+			}
+			i += 1;
+		}
+
+		return result;
 	};
 
 	// reset the top of memory pointer
@@ -298,7 +372,9 @@ This file is part of LifeViewer
 	Allocator.prototype.typedMemory = function(/** @type {number} */ type, /** @type {number} */ elements, /** @type {string} */ name, /** @type {boolean} */ wasmHeap, /** @type {boolean} */ atTop) {
 		var	/** @type {Uint8Array|Uint8ClampedArray|Uint16Array|Uint32Array|Int8Array|Int16Array|Int32Array|Float32Array|Float64Array|null} */ result = null,
 			/** @type {number} */ size = elements * Type.sizeInBytes(type),
-			/** @type {number} */ where = (this.wasmPointer >>> 0);
+			/** @type {number} */ blockSize = Math.ceil(size / 16) * 16,
+			/** @type {number} */ where = (this.wasmPointer >>> 0),
+			/** @type {number} */ reused = -1;
 
 		// check if allocation at top of heap required
 		if (atTop) {
@@ -307,10 +383,21 @@ This file is part of LifeViewer
 
 			// update top of memory pointer
 			this.wasmMemTop = where;
+		} else if (wasmHeap && size > 0) {
+			// use released memory if there is any big enough
+			reused = this.reuse(blockSize);
+			if (reused !== -1) {
+				where = reused;
+			}
 		}
 
 		// allocate memory
 		try {
+			// the allocations from the top and bottom of the heap must not overlap
+			if (wasmHeap && reused === -1 && this.wasmMemTop > 0 && (atTop ? where < this.wasmPointer : where + blockSize > this.wasmMemTop)) {
+				throw new RangeError("WebAssembly heap is full");
+			}
+
 			switch (type) {
 			// unsigned 8bit integer
 			case Type.Uint8:
@@ -403,12 +490,11 @@ This file is part of LifeViewer
 		}
 
 		// if the allocation succeeded for the WASM heap then update the heap pointer
-		if (result !== null && wasmHeap && !atTop) {
-			// check size is a multiple of 16
-			if ((size & 0x0f) !== 0) {
-				size = (size & 0xfffffff0) + 16;
+		if (result !== null && wasmHeap && !atTop && size > 0) {
+			if (reused === -1) {
+				this.wasmPointer += blockSize;
 			}
-			this.wasmPointer += size;
+			this.wasmBlocks.set(result, blockSize);
 		}
 
 		// return memory

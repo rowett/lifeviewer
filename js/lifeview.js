@@ -368,7 +368,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1403,
+		/** @const {number} */ versionBuild : 1404,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -654,7 +654,10 @@ This file is part of LifeViewer
 		/** @type {ImageData} */ iconCache: null,
 
 		/** @type {number} */ pageScanTime: 0,
-		/** @type {string} */ wasmError: ""
+		/** @type {string} */ wasmError: "",
+
+		// whether WASM is still being instantiated
+		/** @type {boolean} */ wasmPending: false
 	};
 
 	// save boolean setting
@@ -756,7 +759,7 @@ This file is part of LifeViewer
 			console.log("refresh rate", Controller.refreshRate + "Hz " + (Controller.refreshOverride ? "Fixed" : "Auto"));
 
 			// start main application
-			setTimeout(startAllViewers, 0);
+			setTimeout(startWhenReady, 0);
 		} else {
 			requestAnimationFrame(Controller.frameRateMeasure);
 		}
@@ -1956,6 +1959,9 @@ This file is part of LifeViewer
 
 		// flag if waypoints disabled
 		/** @type {boolean} */ this.waypointsDisabled = false;
+
+		// whether waypoints are controlling the playback speed (or script commands are pausing playback)
+		/** @type {boolean} */ this.scriptSpeed = false;
 
 		// whether to disable playback
 		/** @type {boolean} */ this.viewOnly = false;
@@ -6595,6 +6601,9 @@ This file is part of LifeViewer
 			/** @type {number} */ x = this.identifyCellsLabel.relX,
 			/** @type {number} */ xv = this.identifyCellsValueLabel.relX;
 
+		// move the results up (but below the top menu and information bar) in small windows so there is room for the tables
+		y -= Math.max(0, Math.min(60, 400 - this.displayHeight / this.viewMenu.yScale));
+
 		// banner
 		this.identifyBannerLabel.setPosition(Menu.north, 0, y - 48);
 
@@ -6627,7 +6636,7 @@ This file is part of LifeViewer
 		}
 
 		// bounding box
-		if (!(this.engine.isHex || this.engine.isTriangular)) {
+		if (!this.engine.isTriangular) {
 			this.identifyBoxLabel.setPosition(Menu.north, x, y);
 			this.identifyBoxValueLabel.setPosition(Menu.north, xv, y);
 			y += h;
@@ -6647,7 +6656,7 @@ This file is part of LifeViewer
 			y += h;
 
 			// mod
-			if (!(this.engine.isHex || this.engine.isTriangular)) {
+			if (!this.engine.isTriangular) {
 				this.identifyModLabel.setPosition(Menu.north, x, y);
 				this.identifyModValueLabel.setPosition(Menu.north, xv, y);
 				y += h;
@@ -7219,6 +7228,7 @@ This file is part of LifeViewer
 		me.updateOrigin();
 
 		// check if waypoints are defined and enabled
+		me.scriptSpeed = false;
 		if (me.waypointsDefined && !me.waypointsDisabled && me.generationOn) {
 			// check if the waypoints are controlling the camera
 			if (me.waypointManager.hasCamera) {
@@ -7325,6 +7335,7 @@ This file is part of LifeViewer
 				}
 
 				// set gps and step
+				me.scriptSpeed = true;
 				me.genSpeed = currentWaypoint.gps;
 				me.gensPerStep = currentWaypoint.step;
 				me.speedRange.current = me.viewSpeedRange([me.speedIndex(), 1], true, me);
@@ -7529,8 +7540,8 @@ This file is part of LifeViewer
 		me.tiltItem.locked = (me.controlsLocked && me.waypointsDefined) || me.engine.isHex || me.engine.isTriangular || me.engine.isNone;
 		me.autoFitToggle.locked = me.controlsLocked && me.waypointsDefined;
 		me.fitButton.locked = me.controlsLocked || (me.autoFit && me.generationOn);
-		me.speedRange.locked = me.controlsLocked && me.waypointsDefined;
-		me.speed1Button.locked = me.controlsLocked && me.waypointsDefined;
+		me.speedRange.locked = (me.controlsLocked && me.waypointsDefined) || me.scriptSpeed;
+		me.speed1Button.locked = (me.controlsLocked && me.waypointsDefined) || me.scriptSpeed;
 		me.themeButton.locked = me.controlsLocked && me.waypointsDefined;
 		me.zoomItem.locked = me.controlsLocked || me.autoFit;
 		me.layersItem.locked = (me.controlsLocked && me.waypointsDefined) || me.engine.isHex || me.engine.isTriangular || me.engine.isNone;
@@ -8067,10 +8078,10 @@ This file is part of LifeViewer
 		this.identifyBannerLabel.deleted = shown;
 		shown = shown || (this.lastIdentifyType === "Oscillator" && this.identifyDisplayMode !== ViewConstants.identifyDisplayResults);
 		this.identifyCellsLabel.deleted = shown;
-		this.identifyBoxLabel.deleted = shown || (this.engine.isHex || this.engine.isTriangular);
+		this.identifyBoxLabel.deleted = shown || this.engine.isTriangular;
 		this.identifyDirectionLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship") || (this.engine.isHex || this.engine.isTriangular);
 		this.identifyPeriodLabel.deleted = shown || (this.lastIdentifyType === "Still Life");
-		this.identifyModLabel.deleted = shown || (this.engine.isHex || this.engine.isTriangular);
+		this.identifyModLabel.deleted = shown || this.engine.isTriangular;
 		this.identifyActiveLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator");
 		this.identifySlopeLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship") || (this.engine.isHex || this.engine.isTriangular);
 		this.identifySpeedLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship");
@@ -8078,10 +8089,10 @@ This file is part of LifeViewer
 		this.identifyTemperatureLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator") || (this.engine.boundedGridType !== -1) || (this.engine.isRuleTree && this.engine.multiNumStates > 2);
 		this.identifyVolatilityLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator");
 		this.identifyCellsValueLabel.deleted = shown;
-		this.identifyBoxValueLabel.deleted = shown || (this.engine.isHex || this.engine.isTriangular);
+		this.identifyBoxValueLabel.deleted = shown || this.engine.isTriangular;
 		this.identifyDirectionValueLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship") || (this.engine.isHex || this.engine.isTriangular);
 		this.identifyPeriodValueLabel.deleted = shown || (this.lastIdentifyType === "Still Life");
-		this.identifyModValueLabel.deleted = shown || (this.engine.isHex || this.engine.isTriangular);
+		this.identifyModValueLabel.deleted = shown || this.engine.isTriangular;
 		this.identifyActiveValueLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator");
 		this.identifySlopeValueLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship") || (this.engine.isHex || this.engine.isTriangular);
 		this.identifySpeedValueLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship");
@@ -8122,7 +8133,8 @@ This file is part of LifeViewer
 		this.graphDataToggle.deleted = shown || (this.engine.boundedGridType !== -1);
 
 		// cancel button
-		this.cancelButton.deleted = !((this.identify && this.engine.identifyDeferredCounter === -1) || this.startFrom !== -1);
+		// (not while the photosensitivity warning is displayed since it would cover the buttons)
+		this.cancelButton.deleted = !((this.identify && this.engine.identifyDeferredCounter === -1) || this.startFrom !== -1) || !this.photosensitivityLabel2.deleted;
 		this.cancelButton.locked = false;
 
 		// generation statistics
@@ -8882,7 +8894,7 @@ This file is part of LifeViewer
 				}
 			}
 		}
-		if (me.startFromTiming === -1 && (me.engine.population !== 0 || me.engine.ruleTableB0 || (me.pasteEvery || me.engine.counter <= me.maxPasteGen))) {
+		if (me.startFromTiming === -1 && (me.engine.population !== 0 || !me.lifeEnded() || me.engine.ruleTableB0 || (me.pasteEvery || me.engine.counter <= me.maxPasteGen))) {
 			me.menuManager.notification.clear(false, false);
 		}
 		me.afterEdit("");
@@ -8941,7 +8953,7 @@ This file is part of LifeViewer
 
 		// stop if target reached or all cells died
 		if ((me.engine.counter >= me.startFrom) || me.lifeEnded()) {
-			me.stopStartFrom(me, me.engine.population === 0 && !(me.engine.ruleTableB0 || me.pasteEvery || me.engine.counter <= me.maxPasteGen), false);
+			me.stopStartFrom(me, me.engine.counter < me.startFrom && me.engine.population === 0 && !(me.engine.ruleTableB0 || me.pasteEvery || me.engine.counter <= me.maxPasteGen), false);
 		}
 	};
 
@@ -9051,6 +9063,7 @@ This file is part of LifeViewer
 								me.identifyCellsValueLabel.toolTip = "min | max | average";
 							}
 							me.identifyBoxValueLabel.preText = me.lastIdentifyBox;
+							me.identifyBoxValueLabel.toolTip = me.engine.isHex ? "width | height | diagonal" : "";
 							me.identifyDirectionValueLabel.preText = me.lastIdentifyDirection;
 							me.identifyPeriodValueLabel.preText = me.lastIdentifyPeriod;
 							me.identifySlopeValueLabel.preText = me.lastIdentifySlope;
@@ -21499,6 +21512,7 @@ This file is part of LifeViewer
 
 		// clear waypoint mode
 		this.waypointsDisabled = false;
+		this.scriptSpeed = false;
 		this.waypointsDefined = false;
 
 		// clear track box
@@ -21650,6 +21664,9 @@ This file is part of LifeViewer
 		if (!(this.lastIdentifyType === "Empty" || this.lastIdentifyType === "none" || this.lastIdentifyType === "") && (this.engine.cellPeriod !== null)) {
 			this.engine.createCellPeriodMap(this);
 			this.engine.createCellFrequencyMap(this.engine.cellFrequencyCounts, this.engine.identifyPeriod);
+			this.updateIdentifyDisplay();
+		} else if (this.resultsDisplayed) {
+			this.setResultsPosition();
 		}
 
 		// scale embedded if needed
@@ -22557,7 +22574,7 @@ This file is part of LifeViewer
 				me.engine.ruleTableB0 = pattern.weightedB0;
 				me.engine.HROT.births = pattern.birthHROT;
 				me.engine.HROT.survivals = pattern.survivalHROT;
-				me.engine.HROT.comboList = /** @type {Uint8Array} */ (me.engine.allocator.allocate(Type.Uint8, pattern.survivalHROT.length, "HROT.comboList", Controller.useWASM));
+				me.engine.HROT.comboList = me.engine.HROT.allocateComboList(pattern.survivalHROT.length, pattern.weightedNeighbourhood, pattern.weightedStates, "HROT.comboList");
 				for (i = 0; i < pattern.survivalHROT.length; i += 1) {
 					me.engine.HROT.comboList[i] = (pattern.birthHROT[i] & 2) | (pattern.survivalHROT[i] & 1);
 				}
@@ -22568,7 +22585,7 @@ This file is part of LifeViewer
 				me.engine.HROT.useRandomImmunities = pattern.probabilisticImmunities;
 				me.engine.HROT.setTypeAndRange(pattern.neighborhoodHROT, pattern.rangeHROT, pattern.customNeighbourhood, pattern.customNeighbourCount, pattern.isTriangular, pattern.weightedNeighbourhood, pattern.weightedStates, pattern.cornerRange, pattern.edgeRange);
 				if (me.manager.altSpecified) {
-					me.engine.HROT.altComboList = /** @type {Uint8Array} */ (me.engine.allocator.allocate(Type.Uint8, pattern.survivalHROT.length, "HROT.altComboList", Controller.useWASM));
+					me.engine.HROT.altComboList = me.engine.HROT.allocateComboList(pattern.survivalHROT.length, pattern.weightedNeighbourhood, pattern.weightedStates, "HROT.altComboList");
 					me.engine.HROT.altBirths = pattern.altBirthHROT;
 					me.engine.HROT.altSurvivals = pattern.altSurvivalHROT;
 					me.engine.HROT.altSpecified = true;
@@ -23164,6 +23181,11 @@ This file is part of LifeViewer
 		// allocate graph data unless graph disabled
 		me.engine.allocateGraphData(!me.graphDisabled);
 
+		// reduce the maximum grid size if there is not enough memory for the rule
+		if (me.engine.limitGridSizeToMemory(Math.max(0, window.screen.width * window.screen.height * window.devicePixelRatio * window.devicePixelRatio - me.mainCanvas.width * me.mainCanvas.height) * 4)) {
+			console.warn("Maximum grid size limited to " + me.engine.maxGridSize + " by available memory");
+		}
+
 		// check pattern size (script command may have increased maximum allowed size)
 		borderSize = me.getSafeBorderSize();
 
@@ -23630,7 +23652,8 @@ This file is part of LifeViewer
 						if (pattern.tooBig) {
 							me.menuManager.notification.notify("Pattern too big!", 15, ViewConstants.errorDuration, 15, false);
 						} else {
-							if (me.failureReason === "") {
+							// don't notify if cells will appear due to the rule or pending pastes
+							if (me.failureReason === "" && !me.engine.ruleTableB0 && me.maxPasteGen <= 0) {
 								me.menuManager.notification.notify("New pattern", 15, 300, 15, false);
 							}
 						}
@@ -25265,6 +25288,15 @@ This file is part of LifeViewer
 		Controller.pageScanTime = performance.now() - scanTime;
 	};
 
+	// start all of the viewers once WebAssembly is ready (or failed)
+	function startWhenReady() {
+		if (Controller.wasmPending) {
+			setTimeout(startWhenReady, 10);
+		} else {
+			startAllViewers();
+		}
+	}
+
 	// boot LifeViewer
 	function bootLifeViewer() {
 		// measure monitor frame rate
@@ -25283,6 +25315,9 @@ This file is part of LifeViewer
 		}
 
 		var startTime = performance.now();
+
+		// viewers must not start until the WASM heap is available
+		Controller.wasmPending = true;
 
 		WebAssembly.instantiate(wasmBuffer)
 			.then(result => {
@@ -25320,6 +25355,9 @@ This file is part of LifeViewer
 			Controller.wasmError = String(e)
 			Controller.useWASM = false;
 			Controller.wasmTiming = false;
+		})
+		.finally(() => {
+			Controller.wasmPending = false;
 		});
 	} else {
 		// not built with WASM

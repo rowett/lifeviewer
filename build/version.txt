@@ -1,3 +1,30 @@
+Build 1404
+- fixed State Number for boundary cells in Generations, RuleLoader and PCA rules
+- fixed a crash when drawing on the edge of the maximum size grid with the Neighbour shader
+- fixed HISTORYSTATES and AGESTATES being ignored for HROT and Larger than Life rules (Pro)
+- fixed weighted HROT rules with negative weights evolving incorrectly (Pro)
+- fixed AutoFit and grid growth ignoring dying cells for HROT von Neumann rules with more than 2 states (Pro)
+- fixed running out of memory with MAXGRIDSIZE 14 for [R]History, HROT and Larger than Life rules (Pro)
+- memory is now reused when the grid grows, so the largest grids need about half as much (Pro)
+- fixed the Viewer not starting if WebAssembly was slow to load, or failed to load (Pro)
+- fixed a cache not being cleared when a new pattern is loaded for [R]Super and [R]Investigator rules (Pro)
+- fixed HROT von Neumann rules writing one value past the end of an array when the grid is full (Pro)
+- fixed births not being cleared when a pattern is loaded (Pro)
+- fixed small patterns evolving incorrectly at some positions for HROT Moore rules with more than 2 states (Pro)
+- LifeViewer Pro is now a Beta release (Pro)
+- fixed patterns killed at one edge of the maximum size grid also killing cells close to the other edges for HROT, Larger than Life, RuleLoader and [R]Investigator rules
+- fixed gaps in thin lines when zoomed out on hexagonal and rotated grids
+- Identify now displays Mod for hexagonal oscillators and spaceships (with X, Y and Z axes, O for orthogonal and D for diagonal)
+- Identify now displays Bounding Box for hexagonal patterns as width, height and diagonal, then the number of cells in the hexagon, and Density for Still Lifes
+- triangular cell period and cell frequency maps now draw triangles
+- fixed triangles being drawn on slightly different pixels to rectangular cells
+- fixed the Identify tables having no room for any rows in small windows, and page up and down not moving when there was room for one row
+- fixed "New pattern" being displayed for empty patterns with RuleTable B0 rules or pending pastes
+- fixed the Cancel button covering the photosensitivity warning buttons when a pattern uses STARTFROM
+- fixed STARTFROM not displaying the time taken for empty patterns
+- fixed changing to a Theme with no history and back losing the colours of live cells
+- the playback speed slider and 1x button are now locked while waypoints are controlling playback
+
 Build 1403
 - fixed large labels being skewed when the camera is tilted
 

@@ -179,9 +179,41 @@ This file is part of LifeViewer
 
 	// resize counts array
 	HROT.prototype.resize = function(/** @type {number} */ width, /** @type {number} */ height) {
+		// release the current arrays (they are only used while computing a generation so don't need copying)
+		this.allocator.releaseMatrix(this.counts);
+		this.allocator.release(this.colUsed);
+
 		// resize counts array
 		this.counts = Array.matrix(Type.Int32, height, width, 0, this.allocator, "HROT.counts", Controller.useWASM);
 		this.colUsed = /** @type {!Uint8Array} */ (this.allocator.allocate(Type.Uint8, width, "HROT.colUsed", Controller.useWASM));
+	};
+
+	// allocate a combined birth and survival lookup
+	// neighbourhoods with negative weights can have negative counts, which never match, so the entries before the start of the
+	// returned array are 0 (the WASM functions don't check for negative counts before using the lookup)
+	/** @returns {Uint8Array} */
+	HROT.prototype.allocateComboList = function(/** @type {number} */ length, /** @type {Array<number>} */ weights, /** @type {Array<number>} */ stateWeights, /** @type {string} */ name) {
+		var	/** @type {number} */ i = 0,
+			/** @type {number} */ maxStateWeight = 1,
+			/** @type {number} */ negative = 0;
+
+		if (weights) {
+			// find the lowest count
+			for (i = 0; i < weights.length; i += 1) {
+				if (weights[i] < 0) {
+					negative -= weights[i];
+				}
+			}
+
+			if (stateWeights) {
+				for (i = 0; i < stateWeights.length; i += 1) {
+					maxStateWeight = Math.max(maxStateWeight, stateWeights[i]);
+				}
+			}
+			negative *= maxStateWeight;
+		}
+
+		return /** @type {!Uint8Array} */ (this.allocator.allocate(Type.Uint8, length + negative, name, Controller.useWASM)).subarray(negative);
 	};
 
 	// set type and range
@@ -1028,7 +1060,7 @@ This file is part of LifeViewer
 						useAlternate ? (this.altComboList.byteOffset | 0) : (this.comboList.byteOffset | 0),
 						bottomY | 0, leftX | 0, topY | 0, rightX | 0,
 						this.xrange | 0, this.yrange | 0,
-						LifeConstants.aliveStart | 0, LifeConstants.aliveMax | 0, LifeConstants.deadStart | 0, LifeConstants.deadMin | 0,
+						LifeConstants.aliveStart | 0, this.engine.agePenMax() | 0, this.engine.historyPenStart() | 0, LifeConstants.deadMin | 0, this.engine.historyPenSnap() | 0,
 						this.sharedBuffer.byteOffset | 0,
 						this.engine.width | 0, this.engine.height | 0
 					);
@@ -3296,7 +3328,7 @@ This file is part of LifeViewer
 					colUsed.byteOffset | 0,
 					bottomY | 0, leftX | 0, topY | 0, rightX | 0,
 					xrange | 0, yrange | 0,
-					aliveStart | 0, LifeConstants.aliveMax | 0, LifeConstants.deadStart | 0, deadMin | 0,
+					aliveStart | 0, this.engine.agePenMax() | 0, this.engine.historyPenStart() | 0, deadMin | 0, this.engine.historyPenSnap() | 0,
 					this.sharedBuffer.byteOffset | 0,
 					minY | 0, maxY | 0,
 					minY1 | 0, maxY1 | 0,
@@ -3561,7 +3593,7 @@ This file is part of LifeViewer
 						bottomY | 0, leftX | 0,
 						xrange | 0, yrange | 0,
 						this.nrows | 0, this.ncols | 0,
-						aliveStart | 0, LifeConstants.aliveMax | 0, LifeConstants.deadStart | 0, deadMin | 0,
+						aliveStart | 0, this.engine.agePenMax() | 0, this.engine.historyPenStart() | 0, deadMin | 0, this.engine.historyPenSnap() | 0,
 						this.ccht | 0, this.halfccwd | 0,
 						this.sharedBuffer.byteOffset | 0,
 						minX | 0, maxX | 0, minY | 0, maxY | 0,

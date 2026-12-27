@@ -8377,7 +8377,7 @@ This file is part of LifeViewer
 		// check for multistate rules
 		if (pattern.multiNumStates !== -1) {
 			if (pattern.isPCA) {
-				this.failureReaons = ruleType + " not valid with PCA";
+				this.failureReason = ruleType + " not valid with PCA";
 			} else {
 				if (pattern.isHROT) {
 					this.failureReason = ruleType + " not valid with HROT";
@@ -8424,7 +8424,7 @@ This file is part of LifeViewer
 
 		// if failure happened mark pattern as not executable and disable rule type
 		if (this.failureReason !== "") {
-			this.exectuable = false;
+			this.executable = false;
 			result = false;
 		}
 
