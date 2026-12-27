@@ -228,6 +228,9 @@ This file is part of LifeViewer
 		// square root of 3 used for triangular grid
 		/** @const {number} */ sqrt3 : Math.sqrt(3),
 
+		// smallest scale where positions on a tilted display can be used for zoom
+		/** @const {number} */ minTiltScale : 0.1,
+
 		// scale for the height of hexagons
 		/** @const {number} */ hexPointScale : 1.16,
 
@@ -362,7 +365,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1401,
+		/** @const {number} */ versionBuild : 1402,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -5948,32 +5951,23 @@ This file is part of LifeViewer
 	View.prototype.adjustZoomPosition = function(/** @type {number} */ currentZoom, /** @type {number} */ zoomDelta) {
 		// get the cursor position on the screen
 		var	/** @type {number} */ x = this.menuManager.mouseLastX,
-			/** @type {number} */ y = this.menuManager.mouseLastY,
-			/** @type {number} */ newX = 0,
-			/** @type {number} */ newY = 0,
-
-			// compute new zoom
-			/** @type {number} */ newZoom = currentZoom + zoomDelta,
-
-			// get the displayed angle (hexagonal and triangular grids are never rotated) and compute sin and cos
-			/** @type {number} */ angle = -this.engine.camAngle,
-			/** @type {number} */ sinAngle = Math.sin(angle / 180 * Math.PI),
-			/** @type {number} */ cosAngle = Math.cos(angle / 180 * Math.PI),
-			/** @type {number} */ dx = 0,
-			/** @type {number} */ dy = 0;
-
-		// check new zoom is in range
-		if (newZoom < 0) {
-			newZoom = 0;
-		} else {
-			if (newZoom > 1) {
-				newZoom = 1;
-			}
-		}
+			/** @type {number} */ y = this.menuManager.mouseLastY;
 
 		// convert zooms to actual zoom
-		currentZoom = ViewConstants.minZoom * Math.pow(this.maxZoom / ViewConstants.minZoom, currentZoom);
-		newZoom = ViewConstants.minZoom * Math.pow(this.maxZoom / ViewConstants.minZoom, newZoom);
+		this.zoomAtPoint(x, y, x, y, ViewConstants.minZoom * Math.pow(this.maxZoom / ViewConstants.minZoom, currentZoom),
+			ViewConstants.minZoom * Math.pow(this.maxZoom / ViewConstants.minZoom, currentZoom + zoomDelta));
+	};
+
+	// change zoom and pan so the cell displayed at one position is then displayed at another (or the same) position
+	View.prototype.zoomAtPoint = function(/** @type {number} */ fromX, /** @type {number} */ fromY, /** @type {number} */ toX, /** @type {number} */ toY, /** @type {number} */ currentZoom, /** @type {number} */ newZoom) {
+		// get the displayed angle (hexagonal and triangular grids are never rotated) and compute sin and cos
+		var	/** @type {number} */ angle = -this.engine.camAngle,
+			/** @type {number} */ sinAngle = Math.sin(angle / 180 * Math.PI),
+			/** @type {number} */ cosAngle = Math.cos(angle / 180 * Math.PI),
+			/** @type {number} */ fromScale = 1,
+			/** @type {number} */ toScale = 1,
+			/** @type {number} */ dx = 0,
+			/** @type {number} */ dy = 0;
 
 		// ensure the new zoom is in range
 		if (newZoom < ViewConstants.minZoom) {
@@ -5984,21 +5978,22 @@ This file is part of LifeViewer
 			}
 		}
 
-		// compute as an offset from the centre
-		x -= this.displayWidth / 2;
-		y -= this.displayHeight / 2;
+		// check if the display is tilted
+		if (this.engine.tilt !== 0 && this.canTilt()) {
+			// this must match the projection in Life.drawGrid
+			fromScale = 1 - this.engine.tilt + (2 * this.engine.tilt * fromY) / this.displayHeight;
+			toScale = 1 - this.engine.tilt + (2 * this.engine.tilt * toY) / this.displayHeight;
+		}
 
-		// compute position based on new zoom
-		newX = x * (newZoom / currentZoom);
-		newY = y * (newZoom / currentZoom);
-
-		// compute dx and dy
-		dx = (x - newX) / newZoom;
-		dy = (y - newY) / newZoom;
+		// compute the movement in cells using offsets from the centre (which is used if either position is over the horizon)
+		if (fromScale > ViewConstants.minTiltScale && toScale > ViewConstants.minTiltScale) {
+			dx = (fromX - this.displayWidth / 2) / (currentZoom * fromScale) - (toX - this.displayWidth / 2) / (newZoom * toScale);
+			dy = (fromY - this.displayHeight / 2) / (currentZoom * fromScale) - (toY - this.displayHeight / 2) / (newZoom * toScale);
+		}
 
 		// apply pan (rows on hexagonal and triangular grids are shorter than cells are wide)
-		this.engine.xOff -= dx * cosAngle + dy * (-sinAngle);
-		this.engine.yOff -= (dx * sinAngle + dy * cosAngle) / this.engine.getYFactor();
+		this.engine.xOff += dx * cosAngle + dy * (-sinAngle);
+		this.engine.yOff += (dx * sinAngle + dy * cosAngle) / this.engine.getYFactor();
 
 		// apply zoom
 		newZoom = Math.log(newZoom / ViewConstants.minZoom) / Math.log(this.maxZoom / ViewConstants.minZoom);
@@ -11696,35 +11691,27 @@ This file is part of LifeViewer
 
 	// update zoom from pinch
 	View.prototype.updateZoomFromPinch = function() {
-		var	/** @type {number} */ startDx = Math.abs(this.pinchStartX2 - this.pinchStartX1),
-			/** @type {number} */ startDy = Math.abs(this.pinchStartY2 - this.pinchStartY1),
-			/** @type {number} */ currentDx = Math.abs(this.pinchCurrentX2 - this.pinchCurrentX1),
-			/** @type {number} */ currentDy = Math.abs(this.pinchCurrentY2 - this.pinchCurrentY1),
+		var	/** @type {number} */ startDx = this.pinchStartX2 - this.pinchStartX1,
+			/** @type {number} */ startDy = this.pinchStartY2 - this.pinchStartY1,
+			/** @type {number} */ currentDx = this.pinchCurrentX2 - this.pinchCurrentX1,
+			/** @type {number} */ currentDy = this.pinchCurrentY2 - this.pinchCurrentY1,
 
-			// compute the distance between the two touches at start
-			/** @type {number} */ startDelta = Math.sqrt((startDx * startDx) + (startDy * startDy)),
+			// compute the distance between the two touches at start (at least one pixel)
+			/** @type {number} */ startDelta = Math.max(1, Math.sqrt((startDx * startDx) + (startDy * startDy))),
 
 			// compute the distance between the two touches now
-			/** @type {number} */ currentDelta = Math.sqrt((currentDx * currentDx) + (currentDy * currentDy)),
+			/** @type {number} */ currentDelta = Math.max(1, Math.sqrt((currentDx * currentDx) + (currentDy * currentDy))),
 
 			// get the current zoom
 			/** @type {number} */ currentZoom = ViewConstants.minZoom * Math.pow(this.maxZoom / ViewConstants.minZoom, this.zoomItem.current[0]);
 
-		// adjust the zoom by the ratio of the distance between touches now and at start
-		currentZoom *= (currentDelta / startDelta);
-
-		// ensure zoom is in allowed range
-		if (currentZoom < ViewConstants.minZoom) {
-			currentZoom = ViewConstants.minZoom;
-		} else {
-			if (currentZoom > this.maxZoom) {
-				currentZoom = this.maxZoom;
-			}
+		// adjust the zoom by the ratio of the distance between touches now and at start, keeping the same cell at the
+		// point half way between the touches (as for mouse wheel zoom only if controls are not locked)
+		if (!(this.controlsLocked || this.zoomItem.locked)) {
+			this.zoomAtPoint((this.pinchStartX1 + this.pinchStartX2) / 2, (this.pinchStartY1 + this.pinchStartY2) / 2,
+				(this.pinchCurrentX1 + this.pinchCurrentX2) / 2, (this.pinchCurrentY1 + this.pinchCurrentY2) / 2,
+				currentZoom, currentZoom * (currentDelta / startDelta));
 		}
-
-		// apply new zoom
-		currentZoom = Math.log(currentZoom / ViewConstants.minZoom) / Math.log(this.maxZoom / ViewConstants.minZoom);
-		this.zoomItem.current = this.viewZoomRange([currentZoom, currentZoom], true, this);
 
 		// save current position as start position
 		this.pinchStartX1 = this.pinchCurrentX1;

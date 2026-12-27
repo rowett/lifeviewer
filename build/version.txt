@@ -1,3 +1,7 @@
+Build 1402
+- pinch zoom on touch devices is now centred on the point between the two touches, and moving both touches moves the pattern
+- fixed mouse wheel zoom moving the cell under the mouse when the camera is tilted
+
 Build 1401
 - GRIDMAJOR and COLOR GRIDMAJOR now work on triangular grids: major grid lines make triangles with sides the length of the interval
 - fixed HISTORYSTATES changing how HROT and Larger than Life patterns evolve at the edge of the maximum size grid
