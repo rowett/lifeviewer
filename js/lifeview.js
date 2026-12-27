@@ -231,6 +231,9 @@ This file is part of LifeViewer
 		// smallest scale where positions on a tilted display can be used for zoom
 		/** @const {number} */ minTiltScale : 0.1,
 
+		// largest error in pixels when drawing text on a tilted display
+		/** @const {number} */ tiltTextError : 0.5,
+
 		// scale for the height of hexagons
 		/** @const {number} */ hexPointScale : 1.16,
 
@@ -365,7 +368,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1402,
+		/** @const {number} */ versionBuild : 1403,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",

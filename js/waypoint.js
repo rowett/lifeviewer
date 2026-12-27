@@ -1442,13 +1442,10 @@ This file is part of LifeViewer
 	// draw label text at an offset from the label position
 	WaypointManager.prototype.drawLabelText = function(/** @type {CanvasRenderingContext2D} */ context, /** @type {string} */ text, /** @type {number} */ xOffset, /** @type {number} */ yOffset, /** @type {number} */ labelX, /** @type {number} */ labelY, /** @type {number} */ theta) {
 		var	/** @type {number} */ i = 0,
-			/** @type {number} */ cosTheta = 1,
-			/** @type {number} */ sinTheta = 0,
 			/** @type {Array<string>} */ parts = [text],
 			/** @type {string} */ before = "",
-			/** @type {Array<number>} */ position = [],
-			/** @type {number} */ w = 0,
-			/** @type {number} */ slope = 0;
+			/** @type {TextMetrics} */ metrics = null,
+			/** @type {number} */ height = 0;
 
 		// the context is already at the label position if not tilted
 		if (this.tilt === 0) {
@@ -1456,26 +1453,86 @@ This file is part of LifeViewer
 			return;
 		}
 
-		// the scale is the same along horizontal text but for rotated text it changes for each character
-		cosTheta = Math.cos(theta / 180 * Math.PI);
-		sinTheta = Math.sin(theta / 180 * Math.PI);
-		if (Math.abs(sinTheta) > 0.0001) {
+		// the scale only changes down the display so short horizontal text can be drawn in one go, otherwise draw each character
+		metrics = context.measureText(text);
+		height = metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent;
+		if (Math.abs(Math.sin(theta / 180 * Math.PI)) > 0.0001 || metrics.width * height * Math.abs(this.tiltScale) > 1) {
 			parts = Array.from(text);
 		}
 
 		for (i = 0; i < parts.length; i += 1) {
-			position = this.placeCoords([xOffset + (before === "" ? 0 : context.measureText(before).width), yOffset], labelX, labelY, theta, 0);
-			w = 1 - position[1] * this.tiltScale;
-			if (w >= this.tiltMinW) {
-				// lay the text on the grid
-				slope = position[0] * this.tiltScale / (w * w);
-				context.save();
-				context.transform(cosTheta / w + slope * sinTheta, sinTheta / (w * w), slope * cosTheta - sinTheta / w, cosTheta / (w * w),
-					position[0] / w + this.tiltHalfWidth, position[1] / w + this.tiltHalfHeight);
-				context.fillText(parts[i], 0, 0);
-				context.restore();
+			if (parts[i] !== " ") {
+				this.tiltText(context, parts[i], xOffset + (before === "" ? 0 : context.measureText(before).width), yOffset, labelX, labelY, theta);
 			}
 			before += parts[i];
+		}
+	};
+
+	// draw tilted text: perspective can't be applied to text so draw it in strips of rows, each with the position, scale and slope
+	// for the middle of the strip, that are thin enough for the largest error to be a fraction of a pixel
+	WaypointManager.prototype.tiltText = function(/** @type {CanvasRenderingContext2D} */ context, /** @type {string} */ text, /** @type {number} */ xOffset, /** @type {number} */ yOffset, /** @type {number} */ labelX, /** @type {number} */ labelY, /** @type {number} */ theta) {
+		var	/** @type {number} */ cosTheta = Math.cos(theta / 180 * Math.PI),
+			/** @type {number} */ sinTheta = Math.sin(theta / 180 * Math.PI),
+			/** @type {TextMetrics} */ metrics = context.measureText(text),
+			/** @type {number} */ left = xOffset - metrics.actualBoundingBoxLeft - 1,
+			/** @type {number} */ right = xOffset + metrics.actualBoundingBoxRight + 1,
+			/** @type {number} */ top = yOffset - metrics.actualBoundingBoxAscent - 1,
+			/** @type {number} */ bottom = yOffset + metrics.actualBoundingBoxDescent + 1,
+			/** @type {Array<number>} */ box = this.placeCoords([left, top, right, top, right, bottom, left, bottom], labelX, labelY, theta, 0),
+			/** @type {Array<number>} */ position = this.placeCoords([xOffset, yOffset], labelX, labelY, theta, 0),
+			/** @type {number} */ minX = Math.min(box[0], box[2], box[4], box[6]),
+			/** @type {number} */ maxX = Math.max(box[0], box[2], box[4], box[6]),
+			/** @type {number} */ minY = Math.max(Math.min(box[1], box[3], box[5], box[7]), -this.tiltHalfHeight),
+			/** @type {number} */ maxY = Math.min(Math.max(box[1], box[3], box[5], box[7]), this.tiltHalfHeight),
+			/** @type {number} */ x = (minX + maxX) / 2,
+			/** @type {number} */ y = 0,
+			/** @type {number} */ row = 0,
+			/** @type {number} */ lastRow = 0,
+			/** @type {number} */ rows = 0,
+			/** @type {number} */ middle = 0,
+			/** @type {number} */ scale = 0,
+			/** @type {number} */ slope = 0,
+
+			// rows for the error at the sides of the text
+			/** @type {number} */ sideRows = 2 * ViewConstants.tiltTextError / ((maxX - minX) / 2 * Math.abs(this.tiltScale)),
+
+			// smallest and largest w for the text
+			/** @type {number} */ minW = 1 - minY * this.tiltScale,
+			/** @type {number} */ maxW = 1 - maxY * this.tiltScale;
+
+		// check the text is on the display
+		if (minY >= maxY || (minW < this.tiltMinW && maxW < this.tiltMinW)) {
+			return;
+		}
+
+		// get the display rows containing the text
+		row = Math.floor(Math.max(0, minW < this.tiltMinW ? 0 : minY / minW + this.tiltHalfHeight));
+		lastRow = Math.ceil(Math.min(2 * this.tiltHalfHeight, maxW < this.tiltMinW ? 2 * this.tiltHalfHeight : maxY / maxW + this.tiltHalfHeight));
+
+		while (row < lastRow) {
+			// get the number of rows in this strip using the scale at the top
+			scale = Math.max(0, 1 + (row - this.tiltHalfHeight) * this.tiltScale);
+			rows = Math.floor(Math.min(sideRows, 2 * Math.sqrt(ViewConstants.tiltTextError * scale / Math.abs(this.tiltScale))));
+			rows = Math.min(Math.max(1, rows), lastRow - row);
+
+			// get the scale at the middle
+			middle = row + rows / 2 - this.tiltHalfHeight;
+			scale = 1 + middle * this.tiltScale;
+
+			// check the text is on the display in these rows
+			if (scale > 0 && minX * scale < this.tiltHalfWidth && maxX * scale > -this.tiltHalfWidth) {
+				y = middle / scale;
+				slope = x * this.tiltScale * scale * scale;
+				context.save();
+				context.beginPath();
+				context.rect(0, row, 2 * this.tiltHalfWidth, rows);
+				context.clip();
+				context.transform(cosTheta * scale + slope * sinTheta, sinTheta * scale * scale, slope * cosTheta - sinTheta * scale, cosTheta * scale * scale,
+					position[0] * scale + slope * (position[1] - y) + this.tiltHalfWidth, middle + (position[1] - y) * scale * scale + this.tiltHalfHeight);
+				context.fillText(text, 0, 0);
+				context.restore();
+			}
+			row += rows;
 		}
 	};
 

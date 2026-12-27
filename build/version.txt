@@ -1,3 +1,6 @@
+Build 1403
+- fixed large labels being skewed when the camera is tilted
+
 Build 1402
 - pinch zoom on touch devices is now centred on the point between the two touches, and moving both touches moves the pattern
 - fixed mouse wheel zoom moving the cell under the mouse when the camera is tilted
