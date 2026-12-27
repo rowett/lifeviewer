@@ -1075,8 +1075,8 @@ This file is part of LifeViewer
 			}
 		};
 
-		// major grid lines are not drawn on hexagonal or triangular grids or with an interval of 0
-		if (engine.isHex || engine.isTriangular) {
+		// major grid lines are not drawn on hexagonal grids or with an interval of 0
+		if (engine.isHex) {
 			remove(ViewConstants.customThemeGridMajor, "not valid for this rule");
 
 			// the interval would create a custom theme with no effect

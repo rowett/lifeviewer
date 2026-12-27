@@ -950,7 +950,7 @@ This file is part of LifeViewer
 		y = this.renderHelpLine(view, view.controlKeyText + " Q", "toggle cell anti-aliasing", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, view.altKeyText + " B", "toggle cell borders", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "X", "toggle gridlines", ctx, x, y, height, helpLine);
-		if (view.engine.gridLineMajor > 0) {
+		if (view.engine.gridLineMajor > 0 && !view.engine.isHex) {
 			y = this.renderHelpLine(view, "Shift X", "toggle major gridlines", ctx, x, y, height, helpLine);
 		}
 		y = this.renderHelpLine(view, view.controlKeyText + " G", "toggle auto gridlines", ctx, x, y, height, helpLine);
@@ -1808,7 +1808,8 @@ This file is part of LifeViewer
 			case view.manager.weightedHROT:
 				value = view.engine.HROT.yrange * 2 + 1;
 				for (i = 0; i < value; i += 1) {
-					if (view.engine.HROT.customNeighbourhood.length > value * value) {
+					// (ignoring any state weights, which follow a comma)
+					if (view.engine.HROT.customNeighbourhood.split(",")[0].length > value * value) {
 						itemName = " " + view.engine.HROT.customNeighbourhood.substring(i * value * 2, (i + 1) * value * 2);
 					} else {
 						itemName = " " + view.engine.HROT.customNeighbourhood.substring(i * value, (i + 1) * value);
@@ -2431,8 +2432,8 @@ This file is part of LifeViewer
 			y = this.renderHelpLine(view, "Line Color", this.rgbString(view.engine.gridLineRaw >> 16, (view.engine.gridLineRaw >> 8) & 255, view.engine.gridLineRaw & 255), ctx, x, y, height, helpLine);
 		}
 
-		// grid line major interval (only display for square grid)
-		if (!(view.engine.isHex || view.engine.isTriangular)) {
+		// grid line major interval (not used for hexagonal grid)
+		if (!view.engine.isHex) {
 			// display grid line major colour if not disabled
 			if (view.engine.gridLineMajor > 0) {
 				this.renderColourBox(view, view.engine.gridLineBoldRaw >> 16, (view.engine.gridLineBoldRaw >> 8) & 255, view.engine.gridLineBoldRaw & 255, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
@@ -2853,7 +2854,7 @@ This file is part of LifeViewer
 		y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "", "Grid:", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "GRID", "grid line colour", ctx, x, y, height, helpLine);
-		if (!(view.engine.isHex || view.engine.isTriangular)) {
+		if (!view.engine.isHex) {
 			y = this.renderHelpLine(view, "GRIDMAJOR", "major grid line colour and interval", ctx, x, y, height, helpLine);
 		}
 		y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
@@ -2923,13 +2924,13 @@ This file is part of LifeViewer
 				y = this.renderHelpLine(view, "GRID", this.rgbString(theme.gridColour >> 16, (theme.gridColour >> 8) & 255, theme.gridColour & 255), ctx, x, y, height, helpLine);
 
 				// major grid line colour
-				if (theme.gridMajor > 0 && !(view.engine.isHex || view.engine.isTriangular)) {
+				if (theme.gridMajor > 0 && !view.engine.isHex) {
 					this.renderColourBox(view, theme.gridMajorColour >> 16, (theme.gridMajorColour >> 8) & 255, theme.gridMajorColour & 255, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
 					y = this.renderHelpLine(view, "GRIDMAJOR", this.rgbString(theme.gridMajorColour >> 16, (theme.gridMajorColour >> 8) & 255, theme.gridMajorColour & 255), ctx, x, y, height, helpLine);
 				}
 
 				// major grid line interval
-				if (!(view.engine.isHex || view.engine.isTriangular)) {
+				if (!view.engine.isHex) {
 					if (view.engine.isMargolus && theme.gridMajor > 0) {
 						y = this.renderHelpLine(view, "GRIDMAJOR", 2, ctx, x, y, height, helpLine);
 					} else {

@@ -686,6 +686,7 @@ This file is part of LifeViewer
 		/** @type {number} */ this.ruleTableCompressedRules = 0;
 		/** @type {number} */ this.ruleTableNeighbourhood = 0;
 		/** @type {number} */ this.ruleTableDups = 0;
+		// (also used for weighted HROT rules where cells are born from the weights of dead cells)
 		/** @type {boolean} */ this.ruleTableB0 = false;
 
 		// identify lists
@@ -926,6 +927,10 @@ This file is part of LifeViewer
 
 		// history bounding box
 		/** @type {BoundingBox} */ this.historyBox = null;
+
+		// left and right extent of cells that have been alive on hexagonal grids (x - y / 2) for HISTORYFIT
+		/** @type {number} */ this.hexHistoryLeft = 1000000;
+		/** @type {number} */ this.hexHistoryRight = -1000000;
 
 		// area processed by the PCA iterator in the last generation
 		/** @type {BoundingBox} */ this.pcaDoneBox = new BoundingBox(0, 0, 0, 0);
@@ -8075,7 +8080,70 @@ This file is part of LifeViewer
 			if (j > 0) {
 				this.drawTriangleCells(false, false, false);
 			}
+
+			// draw major grid lines if enabled
+			if (this.gridLineMajor > 0 && this.gridLineMajorEnabled) {
+				this.drawTriangleMajorGridLines();
+			}
 		}
+	};
+
+	// draw major grid lines on a triangular grid
+	// every edge is on one of three sets of parallel lines so a line in each set is major every interval, giving large
+	// triangles with sides the interval long and with a corner at the top left of the cell at the origin
+	Life.prototype.drawTriangleMajorGridLines = function() {
+		var	/** @type {CanvasRenderingContext2D} */ context = this.context,
+			/** @const {number} */ n = this.gridLineMajor,
+			/** @const {number} */ xzoom = this.zoom * this.originZ,
+			/** @const {number} */ yzoom = this.getYZoom(this.zoom) * this.originZ,
+			/** @const {number} */ xOff = this.displayWidth / 2 - (this.xOff + this.originX) * xzoom,
+			/** @const {number} */ yOff = this.displayHeight / 2 - (this.yOff + this.originY) * yzoom,
+			/** @const {number} */ originY = this.view.getGollyOrigin(false),
+			/** @type {number} */ originX = this.view.getGollyOrigin(true),
+			/** @const {number} */ leftX = Math.floor(-xOff / xzoom) - 2,
+			/** @const {number} */ rightX = Math.ceil((this.displayWidth - xOff) / xzoom) + 2,
+			/** @const {number} */ bottomY = Math.floor(-yOff / yzoom) - 1,
+			/** @const {number} */ topY = Math.ceil((this.displayHeight - yOff) / yzoom) + 1,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0,
+			/** @type {number} */ x0 = 0,
+			/** @type {number} */ x1 = 0,
+			/** @type {number} */ x2 = 0,
+			/** @type {number} */ y0 = 0,
+			/** @type {number} */ y1 = 0;
+
+		// corners are at (x + 0.5, y) where x + y is odd
+		if (((originX + originY) & 1) === 0) {
+			originX -= 1;
+		}
+
+		context.strokeStyle = "rgb(" + (this.gridLineBoldRaw >> 16) + "," + ((this.gridLineBoldRaw >> 8) & 255) + "," + (this.gridLineBoldRaw & 255) + ")";
+		context.lineWidth = 1;
+		context.beginPath();
+
+		// each edge belongs to one triangle that points down the grid
+		for (y = bottomY; y <= topY; y += 1) {
+			y0 = (y * yzoom + yOff) | 0;
+			y1 = ((y + 1) * yzoom + yOff) | 0;
+			for (x = leftX + ((leftX + y) & 1); x <= rightX; x += 2) {
+				x0 = ((x - 0.5) * xzoom + xOff) | 0;
+				x1 = ((x + 0.5) * xzoom + xOff) | 0;
+				x2 = ((x + 1.5) * xzoom + xOff) | 0;
+				if ((y - originY) % n === 0) {
+					context.moveTo(x0, y0);
+					context.lineTo(x2, y0);
+				}
+				if ((x - 1 - y - (originX - originY)) % (n + n) === 0) {
+					context.moveTo(x0, y0);
+					context.lineTo(x1, y1);
+				}
+				if ((x + 1 + y - (originX + originY)) % (n + n) === 0) {
+					context.moveTo(x2, y0);
+					context.lineTo(x1, y1);
+				}
+			}
+		}
+		context.stroke();
 	};
 
 	// check whether a cell colour string is the background colour (cells use #rrggbb and the boundary uses rgb(r,g,b))
@@ -8225,7 +8293,7 @@ This file is part of LifeViewer
 			/** @type {number} */ m = 0,
 			/** @type {number} */ cx = 0,
 			/** @type {number} */ cy = 0,
-			/** @const {number} */ w2 = this.width / 2 - ViewConstants.sqrt3 / 4,
+			/** @const {number} */ w2 = this.width / 2 - ViewConstants.hexOffsetX,
 			/** @const {number} */ h2 = this.height / 2,
 			/** @const {number} */ pi3 = Math.PI / 3,
 			/** @const {number} */ radius = 1 / ViewConstants.sqrt3,
@@ -8290,7 +8358,7 @@ This file is part of LifeViewer
 		k = pi3 / 2;
 		for (j = 0; j <= 5; j += 1) {
 			xa[j] = Math.cos(k) * radius;
-			ya[j] = Math.sin(k) * radius * 1.16;
+			ya[j] = Math.sin(k) * radius * ViewConstants.hexPointScale;
 			k += pi3;
 		}
 		xa0 = xa[0];
@@ -8381,7 +8449,7 @@ This file is part of LifeViewer
 			/** @type {number} */ k = 0,
 			/** @type {number} */ cx = 0,
 			/** @type {number} */ cy = 0,
-			/** @const {number} */ w2 = this.width / 2 - ViewConstants.sqrt3 / 4,
+			/** @const {number} */ w2 = this.width / 2 - ViewConstants.hexOffsetX,
 			/** @const {number} */ h2 = this.height / 2,
 			/** @const {number} */ pi3 = Math.PI / 3,
 			/** @const {number} */ radius = 1 / ViewConstants.sqrt3,
@@ -8446,7 +8514,7 @@ This file is part of LifeViewer
 		k = pi3 / 2;
 		for (j = 0; j <= 5; j += 1) {
 			xa[j] = Math.cos(k) * radius;
-			ya[j] = Math.sin(k) * radius * 1.16;
+			ya[j] = Math.sin(k) * radius * ViewConstants.hexPointScale;
 			k += pi3;
 		}
 		xa0 = xa[0];
@@ -8555,7 +8623,7 @@ This file is part of LifeViewer
 			/** @type {number} */ k = 0,
 			/** @type {number} */ cx = 0,
 			/** @type {number} */ cy = 0,
-			/** @const {number} */ w2 = this.width / 2 - ViewConstants.sqrt3 / 4,
+			/** @const {number} */ w2 = this.width / 2 - ViewConstants.hexOffsetX,
 			/** @const {number} */ h2 = this.height / 2,
 			/** @const {number} */ pi3 = Math.PI / 3,
 			/** @const {number} */ radius = 1 / ViewConstants.sqrt3,
@@ -8640,7 +8708,7 @@ This file is part of LifeViewer
 		k = pi3 / 2;
 		for (j = 0; j <= 5; j += 1) {
 			xa[j] = Math.cos(k) * radius;
-			ya[j] = Math.sin(k) * radius * 1.16;
+			ya[j] = Math.sin(k) * radius * ViewConstants.hexPointScale;
 			k += pi3;
 		}
 		xa0 = xa[0];
@@ -8924,6 +8992,12 @@ This file is part of LifeViewer
 			/** @type {number} */ target = 0,
 			/** @type {number} */ batch = 12,
 			/** @type {number} */ state = 0,
+			/** @type {number} */ left = 0,
+			/** @type {number} */ right = 0,
+			/** @type {number} */ middle = 0,
+
+			// half the vertical size of a one pixel wide sloping line
+			/** @const {number} */ overlap = 1 / ViewConstants.sqrt3,
 			/** @type {number} */ lastState = -1,
 
 			// when stars are on cells in the background colour are not filled so the stars show, as for square cells
@@ -8995,10 +9069,6 @@ This file is part of LifeViewer
 						// leave the background showing
 						visible = true;
 					} else if (filled) {
-						// draw border if required
-						if (borderWhenFilled) {
-							context.stroke();
-						}
 						// fill the cells
 						context.fill();
 					} else {
@@ -9012,11 +9082,24 @@ This file is part of LifeViewer
 					if (!drawingSelection) {
 						context.fillStyle = this.cellColourStrings[state];
 						visible = !(seeThrough && this.isBackgroundString(this.cellColourStrings[state]));
-						if (borderWhenFilled) {
-							context.strokeStyle = this.cellColourStrings[state];
-						}
 					}
 				}
+			}
+
+			// when there are no borders or grid lines start and end each hexagon on the same pixels as rectangular cells (allowing for
+			// rounding in the coordinates), sharing corners with the cells next to it, and make it slightly taller to hide any gaps
+			if (borderWhenFilled) {
+				right = Math.ceil(x - 0.02);
+				middle = Math.ceil(cx2 + x - 0.02);
+				left = Math.ceil((coords[target - 8] - cx0) * xzoom + x - 0.02);
+				context.moveTo(right, (y | 0) + 0.5 + overlap);
+				context.lineTo(middle, ((cy2 + y) | 0) + 0.5 + overlap);
+				context.lineTo(left, (((coords[target - 7] - cy0) * yzoom + y) | 0) + 0.5 + overlap);
+				context.lineTo(left, (((coords[target - 5] - cy0) * yzoom + y) | 0) + 0.5 - overlap);
+				context.lineTo(middle, (((coords[target - 3] - cy0) * yzoom + y) | 0) + 0.5 - overlap);
+				context.lineTo(right, (((coords[target - 1] - cy0) * yzoom + y) | 0) + 0.5 - overlap);
+				target += batch;
+				continue;
 			}
 
 			// draw hexagon
@@ -9034,10 +9117,6 @@ This file is part of LifeViewer
 			// leave the background showing
 			context.beginPath();
 		} else if (filled) {
-			// draw cell borders if required
-			if (borderWhenFilled) {
-				context.stroke();
-			}
 			// fill cells
 			context.fill();
 		} else {
@@ -11383,6 +11462,8 @@ This file is part of LifeViewer
 			this.historyBox.rightX += xOffset;
 			this.historyBox.topY += yOffset;
 			this.historyBox.bottomY += yOffset;
+			this.hexHistoryLeft += xOffset - yOffset / 2;
+			this.hexHistoryRight += xOffset - yOffset / 2;
 
 			// update identify positions
 			if (this.oscLength > 0) {
@@ -13207,11 +13288,12 @@ This file is part of LifeViewer
 
 		// create bounded grid border colour
 		if (this.boundedGridType !== -1) {
+			// (not darkened when there are layers since the border is only drawn on the bottom layer)
 			i = this.boundedBorderColour;
 			if (this.littleEndian) {
-				pixelColours[i] = (alpha << 24) | ((blueChannel[i] * brightness) << 16) | ((greenChannel[i] * brightness) << 8) | (redChannel[i] * brightness);
+				pixelColours[i] = (alpha << 24) | ((blueChannel[i]) << 16) | ((greenChannel[i]) << 8) | (redChannel[i]);
 			} else {
-				pixelColours[i] = ((redChannel[i] * brightness) << 24) | ((greenChannel[i] * brightness) << 16) | ((blueChannel[i] * brightness) << 8) | alpha;
+				pixelColours[i] = ((redChannel[i]) << 24) | ((greenChannel[i]) << 16) | ((blueChannel[i]) << 8) | alpha;
 			}
 			if (needStrings) {
 				colourStrings[i] = "#" + (0x1000000 + ((redChannel[i] << 16) + (greenChannel[i] << 8) + blueChannel[i])).toString(16).substring(1);
@@ -13262,11 +13344,12 @@ This file is part of LifeViewer
 
 		// create bounded grid border colour
 		if (this.boundedGridType !== -1) {
+			// (not darkened when there are layers since the border is only drawn on the bottom layer)
 			i = this.boundedBorderColour;
 			if (this.littleEndian) {
-				pixelColours[i] = (alpha << 24) | ((blueChannel[i] * brightness) << 16) | ((greenChannel[i] * brightness) << 8) | (redChannel[i] * brightness);
+				pixelColours[i] = (alpha << 24) | ((blueChannel[i]) << 16) | ((greenChannel[i]) << 8) | (redChannel[i]);
 			} else {
-				pixelColours[i] = ((redChannel[i] * brightness) << 24) | ((greenChannel[i] * brightness) << 16) | ((blueChannel[i] * brightness) << 8) | alpha;
+				pixelColours[i] = ((redChannel[i]) << 24) | ((greenChannel[i]) << 16) | ((blueChannel[i]) << 8) | alpha;
 			}
 			if (needStrings) {
 				colourStrings[i] = "#" + (0x1000000 + ((redChannel[i] << 16) + (greenChannel[i] << 8) + blueChannel[i])).toString(16).substring(1);
@@ -13540,11 +13623,12 @@ This file is part of LifeViewer
 
 		// create bounded grid border colour
 		if (this.boundedGridType !== -1) {
+			// (not darkened when there are layers since the border is only drawn on the bottom layer)
 			i = this.boundedBorderColour;
 			if (this.littleEndian) {
-				pixelColours[i] = (alpha << 24) | ((blueChannel[i] * brightness) << 16) | ((greenChannel[i] * brightness) << 8) | (redChannel[i] * brightness);
+				pixelColours[i] = (alpha << 24) | ((blueChannel[i]) << 16) | ((greenChannel[i]) << 8) | (redChannel[i]);
 			} else {
-				pixelColours[i] = ((redChannel[i] * brightness) << 24) | ((greenChannel[i] * brightness) << 16) | ((blueChannel[i] * brightness) << 8) | alpha;
+				pixelColours[i] = ((redChannel[i]) << 24) | ((greenChannel[i]) << 16) | ((blueChannel[i]) << 8) | alpha;
 			}
 			if (needStrings) {
 				colourStrings[i] = "#" + (0x1000000 + ((redChannel[i] << 16) + (greenChannel[i] << 8) + blueChannel[i])).toString(16).substring(1);
@@ -21662,6 +21746,7 @@ This file is part of LifeViewer
 	Life.prototype.processNextGen = function(/** @type {boolean} */ noHistory) {
 		var	/** @type {BoundingBox} */ zoomBox = this.zoomBox,
 			/** @type {BoundingBox} */ historyBox = this.historyBox,
+			/** @type {BoundingBox} */ HROTBox = this.HROTBox,
 			/** @type {BoundingBox} */ identifyHistoryBox = this.identifyHistoryBox,
 			/** @type {number} */ boundarySize = 16,
 			/** @type {number} */ currentPop = 0,
@@ -21708,6 +21793,14 @@ This file is part of LifeViewer
 				this.nextGenerationPCATile();
 			} else {
 				if (this.isHROT) {
+					// if cells are born from the weights of dead cells then every cell in the bounded grid needs to be processed
+					if (this.ruleTableB0) {
+						zoomBox.leftX = Math.round((this.width - this.boundedGridWidth) / 2);
+						zoomBox.rightX = zoomBox.leftX + this.boundedGridWidth - 1;
+						zoomBox.bottomY = Math.round((this.height - this.boundedGridHeight) / 2);
+						zoomBox.topY = zoomBox.bottomY + this.boundedGridHeight - 1;
+					}
+
 					// save the bounding box since cells outside it at the grid boundary are not updated by the iterator
 					bottomY = zoomBox.bottomY;
 					leftX = zoomBox.leftX;
@@ -21875,7 +21968,18 @@ This file is part of LifeViewer
 
 				// clear grid boundary
 				if (this.isHROT) {
-					this.clearHRBoundary(this.HROT.xrange * 2 + 1, boundarySize + 1);
+					// only if there are live or dying cells near the boundary, since the bounding box can also include history
+					// cells and the number of history states must not change how the pattern evolves
+					if (HROTBox.leftX < boundarySize || HROTBox.rightX >= (this.maxGridSize - boundarySize) || HROTBox.bottomY < boundarySize || HROTBox.topY >= (this.maxGridSize - boundarySize)) {
+						this.clearHRBoundary(this.HROT.xrange * 2 + 1, boundarySize + 1);
+					} else {
+						// only history cells so keep the bounding box away from the boundary (updateHRBoundaryHistory updates them)
+						zoomBox.leftX = Math.max(zoomBox.leftX, boundarySize);
+						zoomBox.bottomY = Math.max(zoomBox.bottomY, boundarySize);
+						zoomBox.rightX = Math.min(zoomBox.rightX, this.width - boundarySize - 1);
+						zoomBox.topY = Math.min(zoomBox.topY, this.height - boundarySize - 1);
+						this.HRBoundaryHistory = 256;
+					}
 				} else {
 					if (this.isRuleTree || this.isPCA) {
 						this.clearRTBoundary();
@@ -22278,6 +22382,53 @@ This file is part of LifeViewer
 		historyBox.rightX = zoomBox.rightX;
 		historyBox.topY = zoomBox.topY;
 		historyBox.bottomY = zoomBox.bottomY;
+
+		this.resetHexHistory();
+	};
+
+	// reset the extent of the cells that have been alive on hexagonal grids
+	Life.prototype.resetHexHistory = function() {
+		this.hexHistoryLeft = 1000000;
+		this.hexHistoryRight = -1000000;
+	};
+
+	// update the extent of the cells that have been alive on hexagonal grids
+	Life.prototype.updateHexHistory = function() {
+		var	/** @type {Array<Uint8Array>} */ colourGrid = this.colourGrid,
+			/** @type {Uint8Array} */ colourRow = null,
+			/** @type {number} */ leftX = this.zoomBox.leftX,
+			/** @type {number} */ rightX = this.zoomBox.rightX,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0,
+			/** @type {number} */ last = 0;
+
+		// swap grids every generation
+		if ((this.isPCA || this.isRuleTree || this.isSuper || this.isExtended) && (this.counter & 1) !== 0) {
+			colourGrid = this.nextColourGrid;
+		}
+
+		// only cells outside the current extent need to be checked
+		for (y = this.zoomBox.bottomY; y <= this.zoomBox.topY; y += 1) {
+			colourRow = colourGrid[y];
+			x = leftX;
+			last = Math.min(rightX, Math.ceil(this.hexHistoryLeft + y / 2) - 1);
+			while (x <= last) {
+				if (colourRow[x] !== 0) {
+					this.hexHistoryLeft = x - y / 2;
+					last = x;
+				}
+				x += 1;
+			}
+			x = rightX;
+			last = Math.max(leftX, Math.floor(this.hexHistoryRight + y / 2) + 1);
+			while (x >= last) {
+				if (colourRow[x] !== 0) {
+					this.hexHistoryRight = x - y / 2;
+					last = x;
+				}
+				x -= 1;
+			}
+		}
 	};
 
 	// state 6 mask pre function
@@ -50697,9 +50848,9 @@ This file is part of LifeViewer
 					leftX |= 0;
 					rightX |= 0;
 
-					// draw the bounded grid border
+					// draw the bounded grid border (always as the maximum state so it is included in the size below)
 					if (this.boundedGridType !== -1) {
-						this.drawBoundedGridBorder(colourGrid, this.boundedBorderColour);
+						this.drawBoundedGridBorder(colourGrid, 255);
 					}
 
 					// find the pattern on the grid
@@ -50749,6 +50900,12 @@ This file is part of LifeViewer
 					// clear the bounded grid border
 					if (this.boundedGridType !== -1) {
 						this.drawBoundedGridBorder(colourGrid, 0);
+					}
+
+					// include cells that were alive earlier since themes with no history do not keep them in the grid
+					if (historyFit) {
+						minX = Math.min(minX, this.hexHistoryLeft);
+						maxX = Math.max(maxX, this.hexHistoryRight);
 					}
 
 					leftX = minX;
@@ -51630,7 +51787,8 @@ This file is part of LifeViewer
 			/** @type {number} */ rightX = w,
 			/** @type {number} */ bottomY = 0,
 			/** @type {number} */ topY = h,
-			/** @type {boolean} */ drawMajor = (this.gridLineMajor > 0 && this.gridLineMajorEnabled),
+			// (major lines on a triangular grid can only be drawn with triangles)
+			/** @type {boolean} */ drawMajor = (this.gridLineMajor > 0 && this.gridLineMajorEnabled && !this.isTriangular),
 			/** @type {number} */ odd = (this.counter & 1),
 			/** @type {number} */ extend = Math.abs(w - h),
 

@@ -228,6 +228,13 @@ This file is part of LifeViewer
 		// square root of 3 used for triangular grid
 		/** @const {number} */ sqrt3 : Math.sqrt(3),
 
+		// scale for the height of hexagons
+		/** @const {number} */ hexPointScale : 1.16,
+
+		// horizontal offset of hexagons from the cell position so the edges match rectangular cells: a quarter of a cell plus half of the
+		// height of the first corner (since columns slant by half a cell for each row)
+		/** @const {number} */ hexOffsetX : 0.25 + 1.16 / (4 * Math.sqrt(3)),
+
 		// triangular y zoom factor
 		/** @const {number} */ triangularYFactor : Math.sqrt(3),
 
@@ -355,7 +362,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1400,
+		/** @const {number} */ versionBuild : 1401,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -8311,7 +8318,7 @@ This file is part of LifeViewer
 		this.themeButton.locked = this.multiStateView || this.engine.isNone || this.engine.isRuleTree || this.engine.isSuper || this.engine.isExtended;
 
 		// lock major button if hex or triangular grid
-		this.majorButton.locked = this.engine.isHex || this.engine.isTriangular || this.engine.gridLineMajor === 0;
+		this.majorButton.locked = this.engine.isHex || this.engine.gridLineMajor === 0;
 
 		// lock hex cell button if not in hex mode
 		this.hexCellButton.locked = !(this.engine.isHex || this.engine.isTriangular);
@@ -8720,6 +8727,11 @@ This file is part of LifeViewer
 		// compute next generation
 		this.engine.nextGeneration(this.noHistory);
 		this.engine.convertToPensTile();
+
+		// remember which cells have been alive for HISTORYFIT
+		if (this.historyFit && this.engine.isHex && this.engine.boundedGridType === -1) {
+			this.engine.updateHexHistory();
+		}
 
 		// save snapshot if needed
 		this.engine.saveSnapshotIfNeeded(this);
@@ -22425,6 +22437,12 @@ This file is part of LifeViewer
 			pattern = null;
 		}
 
+		// check for weighted HROT rules where cells are born from the weights of dead cells
+		if (pattern && pattern.isHROT && pattern.weightedB0 && (pattern.gridType === -1 || pattern.gridWidth === 0 || pattern.gridHeight === 0)) {
+			me.manager.failureReason = "HROT births from dead cell weights (B0) only valid with finite grid";
+			pattern = null;
+		}
+
 		// check if the pattern was created successfully
 		if (pattern) {
 			// copy the generation offset
@@ -22545,6 +22563,8 @@ This file is part of LifeViewer
 			// check if the rule is HROT
 			me.engine.isHROT = pattern.isHROT;
 			if (pattern.isHROT) {
+				// cells born from the weights of dead cells bring an empty grid back to life
+				me.engine.ruleTableB0 = pattern.weightedB0;
 				me.engine.HROT.births = pattern.birthHROT;
 				me.engine.HROT.survivals = pattern.survivalHROT;
 				me.engine.HROT.comboList = /** @type {Uint8Array} */ (me.engine.allocator.allocate(Type.Uint8, pattern.survivalHROT.length, "HROT.comboList", Controller.useWASM));
@@ -23328,6 +23348,8 @@ This file is part of LifeViewer
 			me.engine.historyBox.rightX += xOffset;
 			me.engine.historyBox.topY += yOffset;
 			me.engine.historyBox.bottomY += yOffset;
+			me.engine.hexHistoryLeft += xOffset - yOffset / 2;
+			me.engine.hexHistoryRight += xOffset - yOffset / 2;
 
 			// update identify positions
 			if (me.engine.oscLength > 0) {
@@ -23724,9 +23746,8 @@ This file is part of LifeViewer
 		}
 
 		// set the major gridlines UI control
-		if (me.engine.isHex || me.engine.isTriangular) {
+		if (me.engine.isHex) {
 			me.engine.gridLineMajorEnabled = false;
-
 		}
 		if (me.engine.gridLineMajor === 0) {
 			me.majorButton.current = [false];
@@ -24453,23 +24474,21 @@ This file is part of LifeViewer
 		// ensure popup is within the browser window
 		popup.resizeWindow(popup);
 
-		// scale the elements
-		if (view.viewMenu.yScale !== 1) {
-			itemHeight = (itemHeight * view.viewMenu.yScale) | 0;
-			itemFontSize = (itemFontSize * view.viewMenu.yScale) | 0;
-			view.anchorItem.style.height = itemHeight + "px";
-			view.anchorItem.style.fontSize = itemFontSize + "px";
-			view.hiddenItem.style.height = itemHeight + "px";
-			view.hiddenItem.style.fontSize = itemFontSize + "px";
-			view.fullScreenItem.style.height = itemHeight + "px";
-			view.fullScreenItem.style.fontSize = itemFontSize + "px";
-			view.hiddenItem2.style.height = itemHeight + "px";
-			view.hiddenItem2.style.fontSize = itemFontSize + "px";
-			view.centerDivItem.style.height = itemHeight + "px";
-			view.centerDivItem.style.fontSize = itemFontSize + "px";
-			view.innerDivItem.style.height = itemHeight + "px";
-			view.innerDivItem.style.lineHeight = itemHeight + "px";
-		}
+		// scale the elements (always, since the last pattern may have used a different scale)
+		itemHeight = (itemHeight * view.viewMenu.yScale) | 0;
+		itemFontSize = (itemFontSize * view.viewMenu.yScale) | 0;
+		view.anchorItem.style.height = itemHeight + "px";
+		view.anchorItem.style.fontSize = itemFontSize + "px";
+		view.hiddenItem.style.height = itemHeight + "px";
+		view.hiddenItem.style.fontSize = itemFontSize + "px";
+		view.fullScreenItem.style.height = itemHeight + "px";
+		view.fullScreenItem.style.fontSize = itemFontSize + "px";
+		view.hiddenItem2.style.height = itemHeight + "px";
+		view.hiddenItem2.style.fontSize = itemFontSize + "px";
+		view.centerDivItem.style.height = itemHeight + "px";
+		view.centerDivItem.style.fontSize = itemFontSize + "px";
+		view.innerDivItem.style.height = itemHeight + "px";
+		view.innerDivItem.style.lineHeight = itemHeight + "px";
 
 		// give focus to the popup window and then remove it (so any thumblaunch doesn't retain focus)
 		view.mainContext.canvas.focus();

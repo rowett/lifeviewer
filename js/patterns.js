@@ -1024,6 +1024,9 @@ This file is part of LifeViewer
 		// HROT weighted states
 		/** @type {Array<number>} */ this.weightedStates = null;
 
+		// whether cells are born from the weights of dead cells
+		/** @type {boolean} */ this.weightedB0 = false;
+
 		// width of grid
 		/** @type {number} */ this.width = 0;
 
@@ -1186,6 +1189,7 @@ This file is part of LifeViewer
 		this.numStates = source.numStates;
 		this.customGridType = source.customGridType;
 		this.customNeighbourCount = source.customNeighbourCount;
+		this.weightedB0 = source.weightedB0;
 		this.customNeighbourhood = source.customNeighbourhood;
 
 		// copy arrays
@@ -5411,7 +5415,7 @@ This file is part of LifeViewer
 						this.failureReason = pattern.isSameFamilyAs(firstPattern);
 						if (this.failureReason === "") {
 							// check for B0 in either rule
-							if ((pattern.isHROT && ((pattern.birthHROT[0] !== 0) || (firstPattern.birthHROT[0] !== 0))) || (!pattern.isTriangular && (this.ruleArray[0] || this.ruleAltArray[0])) || (pattern.isTriangular && ((pattern.birthTriMask & 1) !== 0) || ((firstPattern.birthTriMask & 1) !== 0))) {
+							if ((pattern.isHROT && ((pattern.birthHROT[0] !== 0) || (firstPattern.birthHROT[0] !== 0) || pattern.weightedB0 || firstPattern.weightedB0)) || (!pattern.isTriangular && (this.ruleArray[0] || this.ruleAltArray[0])) || (pattern.isTriangular && ((pattern.birthTriMask & 1) !== 0) || ((firstPattern.birthTriMask & 1) !== 0))) {
 								this.failureReason = "Alternate not supported with B0";
 								if (pattern.isHROT) {
 									pattern.ruleName = firstPattern.originalRuleName;
@@ -5952,7 +5956,10 @@ This file is part of LifeViewer
 						valid = false;
 						// check for LTL or HROT rule
 						if (rule[0] === "r" || ((rule[0] >= "1" && rule[0] <= "9") && rule.indexOf(",") !== -1)) {
-							if (rule[0] === "r") {
+							// only the hexadecimal HROT format uses G for the number of states
+							if (pattern.multiNumStates !== -1 && (rule[0] !== "r" || rule.indexOf(",") !== -1 || rule.indexOf(".") !== -1 || rule.indexOf("t") !== -1)) {
+								this.failureReason = "G" + pattern.multiNumStates + " not valid with this rule format";
+							} else if (rule[0] === "r") {
 								// check for Wojtowicz format LTL
 								if (rule.indexOf(".") !== -1) {
 									valid = this.decodeLTLMC(pattern, rule);
@@ -6572,6 +6579,15 @@ This file is part of LifeViewer
 		if (valid && pattern.hasHROTB0() && (pattern.neighborhoodHROT === this.weightedHROT || pattern.neighborhoodHROT === this.gaussianHROT)) {
 			this.failureReason = "B0 currently not supported";
 			valid = false;
+		}
+
+		// check for weighted rules where dead cells have a weight and so are born when nothing near is alive (only valid on a finite grid)
+		pattern.weightedB0 = false;
+		if (valid && pattern.isHROT && pattern.neighborhoodHROT === this.weightedHROT && pattern.weightedStates && pattern.weightedStates.length > 0) {
+			for (i = 0, validIndex = 0; i < pattern.weightedNeighbourhood.length; i += 1) {
+				validIndex += pattern.weightedNeighbourhood[i] * pattern.weightedStates[0];
+			}
+			pattern.weightedB0 = (validIndex >= 0 && validIndex < pattern.birthHROT.length && pattern.birthHROT[validIndex] !== 0);
 		}
 
 		// if valid then create the rule

@@ -1,3 +1,15 @@
+Build 1401
+- GRIDMAJOR and COLOR GRIDMAJOR now work on triangular grids: major grid lines make triangles with sides the length of the interval
+- fixed HISTORYSTATES changing how HROT and Larger than Life patterns evolve at the edge of the maximum size grid
+- fixed default zoom for hexagonal bounded grids when the rule uses most of the available states
+- fixed hexagons being drawn on slightly different pixels to rectangular cells
+- fixed Bounded Grid border being darkened by Layers
+- fixed HISTORYFIT moving from side to side on hexagonal grids for Themes with no history
+- fixed the title bar of the popup window staying small after opening a pattern that was scaled to fit the display
+- HROT rules that specify the number of states with G as well as C (for example R4,C2,S23-41,B24-34G256) are now invalid (as Golly)
+- fixed weighted HROT rules where cells are born from the weights of dead cells (they now need a finite Bounded Grid, as RuleTable B0 rules)
+- fixed Help > Information neighbourhood for weighted HROT rules with state weights
+
 Build 1400
 - hexagonal cell period and cell frequency maps now draw hexagons in the same shape as hexagonal selections, and the cell frequency table counts the cells in the map
 - arrows, polygons and labels now follow the grid when the camera is tilted (and are not tilted when drawing, selecting or pasting)
