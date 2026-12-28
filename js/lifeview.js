@@ -372,7 +372,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1405,
+		/** @const {number} */ versionBuild : 1406,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -6651,9 +6651,10 @@ This file is part of LifeViewer
 		// use smaller items in small windows so they all fit above the controls at the bottom
 		size = this.displayHeight / this.viewMenu.yScale - 45 - (y - 48 + 45) - 20;
 		if (size < 360) {
-			iconSize = 32;
+			// leave room for the six toggle items
+			iconSize = Math.max(16, Math.min(32, Math.floor((size - 6 * 20) / 3)));
 		}
-		size = Math.max(20, Math.min(40, Math.floor((size - 3 * iconSize) / 6)));
+		size = Math.max(16, Math.min(40, Math.floor((size - 3 * iconSize) / 6)));
 		itemY = y - 48 + 45;
 
 		// identify display mode toggle
@@ -23574,7 +23575,8 @@ This file is part of LifeViewer
 		me.engine.setBoundedGridBorderCell();
 
 		// create the colour palette
-		if (me.engine.isNone || (!me.executable && me.engine.multiNumStates > 2)) {
+		me.engine.fixedStateColours = me.engine.isNone || (!me.executable && me.engine.multiNumStates > 2);
+		if (me.engine.fixedStateColours) {
 			me.engine.createMultiStateColours(me.colourList, me.customColours);
 		} else {
 			me.engine.createColours();
@@ -23636,6 +23638,7 @@ This file is part of LifeViewer
 			me.colourSetSize = me.colourList.length;
 
 			// create multi state colours
+			me.engine.fixedStateColours = true;
 			me.engine.createMultiStateColours(me.colourList, me.customColours);
 
 			// reset snapshot manager

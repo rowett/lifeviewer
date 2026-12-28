@@ -1,3 +1,14 @@
+Build 1406
+- Identify now displays hexagonal and triangular spaceship speeds using three axes, and the correct Direction and Slope
+- improved performance of drawing triangular cells, and of drawing hexagonal and triangular selections and pastes
+- triangular cell maps now have a wider border at the sides, matching bounded grids, with smooth corners
+- fixed bumpy edges on triangular cells
+- fixed faint lines on large hexagonal selections
+- fixed small gaps around selections and pastes
+- fixed cells drawn one pixel too far right or down at some zoom levels
+- fixed Help>Info>Cells listing the wrong color for some patterns with errors
+- fixed icons not fitting in the smaller Identify buttons in small windows and the page down button covering the settings button
+
 Build 1405
 - improved performance of HROT rules with von Neumann, circular, L2, hexagonal, custom, checkerboard, cross, saltire, star, hash, asterisk and tripod neighbourhoods with up to 255 cells (Standard)
 - improved performance of PCA rules

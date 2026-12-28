@@ -2274,10 +2274,15 @@ This file is part of LifeViewer
 		y = this.renderHelpLine(view, "Background", this.rgbString(view.engine.redChannel[0], view.engine.greenChannel[0], view.engine.blueChannel[0]), ctx, x, y, height, helpLine);
 
 		// check for none rule
-		// (patterns with errors are drawn with the colour for each state if there are more than two, otherwise like Life)
-		if (view.engine.isRuleTree || (view.engine.isNone && (view.failureReason === "" || view.engine.multiNumStates > 2))) {
-			for (i = 1; i < view.engine.multiNumStates; i += 1) {
-				j = i + (view.failureReason === "" ? 0 : view.historyStates);
+		// (patterns with errors can be drawn with a fixed colour for each state, otherwise they are drawn like Life)
+		if (view.engine.isRuleTree || (view.engine.isNone && (view.failureReason === "" || view.engine.fixedStateColours))) {
+			for (i = 1; i < Math.max(2, view.engine.multiNumStates); i += 1) {
+				if (view.failureReason === "") {
+					j = i;
+				} else {
+					// two state patterns use the alive state
+					j = (view.engine.multiNumStates > 2) ? i + view.historyStates : LifeConstants.aliveStart;
+				}
 				this.renderColourBox(view, view.engine.redChannel[j], view.engine.greenChannel[j], view.engine.blueChannel[j], ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
 				y = this.renderHelpLine(view, "State " + i, this.rgbString(view.engine.redChannel[j], view.engine.greenChannel[j], view.engine.blueChannel[j]), ctx, x, y, height, helpLine);
 			}

@@ -438,8 +438,11 @@ This file is part of LifeViewer
 	};
 
 	// draw icon
-	IconManager.prototype.draw = function(/** @type {Icon} */ icon, /** @type {number} */ x, /** @type {number} */ y, /** @type {boolean} */ locked) {
-		var	/** @type {ImageData} */ data = null,
+	IconManager.prototype.draw = function(/** @type {Icon} */ icon, /** @type {number} */ x, /** @type {number} */ y, /** @type {boolean} */ locked, /** @type {number} */ width, /** @type {number} */ height) {
+		var	// scale to use for the icon
+			/** @type {number} */ scale = this.scale,
+
+			/** @type {ImageData} */ data = null,
 			/** @type {Uint32Array} */ data32 = null,
 			/** @type {Uint32Array} */ dest32 = null,
 			/** @type {number} */ i = 0,
@@ -566,10 +569,16 @@ This file is part of LifeViewer
 			}
 
 			// draw the icon onto the canvas
-			if (this.scale !== 1) {
+			// (make it smaller and center it if the item is too small)
+			scale = Math.min(scale, width / icon.width, height / icon.height);
+			if (scale !== this.scale) {
+				x += (width - icon.width * scale) / 2;
+				y += (height - icon.height * scale) / 2;
+			}
+			if (scale !== 1) {
 				this.context.save();
 				this.context.translate(x, y);
-				this.context.scale(this.scale, this.scale);
+				this.context.scale(scale, scale);
 				this.context.imageSmoothingEnabled = true;
 				x = 0;
 				y = 0;
@@ -579,7 +588,7 @@ This file is part of LifeViewer
 			} else {
 				this.context.drawImage(this.convertedImage.canvas, icon.number * icon.width, 0, icon.width, icon.height, x, y, icon.width, icon.height);
 			}
-			if (this.scale !== 1) {
+			if (scale !== 1) {
 				this.context.restore();
 				this.context.imageSmoothingEnabled = false;
 			}
@@ -1778,13 +1787,13 @@ This file is part of LifeViewer
 		if (item.orientation === Menu.horizontal) {
 			for (i = 0; i < l; i += 1) {
 				if (item.icon[i]) {
-					this.iconManager.draw(item.icon[i], item.x + itemSize * i, item.y, this.locked || item.locked || item.itemLocked[i]);
+					this.iconManager.draw(item.icon[i], item.x + itemSize * i, item.y, this.locked || item.locked || item.itemLocked[i], itemSize, item.height);
 				}
 			}
 		} else {
 			for (i = 0; i < l; i += 1) {
 				if (item.icon[i]) {
-					this.iconManager.draw(item.icon[i], item.x, item.y + itemSize * i, this.locked || item.locked || item.itemLocked[i]);
+					this.iconManager.draw(item.icon[i], item.x, item.y + itemSize * i, this.locked || item.locked || item.itemLocked[i], item.width, itemSize);
 				}
 			}
 		}
@@ -1963,7 +1972,7 @@ This file is part of LifeViewer
 			if (item.icon) {
 				// draw the icon
 				this.context.globalAlpha = item.fgAlpha;
-				this.iconManager.draw(item.icon, item.x, item.y, this.locked || item.locked);
+				this.iconManager.draw(item.icon, item.x, item.y, this.locked || item.locked, item.width, item.height);
 			}
 		}
 
