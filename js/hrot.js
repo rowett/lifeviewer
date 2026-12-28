@@ -119,6 +119,22 @@ This file is part of LifeViewer
 
 		// random chance immunity (or -1 if not used)
 		/** @type {number} */ this.useRandomImmunities = -1;
+
+		// plan for counting neighbours 4 cells at a time: which different row of cells to use for each row of the neighbourhood,
+		// and how to create each different row (from another one, or -1 for none, by adding and subtracting cells)
+		/** @type {string} */ this.countPlanKey = "";
+		/** @type {boolean} */ this.countPlanValid = false;
+		/** @type {Array<number>} */ this.countPlanRows = [];
+		/** @type {Array<number>} */ this.countPlanBase = [];
+		/** @type {Array<Array<number>>} */ this.countPlanAdd = [];
+		/** @type {Array<Array<number>>} */ this.countPlanSubtract = [];
+
+		// rows used when counting neighbours 4 cells at a time
+		/** @type {number} */ this.countPad = 0;
+		/** @type {Uint32Array} */ this.countCells = null;
+		/** @type {Uint32Array} */ this.countSums = null;
+		/** @type {Array<Uint32Array>} */ this.countWindows = [];
+		/** @type {Uint8Array} */ this.countSlotUsed = new Uint8Array(0);
 	}
 
 	// set random seed
@@ -1225,6 +1241,392 @@ This file is part of LifeViewer
 		}
 	};
 
+	// get the cells in each row of an unweighted neighbourhood (as offsets from the middle)
+	/** @returns {Array<Array<number>>} */
+	HROT.prototype.getNeighbourhoodRows = function(/** @type {number} */ type, /** @type {number} */ xrange, /** @type {number} */ yrange) {
+		var	/** @type {Array<Array<number>>} */ rows = [],
+			/** @type {Array<number>} */ row = null,
+			/** @type {number} */ i = 0,
+			/** @type {number} */ j = 0,
+			/** @type {number} */ k = 0,
+			/** @type {number} */ start = 0,
+			/** @type {number} */ from = 0,
+			/** @type {number} */ to = 0,
+			/** @type {Int16Array} */ list = this.neighbourList;
+
+		for (j = -yrange; j <= yrange; j += 1) {
+			row = [];
+
+			// range of cells to add
+			from = 1;
+			to = 0;
+
+			switch (type) {
+				case this.manager.hexHROT:
+					from = (j < 0 ? -xrange : -xrange + j);
+					to = (j < 0 ? xrange + j : xrange);
+					break;
+
+				case this.manager.vonNeumannHROT:
+					to = yrange - Math.abs(j);
+					from = -to;
+					break;
+
+				case this.manager.saltireHROT:
+					row = (j === 0 ? [0] : [-j, j]);
+					break;
+
+				case this.manager.starHROT:
+					if (j === 0) {
+						from = -xrange;
+						to = xrange;
+					} else {
+						row = [-j, 0, j];
+					}
+					break;
+
+				case this.manager.crossHROT:
+					if (j === 0) {
+						from = -xrange;
+						to = xrange;
+					} else {
+						row = [0];
+					}
+					break;
+
+				case this.manager.hashHROT:
+					if (j === 1 || j === -1) {
+						from = -xrange;
+						to = xrange;
+					} else {
+						row = (j === 0 ? [-1, 0, 1] : [-1, 1]);
+					}
+					break;
+
+				case this.manager.asteriskHROT:
+					if (j === 0) {
+						from = -xrange;
+						to = xrange;
+					} else {
+						row = [0, j];
+					}
+					break;
+
+				case this.manager.tripodHROT:
+					if (j === 0) {
+						from = -xrange;
+						to = 0;
+					} else {
+						row = [j < 0 ? 0 : j];
+					}
+					break;
+
+				case this.manager.checkerHROT:
+				case this.manager.alignedCheckerHROT:
+					// (the middle cell is always included)
+					start = (type === this.manager.checkerHROT ? 1 : 0);
+					if (((j + yrange) & 1) !== 0) {
+						start = 1 - start;
+					}
+					for (i = -xrange + start; i <= xrange - start; i += 2) {
+						row[row.length] = i;
+					}
+					if (j === 0 && type === this.manager.checkerHROT) {
+						row[row.length] = 0;
+					}
+					break;
+
+				case this.manager.customHROT:
+					i = 0;
+					while (i < list.length) {
+						k = list[i + 1];
+						if (list[i] === j) {
+							for (start = i + 2; start < i + 2 + k; start += 1) {
+								row[row.length] = list[start];
+							}
+						}
+						i += k + 2;
+					}
+					break;
+
+				default:
+					// L2 or circular
+					to = this.widths[j + yrange];
+					from = -to;
+					break;
+			}
+
+			for (i = from; i <= to; i += 1) {
+				row[row.length] = i;
+			}
+			rows[rows.length] = row;
+		}
+
+		return rows;
+	};
+
+	// create the plan for counting a neighbourhood 4 cells at a time
+	// (each different row of cells is created from another one if that needs fewer additions)
+	HROT.prototype.createCountPlan = function(/** @type {number} */ type, /** @type {number} */ xrange, /** @type {number} */ yrange) {
+		var	/** @type {Array<Array<number>>} */ rows = this.getNeighbourhoodRows(type, xrange, yrange),
+			/** @type {Array<string>} */ keys = [],
+			/** @type {Array<Array<number>>} */ windows = [],
+			/** @type {Array<number>} */ row = null,
+			/** @type {Array<number>} */ other = null,
+			/** @type {Array<number>} */ add = null,
+			/** @type {Array<number>} */ subtract = null,
+			/** @type {number} */ total = 0,
+			/** @type {number} */ base = 0,
+			/** @type {number} */ i = 0,
+			/** @type {number} */ j = 0,
+			/** @type {string} */ key = "";
+
+		this.countPlanRows = [];
+		this.countPlanBase = [];
+		this.countPlanAdd = [];
+		this.countPlanSubtract = [];
+
+		for (j = 0; j < rows.length; j += 1) {
+			row = rows[j];
+			total += row.length;
+			key = row.slice().sort(/** @returns {number} */ function(/** @type {number} */ a, /** @type {number} */ b) { return a - b; }).join();
+			if (row.length === 0) {
+				this.countPlanRows[j] = -1;
+			} else {
+				i = keys.indexOf(key);
+				if (i === -1) {
+					// find whether to start from another row
+					base = -1;
+					add = row;
+					subtract = [];
+					for (i = 0; i < windows.length; i += 1) {
+						other = windows[i];
+						if (row.filter(x => other.indexOf(x) === -1).length + other.filter(x => row.indexOf(x) === -1).length < add.length + subtract.length) {
+							base = i;
+							add = row.filter(x => other.indexOf(x) === -1);
+							subtract = other.filter(x => row.indexOf(x) === -1);
+						}
+					}
+					i = keys.length;
+					keys[i] = key;
+					windows[i] = row;
+					this.countPlanBase[i] = base;
+					this.countPlanAdd[i] = add;
+					this.countPlanSubtract[i] = subtract;
+				}
+				this.countPlanRows[j] = i;
+			}
+		}
+
+		// each count must fit in 8 bits
+		this.countPlanValid = (total <= 255);
+	};
+
+	// add (or subtract) cells a number of columns away to a row, 4 cells at a time
+	HROT.prototype.addCells4 = function(/** @type {Uint32Array} */ target, /** @type {Uint32Array} */ cells, /** @type {number} */ offset, /** @type {number} */ first, /** @type {number} */ last, /** @type {boolean} */ subtract) {
+		var	/** @const {number} */ group = this.countPad + (offset >> 2),
+			/** @const {number} */ right = (offset & 3) << 3,
+			/** @const {number} */ left = 31 - right,
+			/** @type {number} */ i = 0;
+
+		if (subtract) {
+			for (i = first; i <= last; i += 1) {
+				target[i] = target[i] - ((cells[i + group] >>> right) | ((cells[i + group + 1] << 1) << left)) | 0;
+			}
+		} else {
+			for (i = first; i <= last; i += 1) {
+				target[i] = target[i] + ((cells[i + group] >>> right) | ((cells[i + group + 1] << 1) << left)) | 0;
+			}
+		}
+	};
+
+	// create the counts for each different row of the neighbourhood from one row of the grid
+	HROT.prototype.createCountRows = function(/** @type {number} */ y, /** @type {number} */ slot, /** @type {number} */ slots, /** @type {number} */ first, /** @type {number} */ last, /** @type {number} */ maxGenState) {
+		var	/** @type {Uint32Array} */ colourRow = this.engine.colourGrid32[y],
+			/** @type {Uint32Array} */ cells = this.countCells,
+			/** @type {Uint32Array} */ target = null,
+			/** @type {Array<number>} */ list = null,
+			/** @const {number} */ pad = this.countPad,
+			/** @const {number} */ groups = this.engine.width >> 2,
+			/** @const {number} */ state = (maxGenState * 0x01010101) | 0,
+			/** @type {number} */ i = 0,
+			/** @type {number} */ j = 0,
+			/** @type {number} */ value = 0,
+			/** @type {number} */ used = 0,
+			/** @const {number} */ from = Math.max(0, first - pad),
+			/** @const {number} */ to = Math.min(groups - 1, last + pad);
+
+		// cells outside the grid are empty
+		cells.fill(0, first, from + pad);
+		cells.fill(0, to + pad + 1, last + pad + pad + 1);
+
+		// get 1 for each alive cell
+		if (maxGenState === 0) {
+			for (i = from; i <= to; i += 1) {
+				value = colourRow[i];
+				value = ((value >>> 6) | (value >>> 7)) & 0x01010101;
+				cells[i + pad] = value;
+				used |= value;
+			}
+		} else {
+			for (i = from; i <= to; i += 1) {
+				// find the bytes equal to the state
+				value = colourRow[i] ^ state;
+				value = (~(((value & 0x7f7f7f7f) + 0x7f7f7f7f) | value) >>> 7) & 0x01010101;
+				cells[i + pad] = value;
+				used |= value;
+			}
+		}
+
+		this.countSlotUsed[slot] = (used !== 0 ? 1 : 0);
+		if (used !== 0) {
+			for (j = 0; j < this.countPlanBase.length; j += 1) {
+				target = this.countWindows[j * slots + slot];
+				if (this.countPlanBase[j] === -1) {
+					target.fill(0, first, last + 1);
+				} else {
+					target.set(this.countWindows[this.countPlanBase[j] * slots + slot].subarray(first, last + 1), first);
+				}
+				list = this.countPlanAdd[j];
+				for (i = 0; i < list.length; i += 1) {
+					this.addCells4(target, cells, list[i], first, last, false);
+				}
+				list = this.countPlanSubtract[j];
+				for (i = 0; i < list.length; i += 1) {
+					this.addCells4(target, cells, list[i], first, last, true);
+				}
+			}
+		}
+	};
+
+	// count neighbours 4 cells at a time for unweighted neighbourhoods with up to 255 cells
+	// (maxGenState is the colour of alive cells or 0 for 2-state patterns)
+	// returns false if the neighbourhood isn't supported
+	/** @returns {boolean} */
+	HROT.prototype.countNeighbours4 = function(/** @type {number} */ type, /** @type {number} */ leftX, /** @type {number} */ bottomY, /** @type {number} */ rightX, /** @type {number} */ topY, /** @type {number} */ xrange, /** @type {number} */ yrange, /** @type {number} */ maxGenState) {
+		var	/** @type {string} */ key = type + "," + xrange + "," + yrange,
+			/** @const {number} */ x1 = leftX - xrange,
+			/** @const {number} */ x2 = rightX + xrange,
+			/** @const {number} */ first = x1 >> 2,
+			/** @const {number} */ last = x2 >> 2,
+			/** @const {number} */ slots = yrange + yrange + 1,
+			/** @const {number} */ size = (this.engine.width >> 2) + 1,
+			/** @type {Uint32Array} */ sums = null,
+			/** @type {Uint32Array} */ row1 = null,
+			/** @type {Uint32Array} */ row2 = null,
+			/** @type {Int32Array} */ countRow = null,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0,
+			/** @type {number} */ i = 0,
+			/** @type {number} */ j = 0,
+			/** @type {number} */ slot = 0,
+			/** @type {number} */ value = 0;
+
+		// create the plan if the neighbourhood changed
+		if (type === this.manager.customHROT) {
+			key += "," + this.neighbourList.join();
+		} else {
+			if (type === this.manager.l2HROT || type === this.manager.circularHROT) {
+				key += "," + this.widths.join();
+			}
+		}
+		if (key !== this.countPlanKey) {
+			this.countPlanKey = key;
+			this.createCountPlan(type, xrange, yrange);
+		}
+		if (!this.countPlanValid || this.isTriangular || x1 < 0 || x2 >= this.engine.width) {
+			return false;
+		}
+
+		// allocate the rows if needed
+		this.countPad = (xrange >> 2) + 2;
+		if (this.countCells === null || this.countCells.length < size + 2 * this.countPad + 2) {
+			this.countCells = new Uint32Array(size + 2 * this.countPad + 2);
+		}
+		if (this.countSums === null || this.countSums.length < size) {
+			this.countSums = new Uint32Array(size);
+			this.countWindows = [];
+		}
+		if (this.countSlotUsed.length < slots) {
+			this.countSlotUsed = new Uint8Array(slots);
+		}
+		while (this.countWindows.length < slots * this.countPlanBase.length) {
+			this.countWindows[this.countWindows.length] = new Uint32Array(this.countSums.length);
+		}
+		sums = this.countSums;
+
+		// get the rows below the first
+		for (y = bottomY - yrange - yrange; y < bottomY; y += 1) {
+			this.createCountRows(y, y % slots, slots, first, last, maxGenState);
+		}
+
+		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
+			// get the next row
+			this.createCountRows(y + yrange, (y + yrange) % slots, slots, first, last, maxGenState);
+
+			// add the rows (two at a time)
+			row1 = null;
+			value = 0;
+			for (j = 0; j < slots; j += 1) {
+				slot = (y - yrange + j) % slots;
+				if (this.countSlotUsed[slot] !== 0 && this.countPlanRows[j] !== -1) {
+					if (row1 === null) {
+						row1 = this.countWindows[this.countPlanRows[j] * slots + slot];
+					} else {
+						row2 = this.countWindows[this.countPlanRows[j] * slots + slot];
+						if (value === 0) {
+							for (i = first; i <= last; i += 1) {
+								sums[i] = row1[i] + row2[i] | 0;
+							}
+						} else {
+							for (i = first; i <= last; i += 1) {
+								sums[i] = sums[i] + row1[i] + row2[i] | 0;
+							}
+						}
+						value = 1;
+						row1 = null;
+					}
+				}
+			}
+			if (row1 !== null) {
+				if (value === 0) {
+					sums.set(row1.subarray(first, last + 1), first);
+				} else {
+					for (i = first; i <= last; i += 1) {
+						sums[i] = sums[i] + row1[i] | 0;
+					}
+				}
+				value = 1;
+			}
+
+			// save the counts
+			countRow = this.counts[y];
+			if (value === 0) {
+				countRow.fill(0, x1, x2 + 1);
+			} else {
+				x = x1;
+				while (x <= x2 && (x & 3) !== 0) {
+					countRow[x] = (sums[x >> 2] >>> ((x & 3) << 3)) & 255;
+					x += 1;
+				}
+				while (x + 3 <= x2) {
+					value = sums[x >> 2] | 0;
+					countRow[x] = value & 255;
+					countRow[x + 1] = (value >> 8) & 255;
+					countRow[x + 2] = (value >> 16) & 255;
+					countRow[x + 3] = value >>> 24;
+					x += 4;
+				}
+				while (x <= x2) {
+					countRow[x] = (sums[x >> 2] >>> ((x & 3) << 3)) & 255;
+					x += 1;
+				}
+			}
+		}
+
+		return true;
+	};
+
 	// 2-state corner/edge
 	HROT.prototype.nextGenerationCornerEdge2 = function(/** @type {number} */ leftX, /** @type {number} */ bottomY, /** @type {number} */ rightX, /** @type {number} */ topY, /** @type {number} */ xrange, /** @type {number} */ yrange) {
 		var	/** @type {number} */ timing = performance.now();
@@ -1355,6 +1757,11 @@ This file is part of LifeViewer
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
 
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.manager.asteriskHROT, leftX, bottomY, rightX, topY, xrange, yrange, 0)) {
+			return;
+		}
+
 		// asterisk
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
 			countRow = counts[y];
@@ -1429,6 +1836,11 @@ This file is part of LifeViewer
 			/** @type {Int32Array} */ countRow = null,
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
+
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.manager.tripodHROT, leftX, bottomY, rightX, topY, xrange, yrange, 0)) {
+			return;
+		}
 
 		// tripod
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
@@ -1629,6 +2041,11 @@ This file is part of LifeViewer
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
 
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.manager.customHROT, leftX, bottomY, rightX, topY, xrange, yrange, 0)) {
+			return;
+		}
+
 		// custom
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
 			countRow = counts[y];
@@ -1701,6 +2118,11 @@ This file is part of LifeViewer
 			/** @type {Int32Array} */ countRow = null,
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
+
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.manager.hashHROT, leftX, bottomY, rightX, topY, xrange, yrange, 0)) {
+			return;
+		}
 
 		// hash
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
@@ -1795,6 +2217,11 @@ This file is part of LifeViewer
 			/** @type {Int32Array} */ countRow = null,
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
+
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4((start === 1 ? this.manager.checkerHROT : this.manager.alignedCheckerHROT), leftX, bottomY, rightX, topY, xrange, yrange, 0)) {
+			return;
+		}
 
 		// checkerboard
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
@@ -1994,6 +2421,11 @@ This file is part of LifeViewer
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
 
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.manager.hexHROT, leftX, bottomY, rightX, topY, xrange, yrange, 0)) {
+			return;
+		}
+
 		// hexagonal
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
 			countRow = counts[y];
@@ -2083,6 +2515,11 @@ This file is part of LifeViewer
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
 
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.manager.saltireHROT, leftX, bottomY, rightX, topY, xrange, yrange, 0)) {
+			return;
+		}
+
 		// saltire
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
 			countRow = counts[y];
@@ -2153,6 +2590,11 @@ This file is part of LifeViewer
 			/** @type {Int32Array} */ countRow = null,
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
+
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.manager.starHROT, leftX, bottomY, rightX, topY, xrange, yrange, 0)) {
+			return;
+		}
 
 		// star
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
@@ -2233,6 +2675,11 @@ This file is part of LifeViewer
 			/** @type {Int32Array} */ countRow = null,
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
+
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.manager.crossHROT, leftX, bottomY, rightX, topY, xrange, yrange, 0)) {
+			return;
+		}
 
 		// cross
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
@@ -2623,6 +3070,11 @@ This file is part of LifeViewer
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
 
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.type, leftX, bottomY, rightX, topY, xrange, yrange, 0)) {
+			return;
+		}
+
 		// L2, circular, or short range von Neumann
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
 			countRow = counts[y];
@@ -2678,6 +3130,11 @@ This file is part of LifeViewer
 			/** @type {Int32Array} */ countRow = null,
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
+
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.manager.vonNeumannHROT, leftX, bottomY, rightX, topY, xrange, yrange, 0)) {
+			return;
+		}
 
 		// L2, circular, or short range von Neumann
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
@@ -4064,6 +4521,11 @@ This file is part of LifeViewer
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
 
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.manager.asteriskHROT, leftX, bottomY, rightX, topY, xrange, yrange, maxGenState)) {
+			return;
+		}
+
 		// asterisk
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
 			countRow = counts[y];
@@ -4138,6 +4600,11 @@ This file is part of LifeViewer
 			/** @type {Int32Array} */ countRow = null,
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
+
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.manager.tripodHROT, leftX, bottomY, rightX, topY, xrange, yrange, maxGenState)) {
+			return;
+		}
 
 		// tripod
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
@@ -4346,6 +4813,11 @@ This file is part of LifeViewer
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
 
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.manager.customHROT, leftX, bottomY, rightX, topY, xrange, yrange, maxGenState)) {
+			return;
+		}
+
 		// custom
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
 			countRow = counts[y];
@@ -4418,6 +4890,11 @@ This file is part of LifeViewer
 			/** @type {Int32Array} */ countRow = null,
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
+
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.manager.hashHROT, leftX, bottomY, rightX, topY, xrange, yrange, maxGenState)) {
+			return;
+		}
 
 		// hash
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
@@ -4512,6 +4989,11 @@ This file is part of LifeViewer
 			/** @type {Int32Array} */ countRow = null,
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
+
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4((start === 1 ? this.manager.checkerHROT : this.manager.alignedCheckerHROT), leftX, bottomY, rightX, topY, xrange, yrange, maxGenState)) {
+			return;
+		}
 
 		// checkerboard
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
@@ -4710,6 +5192,11 @@ This file is part of LifeViewer
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
 
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.manager.hexHROT, leftX, bottomY, rightX, topY, xrange, yrange, maxGenState)) {
+			return;
+		}
+
 		// hexagonal
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
 			countRow = counts[y];
@@ -4799,6 +5286,11 @@ This file is part of LifeViewer
 			colourRow = null,
 			colourGrid = this.engine.colourGrid;
 
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.manager.saltireHROT, leftX, bottomY, rightX, topY, xrange, yrange, maxGenState)) {
+			return;
+		}
+
 		// saltire
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
 			countRow = counts[y];
@@ -4869,6 +5361,11 @@ This file is part of LifeViewer
 			/** @type {Int32Array} */ countRow = null,
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
+
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.manager.starHROT, leftX, bottomY, rightX, topY, xrange, yrange, maxGenState)) {
+			return;
+		}
 
 		// star
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
@@ -4949,6 +5446,11 @@ This file is part of LifeViewer
 			/** @type {Int32Array} */ countRow = null,
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
+
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.manager.crossHROT, leftX, bottomY, rightX, topY, xrange, yrange, maxGenState)) {
+			return;
+		}
 
 		// cross
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
@@ -5339,6 +5841,11 @@ This file is part of LifeViewer
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
 
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.type, leftX, bottomY, rightX, topY, xrange, yrange, maxGenState)) {
+			return;
+		}
+
 		// L2, circular, or short range von Neumann
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
 			countRow = counts[y];
@@ -5394,6 +5901,11 @@ This file is part of LifeViewer
 			/** @type {Int32Array} */ countRow = null,
 			/** @type {Uint8Array} */ colourRow = null,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
+
+		// count 4 cells at a time if possible
+		if (this.countNeighbours4(this.manager.vonNeumannHROT, leftX, bottomY, rightX, topY, xrange, yrange, maxGenState)) {
+			return;
+		}
 
 		// L2, circular, or short range von Neumann
 		for (y = bottomY - yrange; y <= topY + yrange; y += 1) {

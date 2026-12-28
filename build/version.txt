@@ -1,3 +1,19 @@
+Build 1405
+- improved performance of HROT rules with von Neumann, circular, L2, hexagonal, custom, checkerboard, cross, saltire, star, hash, asterisk and tripod neighbourhoods with up to 255 cells (Standard)
+- improved performance of PCA rules
+- slightly improved performance when zoomed out on hexagonal and rotated grids
+- added Cell Heat Map and Table to Identify results for oscillators: how many times each cell changed during the period
+- Identify now displays Mod for triangular grids
+- Identify now displays Heat and Temperature for bounded grids
+- generation statistics and Population Graph now show births and deaths for bounded grids
+- added Show Density to Playback settings (Shift D) to show density instead of births and deaths for bounded grids
+- Nudge now moves triangular selections two cells so they keep their shape
+- fixed bounded grids not being centered for some sizes with Margolus rules
+- fixed "New pattern" not being displayed if all of the cells are outside the bounded grid
+- fixed Help>Info>Cells not listing cell colours for patterns with errors
+- fixed Help>Info>Identify not listing the background colour if every cell in the bounding box was alive
+- fixed the edge of the maximum size grid sometimes not being drawn for hexagonal [R]History patterns
+
 Build 1404
 - fixed State Number for boundary cells in Generations, RuleLoader and PCA rules
 - fixed a crash when drawing on the edge of the maximum size grid with the Neighbour shader

@@ -921,6 +921,7 @@ This file is part of LifeViewer
 		if (!view.multiStateView) {
 			y = this.renderHelpLine(view, "G", "toggle generation statistics", ctx, x, y, height, helpLine);
 			y = this.renderHelpLine(view, "Shift G", "toggle generation display mode", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, "Shift D", "toggle density or births and deaths (bounded grids)", ctx, x, y, height, helpLine);
 			if (!view.graphDisabled) {
 				y = this.renderHelpLine(view, "Y", "toggle population graph", ctx, x, y, height, helpLine);
 				y = this.renderHelpLine(view, "Shift Y", "toggle graph lines", ctx, x, y, height, helpLine);
@@ -1076,10 +1077,10 @@ This file is part of LifeViewer
 		y = this.renderHelpLine(view, "<", "rotate selection counter-clockwise", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, view.altKeyText + " X", "flip selection horizontally", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, view.altKeyText + " Y", "flip selection vertically", ctx, x, y, height, helpLine);
-		y = this.renderHelpLine(view, view.altKeyText + " Left", "nudge selection 1 cell left", ctx, x, y, height, helpLine);
-		y = this.renderHelpLine(view, view.altKeyText + " Right", "nudge selection 1 cell right", ctx, x, y, height, helpLine);
-		y = this.renderHelpLine(view, view.altKeyText + " Up", "nudge selection 1 cell up", ctx, x, y, height, helpLine);
-		y = this.renderHelpLine(view, view.altKeyText + " Down", "nudge selection 1 cell down", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, view.altKeyText + " Left", "nudge selection " + (view.engine.isTriangular ? "2 cells" : "1 cell") + " left", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, view.altKeyText + " Right", "nudge selection " + (view.engine.isTriangular ? "2 cells" : "1 cell") + " right", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, view.altKeyText + " Up", "nudge selection " + (view.engine.isTriangular ? "2 cells" : "1 cell") + " up", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, view.altKeyText + " Down", "nudge selection " + (view.engine.isTriangular ? "2 cells" : "1 cell") + " down", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "Esc", "hide paste", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "Enter", "perform paste", ctx, x, y, height, helpLine);
 		if (view.engine.isLifeHistory) {
@@ -1588,6 +1589,7 @@ This file is part of LifeViewer
 			/** @type {Theme} */ theme = view.engine.themes[view.engine.colourTheme],
 
 			// item name and details
+			/** @type {boolean} */ background = true,
 			/** @type {string} */ itemName = "",
 			/** @type {string} */ itemDetails = "",
 
@@ -1923,17 +1925,17 @@ This file is part of LifeViewer
 					y = this.renderHelpLine(view, "Speed", view.lastIdentifySpeed, ctx, x, y, height, helpLine);
 				}
 			}
-			if (view.lastIdentifyType !== "Still Life" && view.engine.boundedGridType === -1) {
+			if (view.lastIdentifyType !== "Still Life") {
 				y = this.renderHelpLine(view, "Heat", view.lastIdentifyHeat, ctx, x, y, height, helpLine);
 			}
 			if (view.lastIdentifyType === "Oscillator") {
-				if (view.engine.boundedGridType === -1) {
-					y = this.renderHelpLine(view, "Temperature", view.lastIdentifyTemperature, ctx, x, y, height, helpLine);
-				}
+				y = this.renderHelpLine(view, "Temperature", view.lastIdentifyTemperature, ctx, x, y, height, helpLine);
 				if (view.lastIdentifyStrict === "") {
 					y = this.renderHelpLine(view, "Volatility", view.lastIdentifyVolatility + " | N/A", ctx, x, y, height, helpLine);
 				} else {
 					y = this.renderHelpLine(view, "Volatility", view.lastIdentifyVolatility + " | " + view.lastIdentifyStrict, ctx, x, y, height, helpLine);
+					// the edge of the map is black except for bounded grids
+					background = (view.engine.boundedGridType === -1 || view.engine.uniqueCellCounts[0] === 0);
 					view.tabs[1] = 235; // % Total
 					view.tabs[2] = 310; // % Rotor
 					view.tabs[3] = 390; // Colour
@@ -1955,8 +1957,18 @@ This file is part of LifeViewer
 							}
 						}
 					}
-					if (!view.engine.identifyAllCells) {
+					if (background) {
+						this.renderColourBox(view, 0, 0, 0, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
 						y = this.renderHelpLine(view, "  Back", "\t\t\t" + this.rgbString(0, 0, 0).trim(), ctx, x, y, height, helpLine);
+					}
+
+					y = this.renderHelpLine(view, "  Heat", "    Count\t% Total\t% Rotor\tColour", ctx, x, y, height, helpLine);
+					for (i = view.engine.uniqueCellHeats.length - 1; i >= 0; i -= 1) {
+						value = view.engine.uniqueCellHeats[i];
+						j = view.engine.uniqueCellHeatsCounts[i];
+						this.renderColourBox(view, view.engine.cellHeatRGB[i] >> 16, (view.engine.cellHeatRGB[i] >> 8) & 255, view.engine.cellHeatRGB[i] & 255, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
+						colourValue = this.rgbString(view.engine.cellHeatRGB[i] >> 16, (view.engine.cellHeatRGB[i] >> 8) & 255, view.engine.cellHeatRGB[i] & 255).trim();
+						y = this.renderHelpLine(view, "  " + value, "    " + j + "\t" + view.engine.floorPercent(j, view.engine.popTotal) + "\t" + (value > 0 ? view.engine.floorPercent(j, view.engine.popRotor) : "") + "\t" + colourValue, ctx, x, y, height, helpLine);
 					}
 
 					y = this.renderHelpLine(view, "  Frequency", "    Count\t% Total\t\tColour", ctx, x, y, height, helpLine);
@@ -1968,6 +1980,12 @@ This file is part of LifeViewer
 						y = this.renderHelpLine(view, "  " + value, "    " + j + "\t" + ((100 * j) / view.engine.cellCountsTotal).toFixed(2) +"%\t\t" + colourValue, ctx, x, y, height, helpLine);
 					}
 
+					// cells around the edge of the map are never alive even if every other cell is
+					if (background && view.engine.uniqueCellCounts[0] !== 0) {
+						this.renderColourBox(view, 0, 0, 0, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
+						y = this.renderHelpLine(view, "  0", "    0\t0.00%\t\t" + this.rgbString(0, 0, 0).trim(), ctx, x, y, height, helpLine);
+					}
+
 					if (view.engine.cellPeriodState6) {
 						this.renderColourBox(view, 0x60, 0x60, 0x60, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
 						if (view.engine.isExtended) {
@@ -1976,8 +1994,6 @@ This file is part of LifeViewer
 							y = this.renderHelpLine(view, "  Off DF", "    " + view.engine.cellPeriodState6 + "\t\t\t" + this.rgbString(0x60, 0x60, 0x60).trim(), ctx, x, y, height, helpLine);
 						}
 					}
-					this.renderColourBox(view, 0, 0, 0, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
-
 					if (view.engine.boundedGridType !== -1) {
 						this.renderColourBox(view, 0x80, 0x80, 0x80, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
 						y = this.renderHelpLine(view, "  Bounded", "\t\t\t" + this.rgbString(0x80, 0x80, 0x80).trim(), ctx, x, y, height, helpLine);
@@ -2258,10 +2274,12 @@ This file is part of LifeViewer
 		y = this.renderHelpLine(view, "Background", this.rgbString(view.engine.redChannel[0], view.engine.greenChannel[0], view.engine.blueChannel[0]), ctx, x, y, height, helpLine);
 
 		// check for none rule
-		if (view.engine.isNone || view.engine.isRuleTree) {
+		// (patterns with errors are drawn with the colour for each state if there are more than two, otherwise like Life)
+		if (view.engine.isRuleTree || (view.engine.isNone && (view.failureReason === "" || view.engine.multiNumStates > 2))) {
 			for (i = 1; i < view.engine.multiNumStates; i += 1) {
-				this.renderColourBox(view, view.engine.redChannel[i], view.engine.greenChannel[i], view.engine.blueChannel[i], ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
-				y = this.renderHelpLine(view, "State " + i, this.rgbString(view.engine.redChannel[i], view.engine.greenChannel[i], view.engine.blueChannel[i]), ctx, x, y, height, helpLine);
+				j = i + (view.failureReason === "" ? 0 : view.historyStates);
+				this.renderColourBox(view, view.engine.redChannel[j], view.engine.greenChannel[j], view.engine.blueChannel[j], ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
+				y = this.renderHelpLine(view, "State " + i, this.rgbString(view.engine.redChannel[j], view.engine.greenChannel[j], view.engine.blueChannel[j]), ctx, x, y, height, helpLine);
 			}
 		} else {
 			// check for PCA rules
@@ -2595,30 +2613,26 @@ This file is part of LifeViewer
 		y = this.renderHelpLine(view, "Enabled", view.popGraph ? "On" : "Off", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "Disabled", view.graphDisabled ? "On" : "Off", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "Mode", view.popGraphLines ? "Lines" : "Points", ctx, x, y, height, helpLine);
-		if (view.engine.boundedGridType === -1) {
-			itemDetails = "";
-			if (view.graphShowPopulation) {
-				itemDetails = "Population";
-			}
-			if (view.graphShowBirths) {
-				if (itemDetails === "") {
-					itemDetails = "Births";
-				} else {
-					itemDetails += ", Births";
-				}
-			}
-			if (view.graphShowDeaths) {
-				if (itemDetails === "") {
-					itemDetails = "Deaths";
-				} else {
-					itemDetails += ", Deaths";
-				}
-			}
-			if (itemDetails === "") {
-				itemDetails = "<none>";
-			}
-		} else {
+		itemDetails = "";
+		if (view.graphShowPopulation) {
 			itemDetails = "Population";
+		}
+		if (view.graphShowBirths) {
+			if (itemDetails === "") {
+				itemDetails = "Births";
+			} else {
+				itemDetails += ", Births";
+			}
+		}
+		if (view.graphShowDeaths) {
+			if (itemDetails === "") {
+				itemDetails = "Deaths";
+			} else {
+				itemDetails += ", Deaths";
+			}
+		}
+		if (itemDetails === "") {
+			itemDetails = "<none>";
 		}
 		y = this.renderHelpLine(view, "Data", itemDetails, ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "Opacity", view.popGraphOpacity.toFixed(2), ctx, x, y, height, helpLine);

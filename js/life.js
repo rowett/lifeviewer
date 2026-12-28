@@ -570,6 +570,23 @@ This file is part of LifeViewer
 		/** @type {Array<number>} */ this.cellFrequencyRGB = [];
 		/** @type {Uint32Array} */ this.cellFrequencyCounts = null;
 
+		// canvas for cell heat map
+		/** @type {HTMLCanvasElement} */ this.cellHeatCanvas = /** @type {!HTMLCanvasElement} */ (document.createElement("canvas"));
+		this.cellHeatCanvas.width = 1;
+		this.cellHeatCanvas.height = 1;
+		/** @type {CanvasRenderingContext2D} */ this.cellHeatContext = /** @type {!CanvasRenderingContext2D} */ (this.cellHeatCanvas.getContext("2d", {"willReadFrequently": true}));
+		/** @type {Array<number>} */ this.cellHeatRGB = [];
+
+		// cell table headings, rows and the colour for each row
+		/** @type {Array<string>} */ this.cellTableHeadings = [];
+		/** @type {Array<Array<string>>} */ this.cellTableRows = [];
+		/** @type {Array<number>} */ this.cellTableColours = [];
+
+		// number of times each cell changed during the period, then each different number and how many cells have it
+		/** @type {Uint32Array} */ this.cellHeats = null;
+		/** @type {Array<number>} */ this.uniqueCellHeats = [];
+		/** @type {Array<number>} */ this.uniqueCellHeatsCounts = [];
+
 		// identify temporary results
 		/** @type {string} */ this.identifyMessage = "";
 		/** @type {number} */ this.identifyPeriod = 0;
@@ -615,9 +632,6 @@ This file is part of LifeViewer
 		/** @type {number} */ this.identifyMinBoxCells = 0;
 		/** @type {number} */ this.identifyMaxBoxCells = 0;
 
-		// whether any cells were not in rotor
-		/** @type {boolean} */ this.identifyAllCells = false;
-
 		/** @type {number} */ this.identifyLastSnapshotTime = 0;
 
 		// period table start row and maximum row
@@ -645,6 +659,13 @@ This file is part of LifeViewer
 
 		// whether the cell map images have been drawn at the size they are displayed (hexagons and triangles)
 		/** @type {boolean} */ this.cellMapShaped = false;
+
+		// cell map width, whether triangles are drawn, whether there is a grid and the size of the extra line to complete it, and hexagonal rows
+		/** @type {number} */ this.cellMapWidth = 0;
+		/** @type {boolean} */ this.cellMapIsTri = false;
+		/** @type {boolean} */ this.cellMapGrid = false;
+		/** @type {number} */ this.cellMapGridBorder = 0;
+		/** @type {Int32Array} */ this.cellMapRows = null;
 
 		// whether the bottom left cell in a triangular cell map points up
 		/** @type {number} */ this.triMapOddEven = 0;
@@ -986,6 +1007,15 @@ This file is part of LifeViewer
 
 		// area processed by the PCA iterator in the last generation
 		/** @type {BoundingBox} */ this.pcaDoneBox = new BoundingBox(0, 0, 0, 0);
+
+		// lookups used by the PCA iterator
+		/** @type {Uint8Array} */ this.pcaCells = new Uint8Array(256 + 16);
+		/** @type {Uint8Array} */ this.pcaRule = new Uint8Array(16);
+		/** @type {Uint8Array} */ this.pcaPopulations = new Uint8Array(256);
+		/** @type {Uint8Array} */ this.pcaDeadNext = new Uint8Array(256);
+		/** @type {Uint32Array} */ this.pcaPairs = new Uint32Array(256);
+		/** @type {Uint16Array} */ this.pcaPairsDead = new Uint16Array(256);
+		/** @type {Array<Uint32Array>} */ this.pcaRows = [];
 
 		// number of generations that HROT history or dying cells could remain at the edge of a maximum size grid
 		/** @type {number} */ this.HRBoundaryHistory = 0;
@@ -3176,7 +3206,20 @@ This file is part of LifeViewer
 			}
 		}
 
-		return result.subarray(0, n);
+		result = result.subarray(0, n);
+
+		// convert triangular cells to the position of the middle of each triangle on the lattice used for hexagonal cells (scaled by 3)
+		if (this.isTriangular) {
+			for (x = 0; x < n; x += 3) {
+				// triangles point up if x + y is odd so their middle is lower
+				state = ((result[x] + result[x + 1]) & 1) !== 0 ? 2 : 1;
+				y = 3 * result[x + 1] + state;
+				result[x] = (3 * (result[x] + 1) + y) >> 1;
+				result[x + 1] = y;
+			}
+		}
+
+		return result;
 	};
 
 	// get the hash of cells after a transformation as [lower, upper, left, bottom]
@@ -3193,6 +3236,7 @@ This file is part of LifeViewer
 			/** @type {number} */ upper = 0,
 			/** @type {number} */ x = 0,
 			/** @type {number} */ y = 0,
+			/** @type {number} */ state = 0,
 			/** @type {number} */ h = 0,
 			/** @type {number} */ i = 0;
 
@@ -3210,15 +3254,23 @@ This file is part of LifeViewer
 
 		// hash each cell
 		for (i = 0; i < cells.length; i += 3) {
-			x = a * cells[i] + b * cells[i + 1] - left;
-			y = c * cells[i] + d * cells[i + 1] - bottom;
+			x = a * cells[i] + b * cells[i + 1];
+			y = c * cells[i] + d * cells[i + 1];
+			state = cells[i + 2];
 
-			h = Math.imul(x + 1, 73856093) ^ Math.imul(y + 1, 19349663) ^ Math.imul(cells[i + 2], 83492791);
+			// triangles must also point the same way
+			if (this.isTriangular) {
+				state = state * 3 + ((y % 3) + 3) % 3;
+			}
+			x -= left;
+			y -= bottom;
+
+			h = Math.imul(x + 1, 73856093) ^ Math.imul(y + 1, 19349663) ^ Math.imul(state, 83492791);
 			h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
 			h = Math.imul(h ^ (h >>> 12), 0x297a2d39);
 			lower = (lower + (h ^ (h >>> 15))) | 0;
 
-			h = (Math.imul(x + 1, 0x9e3779b1) + Math.imul(y + 1, 0x85ebca77) + Math.imul(cells[i + 2], 0xc2b2ae3d)) | 0;
+			h = (Math.imul(x + 1, 0x9e3779b1) + Math.imul(y + 1, 0x85ebca77) + Math.imul(state, 0xc2b2ae3d)) | 0;
 			h = Math.imul(h ^ (h >>> 13), 0x5bd1e995);
 			h = Math.imul(h ^ (h >>> 16), 0x1b873593);
 			upper = (upper + (h ^ (h >>> 14))) | 0;
@@ -3262,7 +3314,7 @@ This file is part of LifeViewer
 		return "";
 	};
 
-	// check for hexagonal Mod in each generation of the period
+	// check for hexagonal or triangular Mod in each generation of the period
 	Life.prototype.checkHexMod = function(/** @type {HexModState} */ state, /** @type {BoundingBox} */ extent, /** @type {number} */ p, /** @type {number} */ period, /** @type {boolean} */ rulesAlternate, /** @type {number} */ deltaX, /** @type {number} */ deltaY) {
 		var	/** @type {number} */ last = rulesAlternate ? 2 : 1,
 			/** @type {Array<Array<number>>} */ first = null,
@@ -4219,104 +4271,179 @@ This file is part of LifeViewer
 		}
 	};
 
-	// create cell period map
-	Life.prototype.createCellPeriodMap = function(/** @type {View} */ view) {
-		var	/** @type {number} */ numCols = 0,
-			/** @type {number} */ x = 0,
-			/** @type {number} */ y = 0,
-			/** @type {number} */ cx = 0,
-			/** @type {number} */ cy = 0,
-			/** @type {number} */ row = 0,
-			/** @type {number} */ p = 0,
-			/** @type {number} */ s = 0,
-			/** @type {number} */ hue = 0,
-			/** @type {number} */ red = 0,
-			/** @type {number} */ green = 0,
-			/** @type {number} */ blue = 0,
-			/** @type {string} */ rgbString = "",
-			/** @type {number} */ pixCol = 0,
-			/** @type {number} */ gridCol = 0xff505050,
-			/** @type {number} */ boundedCol = 0xff808080,
-			/** @type {number} */ blackCol = 0xff000000,
-			/** @type {number} */ cellBorderSize = this.cellBorderSize,
-			/** @type {number} */ gridBorderSize = 0,
-			/** @type {number} */ cellSize = 0,
-			/** @type {number} */ rowWidth = 0,
-			/** @type {number} */ colHeight = 0,
-			/** @type {Array} */ periodCols = [],
-			/** @type {boolean} */ drawGrid = false,
-			/** @type {ImageData} */ data = null,
-			/** @type {Uint32Array} */ data32 = null,
-			/** @type {number} */ displayScale = this.view.viewMenu.xScale,
+	// find the size of the cells for the cell maps
+	Life.prototype.sizeCellMap = function() {
+		var	/** @type {number} */ displayScale = this.view.viewMenu.xScale,
 			/** @type {number} */ legendWidth = 50,
 			/** @type {number} */ width = this.displayWidth - (displayScale * (legendWidth + legendWidth + 20)),
 			/** @type {number} */ height = this.displayHeight - (displayScale * 90),
-			/** @type {number} */ i = 0,
-			/** @type {Array<number>} */ subPeriodIndices = [],
-			/** @type {Array<string>} */ subPeriodColours = LifeConstants.subPeriodColours,
-			/** @type {number} */ cellPeriodWidth = this.origCellPeriodWidth,
-			/** @type {Int32Array} */ rows = null,
-			/** @type {boolean} */ isTri = false,
-			/** @type {Uint32Array} */ hexColours = null;
+			/** @type {number} */ cellSize = 0,
+			/** @type {number} */ cellBorderSize = this.cellBorderSize,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0;
 
-		// adjust the colours based on endian
-		if (!this.littleEndian) {
-			gridCol = 0x505050ff;
-			boundedCol = 0x808080ff;
-			blackCol = 0x000000ff;
-		}
+		this.cellMapRows = null;
+		this.cellMapWidth = this.origCellPeriodWidth;
+		this.cellMapIsTri = false;
+		this.cellMapGrid = false;
+		this.cellMapGridBorder = 0;
 
 		// check for hex cells
 		if (this.isHex) {
-			rows = this.getHexMapRows();
-			cellPeriodWidth = this.hexMapWidth;
+			this.cellMapRows = this.getHexMapRows();
+			this.cellMapWidth = this.hexMapWidth;
 		}
 
 		// check for triangular cells (if there is room to draw triangles)
 		if (this.isTriangular) {
 			cellSize = this.getTriMapCellSize(width, height);
-			isTri = (cellSize >= LifeConstants.minHexMapCellSize);
-		}
-		if (this.isHex || isTri) {
-			hexColours = new Uint32Array(this.cellPeriod.length);
+			this.cellMapIsTri = (cellSize >= LifeConstants.minHexMapCellSize);
 		}
 
 		if (this.isHex) {
 			// hexagons are drawn at the size they are displayed
 			cellSize = this.getHexMapCellSize(width, height);
-			drawGrid = (cellSize >= 8);
-			this.cellPeriodCellSize = cellSize;
-		} else if (isTri) {
+			this.cellMapGrid = (cellSize >= 8);
+		} else if (this.cellMapIsTri) {
 			// triangles are drawn at the size they are displayed
-			drawGrid = (cellSize >= 6);
-			this.cellPeriodCellSize = cellSize;
+			this.cellMapGrid = (cellSize >= 6);
 		} else {
 			// default to large cell size
-			this.cellPeriodCellSize = 8;
-			cellSize = this.cellPeriodCellSize;
+			cellSize = 8;
 
 			// determine the image scale to select cell borders
-			x = width / ((cellPeriodWidth + cellBorderSize + cellBorderSize) * cellSize);
+			x = width / ((this.cellMapWidth + cellBorderSize + cellBorderSize) * cellSize);
 			y = height / ((this.cellPeriodHeight + cellBorderSize + cellBorderSize) * cellSize);
-			if (x > y) {
-				s = y;
-			} else {
-				s = x;
-			}
 
 			// make cells integer width and enable grid if scale > 1
-			if (s >= 1) {
-				s |= 0;
-				drawGrid = true;
+			if (Math.min(x, y) >= 1) {
+				this.cellMapGrid = true;
 
 				// add an extra line at the right and the bottom to complete the grid
-				gridBorderSize = 1;
+				this.cellMapGridBorder = 1;
 			} else {
 				// switch to smaller cell size
-				this.cellPeriodCellSize = 1;
 				cellSize = 1;
 			}
 		}
+
+		this.cellPeriodCellSize = cellSize;
+		this.cellMapShaped = this.cellMapIsTri || (this.isHex && cellSize >= LifeConstants.minHexMapCellSize);
+	};
+
+	// convert colour names to pixel colours, starting from index -1 if there is a colour for state 6 cells
+	Life.prototype.convertMapColours = function(/** @type {CanvasRenderingContext2D} */ context, /** @type {Array} */ names, /** @type {Array<number>} */ colours) {
+		var	/** @type {number} */ i = (names[-1] === undefined) ? 0 : -1,
+			/** @type {string} */ rgbString = "",
+			/** @type {number} */ red = 0,
+			/** @type {number} */ green = 0,
+			/** @type {number} */ blue = 0;
+
+		while (i < names.length) {
+			if (names[i] !== undefined) {
+				context.fillStyle = names[i];
+				rgbString = /** @type {!string} */ (context.fillStyle);
+				red = parseInt(rgbString.substring(1, 3), 16);
+				green = parseInt(rgbString.substring(3, 5), 16);
+				blue = parseInt(rgbString.substring(5, 7), 16);
+
+				// save as RGB for the legend, the table and Help
+				colours[i] = (red << 16) | (green << 8) | blue;
+			}
+			i += 1;
+		}
+	};
+
+	// convert an RGB colour to a pixel
+	/** @returns {number} */
+	Life.prototype.mapPixel = function(/** @type {number} */ colour) {
+		var	/** @type {number} */ red = (colour >> 16) & 255,
+			/** @type {number} */ green = (colour >> 8) & 255,
+			/** @type {number} */ blue = colour & 255;
+
+		return this.littleEndian ? ((255 << 24) | (blue << 16) | (green << 8) | red) : ((red << 24) | (green << 16) | (blue << 8) | 255);
+	};
+
+	// draw a cell map given the pixel for each cell
+	Life.prototype.paintCellMap = function(/** @type {HTMLCanvasElement} */ canvas, /** @type {CanvasRenderingContext2D} */ context, /** @type {Uint32Array} */ cells) {
+		var	/** @type {number} */ gridCol = this.littleEndian ? 0xff505050 : 0x505050ff,
+			/** @type {number} */ boundedCol = this.littleEndian ? 0xff808080 : 0x808080ff,
+			/** @type {number} */ blackCol = this.littleEndian ? 0xff000000 : 0x000000ff,
+			/** @type {number} */ cellSize = this.cellPeriodCellSize,
+			/** @type {number} */ cellBorderSize = this.cellBorderSize,
+			/** @type {boolean} */ drawGrid = this.cellMapGrid,
+
+			// the cells around the edge use the bounded grid colour if required
+			/** @type {number} */ borderCol = (this.boundedGridType !== -1) ? boundedCol : blackCol,
+			/** @type {number} */ shapeCol = (drawGrid || this.boundedGridType !== -1) ? borderCol : gridCol,
+			/** @type {number} */ rowWidth = Math.ceil(cellSize * (this.cellMapWidth + cellBorderSize + cellBorderSize) + this.cellMapGridBorder),
+			/** @type {number} */ colHeight = cellSize * (this.cellPeriodHeight + cellBorderSize + cellBorderSize) + this.cellMapGridBorder,
+			/** @type {ImageData} */ data = null,
+			/** @type {Uint32Array} */ data32 = null,
+			/** @type {number} */ pixCol = 0,
+			/** @type {number} */ row = 0,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0,
+			/** @type {number} */ cx = 0,
+			/** @type {number} */ cy = 0;
+
+		// resize the image and canvas to fit the map
+		if (this.cellMapIsTri) {
+			// allow for the outside half of the grid lines and triangles being two cells wide
+			rowWidth += cellSize + this.hexMapMargin(cellSize) * 2;
+			colHeight = Math.ceil(colHeight * ViewConstants.triangularYFactor) + this.hexMapMargin(cellSize) * 2;
+		} else if (this.cellMapShaped) {
+			// allow for the outside half of the grid lines and the points of the hexagons
+			rowWidth += this.hexMapMargin(cellSize) * 2;
+			colHeight = Math.ceil(cellSize * ((this.cellPeriodHeight + 1) * ViewConstants.hexagonalYFactor + 2 / Math.sqrt(3))) + this.hexMapMargin(cellSize) * 2;
+		}
+		canvas.width = rowWidth;
+		canvas.height = colHeight;
+
+		// get the pixel data
+		data = context.getImageData(0, 0, canvas.width, canvas.height);
+		data32 = new Uint32Array(data.data.buffer);
+
+		// hex and triangular maps have a different shape
+		if (this.isHex) {
+			this.drawHexMap(data32, rowWidth, colHeight, cellSize, this.cellMapRows, cells, blackCol, shapeCol, gridCol, drawGrid);
+		} else if (this.cellMapIsTri) {
+			this.drawTriMap(data32, rowWidth, colHeight, cellSize, cells, shapeCol, gridCol, drawGrid);
+		} else {
+			for (y = 0; y < this.cellPeriodHeight; y += 1) {
+				for (x = 0; x < this.origCellPeriodWidth; x += 1) {
+					pixCol = cells[y * this.origCellPeriodWidth + x];
+					for (cy = 0; cy < cellSize; cy += 1) {
+						row = ((y + cellBorderSize) * cellSize + cy) * rowWidth + ((x + cellBorderSize) * cellSize);
+						for (cx = 0; cx < cellSize; cx += 1) {
+							data32[row + cx] = pixCol;
+						}
+					}
+				}
+			}
+			this.drawSquareMapBorder(data32, rowWidth, colHeight, cellSize, borderCol, gridCol, boundedCol, drawGrid);
+		}
+
+		// update the image
+		context.putImageData(data, 0, 0);
+
+		// save the cell map size
+		this.cellPeriodWidth = this.cellMapWidth;
+	};
+
+	// create cell period map
+	Life.prototype.createCellPeriodMap = function(/** @type {View} */ view) {
+		var	/** @type {number} */ x = 0,
+			/** @type {number} */ i = 0,
+			/** @type {number} */ hue = 0,
+			/** @type {Array} */ periodCols = [],
+			/** @type {Array<number>} */ subPeriodIndices = [],
+			/** @type {Array<string>} */ subPeriodColours = LifeConstants.subPeriodColours,
+			/** @type {Uint32Array} */ cells = new Uint32Array(this.cellPeriod.length),
+			/** @type {Array<number>} */ pixels = [];
+
+		// find the size of the cells
+		this.sizeCellMap();
 
 		// find subperiods excluding period 1 and oscillator period
 		for (i = 2; i < this.popSubPeriod.length - 1; i += 1) {
@@ -4324,8 +4451,7 @@ This file is part of LifeViewer
 				subPeriodIndices.push(i);
 			}
 		}
-		numCols = subPeriodIndices.length;
-		this.cellPeriodNumCols = numCols;
+		this.cellPeriodNumCols = subPeriodIndices.length;
 
 		for (i = 0; i < subPeriodColours.length && i < subPeriodIndices.length; i += 1) {
 			periodCols[subPeriodIndices[subPeriodIndices.length - 1 - i]] = subPeriodColours[i];
@@ -4339,128 +4465,36 @@ This file is part of LifeViewer
 
 		// set colours for period 1 and oscillator period
 		periodCols[0] = "black";
-		periodCols[1] = "rgb(168,168,168)";
-		periodCols[this.popSubPeriod.length - 1] = "rgb(255,255,255)";
+		if (this.popSubPeriod[1] > 0) {
+			periodCols[1] = "rgb(168,168,168)";
+		}
+		if (this.popSubPeriod[this.popSubPeriod.length - 1] > 0) {
+			periodCols[this.popSubPeriod.length - 1] = "rgb(255,255,255)";
+		}
 
 		// create a colour for state 6 cells
 		if (this.cellPeriodState6) {
 			periodCols[-1] = "rgb(96,96,96)";
-			x = -1;
-		} else {
-			x = 0;
 		}
-
-		// convert colours into RGB
-		while (x < this.popSubPeriod.length) {
-			if (x === -1 || x === 0 || this.popSubPeriod[x] > 0) {
-				this.cellPeriodContext.fillStyle = periodCols[x];
-				rgbString = /** @type {!string} */ (this.cellPeriodContext.fillStyle);
-				red = parseInt(rgbString.substring(1, 3), 16);
-				green = parseInt(rgbString.substring(3, 5), 16);
-				blue = parseInt(rgbString.substring(5, 7), 16);
-				if (this.littleEndian) {
-					this.cellPeriodRGB[x] = (255 << 24) | (blue << 16) | (green << 8) | red;
-				} else {
-					this.cellPeriodRGB[x] = (red << 24) | (green << 16) | (blue << 8) | 255;
-				}
-			}
-
-			x += 1;
-		}
-
-		// resize the image and canvas to fix the period map with "cellSize" cells
-		rowWidth = cellSize * (cellPeriodWidth + cellBorderSize + cellBorderSize) + gridBorderSize;
-		rowWidth = Math.ceil(rowWidth);
-		colHeight = cellSize * (this.cellPeriodHeight + cellBorderSize + cellBorderSize) + gridBorderSize;
-		this.cellMapShaped = isTri || (this.isHex && cellSize >= LifeConstants.minHexMapCellSize);
-		if (isTri) {
-			// allow for the outside half of the grid lines and triangles being two cells wide
-			rowWidth += cellSize + this.hexMapMargin(cellSize) * 2;
-			colHeight = Math.ceil(colHeight * ViewConstants.triangularYFactor) + this.hexMapMargin(cellSize) * 2;
-		} else if (this.cellMapShaped) {
-			// allow for the outside half of the grid lines and the points of the hexagons
-			rowWidth += this.hexMapMargin(cellSize) * 2;
-			colHeight = Math.ceil(cellSize * ((this.cellPeriodHeight + 1) * ViewConstants.hexagonalYFactor + 2 / Math.sqrt(3))) + this.hexMapMargin(cellSize) * 2;
-		}
-		this.cellPeriodCanvas.width = rowWidth;
-		this.cellPeriodCanvas.height = colHeight;
-
-		// clear the canvas
-		this.cellPeriodContext.fillStyle = "rgba(0,0,0,0)"; //"black";
-		this.cellPeriodContext.fillRect(0, 0, this.cellPeriodCanvas.width, this.cellPeriodCanvas.height);
-
-		// get the pixel data
-		data = this.cellPeriodContext.getImageData(0, 0, this.cellPeriodCanvas.width, this.cellPeriodCanvas.height);
-		data32 = new Uint32Array(data.data.buffer);
+		this.convertMapColours(this.cellPeriodContext, periodCols, this.cellPeriodRGB);
 
 		// draw the cells
-		for (y = 0; y < this.cellPeriodHeight; y += 1) {
-			for (x = 0; x < this.origCellPeriodWidth; x += 1) {
-				p = this.cellPeriod[y * this.origCellPeriodWidth + x];
-				pixCol = this.cellPeriodRGB[p];
-				if (hexColours) {
-					hexColours[y * this.origCellPeriodWidth + x] = pixCol;
-				} else {
-					for (cy = 0; cy < cellSize; cy += 1) {
-						row = ((y + cellBorderSize) * cellSize + cy) * rowWidth + ((x + cellBorderSize) * cellSize);
-						for (cx = 0; cx < cellSize; cx += 1) {
-							data32[row + cx] = pixCol;
-						}
-					}
-				}
+		for (i = 0; i < cells.length; i += 1) {
+			x = this.cellPeriod[i];
+			if (pixels[x] === undefined) {
+				pixels[x] = this.mapPixel(this.cellPeriodRGB[x]);
 			}
+			cells[i] = pixels[x];
 		}
+		this.paintCellMap(this.cellPeriodCanvas, this.cellPeriodContext, cells);
 
-		// draw the bounded grid if required
-		if (this.boundedGridType !== -1) {
-			// use bounded grid colour
-			pixCol = boundedCol;
-		} else  {
-			// draw border of black cells
-			pixCol = blackCol;
-		}
-
-		// hex maps have a different shape
-		if (this.isHex) {
-			this.drawHexMap(data32, rowWidth, colHeight, cellSize, rows, hexColours, blackCol, (drawGrid || this.boundedGridType !== -1) ? pixCol : gridCol, gridCol, drawGrid);
-		} else if (isTri) {
-			this.drawTriMap(data32, rowWidth, colHeight, cellSize, hexColours, (drawGrid || this.boundedGridType !== -1) ? pixCol : gridCol, gridCol, drawGrid);
-		} else {
-			this.drawSquareMapBorder(data32, rowWidth, colHeight, cellSize, pixCol, gridCol, boundedCol, drawGrid);
-		}
-
-		// convert RGB array
-		if (this.cellPeriodState6) {
-			x = -1;
-		} else {
-			x = 0;
-		}
-
+		// save the periods for the legend, the table and Help
 		this.popSubPeriodHelp = [];
-		while (x < this.popSubPeriod.length) {
+		for (x = (this.cellPeriodState6 ? -1 : 0); x < this.popSubPeriod.length; x += 1) {
 			if (x === -1 || this.popSubPeriod[x] > 0) {
-				pixCol = this.cellPeriodRGB[x];
-				if (this.littleEndian) {
-					red = pixCol & 255;
-					green = (pixCol >> 8) & 255;
-					blue = (pixCol >> 16) & 255;
-				} else {
-					red = pixCol >> 24;
-					green = (pixCol >> 16) & 255;
-					blue = (pixCol >> 8) & 255;
-				}
-				this.cellPeriodRGB[x] = (red << 16) | (green << 8) | blue;
 				this.popSubPeriodHelp[this.popSubPeriodHelp.length] = x;
 			}
-
-			x += 1;
 		}
-
-		// update the image
-		this.cellPeriodContext.putImageData(data, 0, 0);
-
-		// save the cell period size
-		this.cellPeriodWidth = cellPeriodWidth;
 
 		// create the table row values for page up and page down
 		view.setResultsPosition();
@@ -4468,103 +4502,21 @@ This file is part of LifeViewer
 
 	// create cell frequency map
 	Life.prototype.createCellFrequencyMap = function(/** @type {Uint32Array} */ cellCounts, /** @type {number} */ period) {
-		var	/** @type {number} */ numCols = 0,
-			/** @type {number} */ x = 0,
+		var	/** @type {number} */ x = 0,
 			/** @type {number} */ y = 0,
-			/** @type {number} */ cx = 0,
-			/** @type {number} */ cy = 0,
-			/** @type {number} */ row = 0,
-			/** @type {number} */ p = 0,
-			/** @type {number} */ s = 0,
+			/** @type {number} */ i = 0,
 			/** @type {number} */ hue = 0,
-			/** @type {number} */ red = 0,
-			/** @type {number} */ green = 0,
-			/** @type {number} */ blue = 0,
-			/** @type {string} */ rgbString = "",
-			/** @type {number} */ pixCol = 0,
-			/** @type {number} */ gridCol = 0xff505050,
-			/** @type {number} */ boundedCol = 0xff808080,
-			/** @type {number} */ blackCol = 0xff000000,
-			/** @type {number} */ cellBorderSize = this.cellBorderSize,
-			/** @type {number} */ gridBorderSize = 0,
-			/** @type {number} */ cellSize = 0,
-			/** @type {number} */ rowWidth = 0,
-			/** @type {number} */ colHeight = 0,
 			/** @type {Array} */ periodCols = [],
-			/** @type {boolean} */ drawGrid = false,
-			/** @type {ImageData} */ data = null,
-			/** @type {Uint32Array} */ data32 = null,
-			/** @type {number} */ displayScale = this.view.viewMenu.xScale,
-			/** @type {number} */ legendWidth = 50,
-			/** @type {number} */ width = this.displayWidth - (displayScale * (legendWidth + legendWidth + 20)),
-			/** @type {number} */ height = this.displayHeight - (displayScale * 90),
 			/** @type {Object} */ index = {},
 			/** @type {Uint32Array} */ sortedCounts = new Uint32Array(cellCounts),
 			/** @type {Array<number>} */ uniqueCounts = [],
 			/** @type {number} */ zeroCount = 0,
-			/** @type {number} */ cellPeriodWidth = this.origCellPeriodWidth,
 			/** @type {Int32Array} */ rows = null,
-			/** @type {boolean} */ isTri = false,
-			/** @type {Uint32Array} */ hexColours = null;
+			/** @type {Uint32Array} */ cells = new Uint32Array(this.cellPeriod.length);
 
-		// adjust the colours based on endian
-		if (!this.littleEndian) {
-			gridCol = 0x505050ff;
-			boundedCol = 0x808080ff;
-			blackCol = 0x000000ff;
-		}
-
-		// check for hex cells
-		if (this.isHex) {
-			rows = this.getHexMapRows();
-			cellPeriodWidth = this.hexMapWidth;
-		}
-
-		// check for triangular cells (if there is room to draw triangles)
-		if (this.isTriangular) {
-			cellSize = this.getTriMapCellSize(width, height);
-			isTri = (cellSize >= LifeConstants.minHexMapCellSize);
-		}
-		if (this.isHex || isTri) {
-			hexColours = new Uint32Array(this.cellPeriod.length);
-		}
-
-		if (this.isHex) {
-			// hexagons are drawn at the size they are displayed
-			cellSize = this.getHexMapCellSize(width, height);
-			drawGrid = (cellSize >= 8);
-			this.cellPeriodCellSize = cellSize;
-		} else if (isTri) {
-			// triangles are drawn at the size they are displayed
-			drawGrid = (cellSize >= 6);
-			this.cellPeriodCellSize = cellSize;
-		} else {
-			// default to large cell size
-			this.cellPeriodCellSize = 8;
-			cellSize = this.cellPeriodCellSize;
-
-			// determine the image scale to select cell borders
-			x = width / ((cellPeriodWidth + cellBorderSize + cellBorderSize) * cellSize);
-			y = height / ((this.cellPeriodHeight + cellBorderSize + cellBorderSize) * cellSize);
-			if (x > y) {
-				s = y;
-			} else {
-				s = x;
-			}
-
-			// make cells integer width and enable grid if scale > 1
-			if (s >= 1) {
-				s |= 0;
-				drawGrid = true;
-
-				// add an extra line at the right and the bottom to complete the grid
-				gridBorderSize = 1;
-			} else {
-				// switch to smaller cell size
-				this.cellPeriodCellSize = 1;
-				cellSize = 1;
-			}
-		}
+		// find the size of the cells
+		this.sizeCellMap();
+		rows = this.cellMapRows;
 
 		// get the unique cell counts from the sorted cell counts list
 		sortedCounts.sort();
@@ -4599,7 +4551,7 @@ This file is part of LifeViewer
 				uniqueCounts.shift();
 			}
 		}
-		numCols = uniqueCounts.length;
+		this.cellFrequencyNumCols = uniqueCounts.length;
 
 		// save the unique cell counts
 		this.uniqueCellCounts = new Uint32Array(uniqueCounts);
@@ -4625,26 +4577,9 @@ This file is part of LifeViewer
 		// create a colour for state 6 cells if present
 		if (this.cellPeriodState6) {
 			periodCols[-1] = "rgb(96,96,96)";
-			x = -1;
-		} else {
-			x = 0;
 		}
 
-		// convert colours into RGB
-		while (x < numCols) {
-			this.cellFrequencyContext.fillStyle = periodCols[x];
-			rgbString = /** @type {!string} */ (this.cellFrequencyContext.fillStyle);
-			red = parseInt(rgbString.substring(1, 3), 16);
-			green = parseInt(rgbString.substring(3, 5), 16);
-			blue = parseInt(rgbString.substring(5, 7), 16);
-			if (this.littleEndian) {
-				this.cellFrequencyRGB[x] = (255 << 24) | (blue << 16) | (green << 8) | red;
-			} else {
-				this.cellFrequencyRGB[x] = (red << 24) | (green << 16) | (blue << 8) | 255;
-			}
-
-			x += 1;
-		}
+		this.convertMapColours(this.cellFrequencyContext, periodCols, this.cellFrequencyRGB);
 
 		// create the reverse lookup index
 		for (i = 0; i < uniqueCounts.length; i += 1) {
@@ -4667,102 +4602,109 @@ This file is part of LifeViewer
 			x += this.uniqueCellCountsCounts[i];
 		}
 		this.cellCountsTotal = x;
-		// make the first colour black if there are cells with zero count
-		// resize the image and canvas to fix the period map with "cellSize" cells
-		rowWidth = cellSize * (cellPeriodWidth + cellBorderSize + cellBorderSize) + gridBorderSize;
-		rowWidth = Math.ceil(rowWidth);
-		colHeight = cellSize * (this.cellPeriodHeight + cellBorderSize + cellBorderSize) + gridBorderSize;
-		this.cellMapShaped = isTri || (this.isHex && cellSize >= LifeConstants.minHexMapCellSize);
-		if (isTri) {
-			// allow for the outside half of the grid lines and triangles being two cells wide
-			rowWidth += cellSize + this.hexMapMargin(cellSize) * 2;
-			colHeight = Math.ceil(colHeight * ViewConstants.triangularYFactor) + this.hexMapMargin(cellSize) * 2;
-		} else if (this.cellMapShaped) {
-			// allow for the outside half of the grid lines and the points of the hexagons
-			rowWidth += this.hexMapMargin(cellSize) * 2;
-			colHeight = Math.ceil(cellSize * ((this.cellPeriodHeight + 1) * ViewConstants.hexagonalYFactor + 2 / Math.sqrt(3))) + this.hexMapMargin(cellSize) * 2;
-		}
-		this.cellFrequencyCanvas.width = rowWidth;
-		this.cellFrequencyCanvas.height = colHeight;
-
-		// clear the canvas
-		this.cellFrequencyContext.fillStyle = "rgba(0,0,0,0)"; //"black";
-		this.cellFrequencyContext.fillRect(0, 0, this.cellFrequencyCanvas.width, this.cellFrequencyCanvas.height);
-
-		// get the pixel data
-		data = this.cellFrequencyContext.getImageData(0, 0, this.cellFrequencyCanvas.width, this.cellFrequencyCanvas.height);
-		data32 = new Uint32Array(data.data.buffer);
 
 		// draw the cells
-		for (y = 0; y < this.cellPeriodHeight; y += 1) {
-			for (x = 0; x < this.origCellPeriodWidth; x += 1) {
-				if (this.cellPeriodState6 && this.cellPeriod[y * this.origCellPeriodWidth + x] === -1){
-					pixCol = this.cellFrequencyRGB[-1];
-				} else {
-					p = cellCounts[y * this.origCellPeriodWidth + x];
-					pixCol = this.cellFrequencyRGB[index[p]];
-				}
+		for (i = 0; i < cells.length; i += 1) {
+			x = (this.cellPeriodState6 && this.cellPeriod[i] === -1) ? -1 : index[cellCounts[i]];
+			cells[i] = this.mapPixel(this.cellFrequencyRGB[x]);
+		}
+		this.paintCellMap(this.cellFrequencyCanvas, this.cellFrequencyContext, cells);
+	};
 
-				if (hexColours) {
-					hexColours[y * this.origCellPeriodWidth + x] = pixCol;
-				} else {
-					for (cy = 0; cy < cellSize; cy += 1) {
-						row = ((y + cellBorderSize) * cellSize + cy) * rowWidth + ((x + cellBorderSize) * cellSize);
-						for (cx = 0; cx < cellSize; cx += 1) {
-							data32[row + cx] = pixCol;
-						}
+	// count how many times each cell was born or died during the period
+	/** @returns {Uint32Array} */
+	Life.prototype.computeCellHeats = function(/** @type {Uint16Array} */ frames, /** @type {number} */ period, /** @type {number} */ boxWidth, /** @type {number} */ boxHeight, /** @type {number} */ bitFrameIn16Bits, /** @type {number} */ bitRowIn16Bits) {
+		var	/** @type {Uint32Array} */ heats = new Uint32Array(boxWidth * boxHeight),
+			/** @type {number} */ frame = 0,
+			/** @type {number} */ nextFrame = 0,
+			/** @type {number} */ changes = 0,
+			/** @type {number} */ bit = 0,
+			/** @type {number} */ p = 0,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0;
+
+		// compare each generation with the next one (the last is followed by the first)
+		for (p = 0; p < period; p += 1) {
+			frame = p * bitFrameIn16Bits;
+			nextFrame = (p === period - 1) ? 0 : frame + bitFrameIn16Bits;
+			for (y = 0; y < boxHeight; y += 1) {
+				for (x = 0; x < bitRowIn16Bits; x += 1) {
+					changes = frames[frame] ^ frames[nextFrame];
+					while (changes !== 0) {
+						// the leftmost cell is the most significant bit
+						bit = 31 - Math.clz32(changes);
+						changes ^= (1 << bit);
+						heats[y * boxWidth + (x << 4) + 15 - bit] += 1;
 					}
+					frame += 1;
+					nextFrame += 1;
 				}
 			}
 		}
 
-		// draw the bounded grid if required
-		if (this.boundedGridType !== -1) {
-			// use bounded grid colour
-			pixCol = boundedCol;
-		} else  {
-			// draw border of black cells
-			pixCol = blackCol;
-		}
+		return heats;
+	};
 
-		// hex maps have a different shape
-		if (this.isHex) {
-			this.drawHexMap(data32, rowWidth, colHeight, cellSize, rows, hexColours, blackCol, (drawGrid || this.boundedGridType !== -1) ? pixCol : gridCol, gridCol, drawGrid);
-		} else if (isTri) {
-			this.drawTriMap(data32, rowWidth, colHeight, cellSize, hexColours, (drawGrid || this.boundedGridType !== -1) ? pixCol : gridCol, gridCol, drawGrid);
-		} else {
-			this.drawSquareMapBorder(data32, rowWidth, colHeight, cellSize, pixCol, gridCol, boundedCol, drawGrid);
-		}
+	// create cell heat map
+	Life.prototype.createCellHeatMap = function() {
+		var	/** @type {number} */ x = 0,
+			/** @type {number} */ i = 0,
+			/** @type {number} */ first = 0,
+			/** @type {Array} */ colours = [],
+			/** @type {Array<number>} */ counts = [],
+			/** @type {Array<number>} */ index = [],
+			/** @type {Uint32Array} */ cells = new Uint32Array(this.cellPeriod.length),
+			/** @type {Uint32Array} */ heats = this.cellHeats;
 
-		// convert RGB array
-		if (this.cellPeriodState6) {
-			x = -1;
-		} else {
-			x = 0;
-		}
+		// find the size of the cells
+		this.sizeCellMap();
 
-		while (x < numCols) {
-			pixCol = this.cellFrequencyRGB[x];
-			if (this.littleEndian) {
-				red = pixCol & 255;
-				green = (pixCol >> 8) & 255;
-				blue = (pixCol >> 16) & 255;
-			} else {
-				red = pixCol >> 24;
-				green = (pixCol >> 16) & 255;
-				blue = (pixCol >> 8) & 255;
+		// count the cells with each heat (ignoring ones that were never alive)
+		for (i = 0; i < heats.length; i += 1) {
+			if (this.cellPeriod[i] > 0) {
+				x = heats[i];
+				counts[x] = (counts[x] | 0) + 1;
 			}
-			this.cellFrequencyRGB[x] = (red << 16) | (green << 8) | blue;
-
-			x += 1;
 		}
 
-		// update the image
-		this.cellFrequencyContext.putImageData(data, 0, 0);
+		this.uniqueCellHeats = [];
+		this.uniqueCellHeatsCounts = [];
+		for (i = 0; i < counts.length; i += 1) {
+			if (counts[i] !== undefined) {
+				index[i] = this.uniqueCellHeats.length;
+				this.uniqueCellHeats[index[i]] = i;
+				this.uniqueCellHeatsCounts[index[i]] = counts[i];
+			}
+		}
 
-		// save the cell period size
-		this.cellPeriodWidth = cellPeriodWidth;
-		this.cellFrequencyNumCols = numCols;
+		// use the same colour as the period map for cells that never change
+		if (this.uniqueCellHeats[0] === 0) {
+			colours[0] = "rgb(168,168,168)";
+			first = 1;
+		}
+
+		// go from blue for the lowest heat to red for the highest
+		x = this.uniqueCellHeats.length - first;
+		for (i = 0; i < x; i += 1) {
+			colours[i + first] = "hsl(" + (x === 1 ? 0 : Math.round(220 * (x - 1 - i) / (x - 1))) + ",100%,60%)";
+		}
+
+		// create a colour for state 6 cells if present
+		if (this.cellPeriodState6) {
+			colours[-1] = "rgb(96,96,96)";
+		}
+		this.convertMapColours(this.cellHeatContext, colours, this.cellHeatRGB);
+
+		// draw the cells
+		for (i = 0; i < cells.length; i += 1) {
+			x = this.cellPeriod[i];
+			if (x === 0) {
+				cells[i] = this.mapPixel(0);
+			} else {
+				cells[i] = this.mapPixel(this.cellHeatRGB[x === -1 ? -1 : index[heats[i]]]);
+			}
+		}
+		this.paintCellMap(this.cellHeatCanvas, this.cellHeatContext, cells);
 	};
 
 	// draw a right justified string
@@ -4843,6 +4785,30 @@ This file is part of LifeViewer
 		this.tableStartRow = 0;
 	};
 
+	// create heat table start and end row numbers
+	Life.prototype.createHeatTableRowNumbers = function(/** @type {MenuItem} */ label) {
+		var	/** @type {number} */ displayScale = this.view.viewMenu.xScale,
+			/** @type {number} */ rowHeight = 24 * displayScale,
+			/** @type {number} */ startY = label.relY + label.height,
+			/** @type {number} */ numRows = this.uniqueCellHeats.length;
+
+		if (this.cellHeats) {
+			if (this.cellPeriodState6) {
+				numRows += 1;
+			}
+
+			// see if the table would be off the bottom of the display (add 1 for the column headings)
+			if (startY + (rowHeight >> 1) + ((numRows + 1) * rowHeight) > this.displayHeight - 2 * 80 * displayScale) {
+				this.tableMaxRow = numRows - 1;
+			} else {
+				this.tableMaxRow = 0;
+			}
+		}
+
+		// go to top
+		this.tableStartRow = 0;
+	};
+
 	// home on the cell table
 	Life.prototype.cellTableHome = function() {
 		if (this.tableMaxRow !== 0) {
@@ -4877,14 +4843,64 @@ This file is part of LifeViewer
 		}
 	};
 
-	// draw cell period table under and in the style of the supplied label
-	Life.prototype.drawCellPeriodTable = function(/** @type {MenuItem} */ label) {
+	// get the rows for a cell table and map legend, highest first, as a list of columns and a colour for each
+	Life.prototype.getCellMapRows = function(/** @type {number} */ type) {
+		var	/** @type {Array<Array<string>>} */ rows = [],
+			/** @type {Array<number>} */ colours = [],
+			/** @type {number} */ value = 0,
+			/** @type {number} */ count = 0,
+			/** @type {number} */ i = 0;
+
+		switch (type) {
+			case ViewConstants.identifyDisplayPeriod:
+				this.cellTableHeadings = ["Period", "Count", "% Total", "% Rotor"];
+				for (i = this.popSubPeriodHelp.length - 1; i >= 0; i -= 1) {
+					value = this.popSubPeriodHelp[i];
+					count = this.popSubPeriod[value];
+					if (count > 0) {
+						rows[rows.length] = [String(value), String(count), this.floorPercent(count, this.popTotal), value > 1 ? this.floorPercent(count, this.popRotor) : ""];
+						colours[colours.length] = this.cellPeriodRGB[value];
+					}
+				}
+				break;
+
+			case ViewConstants.identifyDisplayHeat:
+				this.cellTableHeadings = ["Heat", "Count", "% Total", "% Rotor"];
+				for (i = this.uniqueCellHeats.length - 1; i >= 0; i -= 1) {
+					value = this.uniqueCellHeats[i];
+					count = this.uniqueCellHeatsCounts[i];
+					rows[rows.length] = [String(value), String(count), this.floorPercent(count, this.popTotal), value > 0 ? this.floorPercent(count, this.popRotor) : ""];
+					colours[colours.length] = this.cellHeatRGB[i];
+				}
+				break;
+
+			default:
+				this.cellTableHeadings = ["Frequency", "Count", "% Total"];
+				for (i = this.cellFrequencyNumCols - 1; i >= 0; i -= 1) {
+					count = this.uniqueCellCountsCounts[i];
+					rows[rows.length] = [String(this.uniqueCellCounts[i]), String(count), (100 * count / this.cellCountsTotal).toFixed(2) + "%"];
+					colours[colours.length] = this.cellFrequencyRGB[i];
+				}
+				break;
+		}
+
+		this.cellTableRows = rows;
+		this.cellTableColours = colours;
+	};
+
+	// get a percentage to two decimal places without rounding up
+	/** @returns {string} */
+	Life.prototype.floorPercent = function(/** @type {number} */ value, /** @type {number} */ total) {
+		return (Math.floor(10000 * value / total) / 100).toFixed(2) + "%";
+	};
+
+	// draw a cell period, heat or frequency table under and in the style of the supplied label
+	Life.prototype.drawCellTable = function(/** @type {MenuItem} */ label, /** @type {number} */ type) {
 		var	/** @type {number} */ i = 0,
 			/** @type {number} */ j = 0,
-			/** @type {number} */ k = 0,
 			/** @type {number} */ itemNum = 0,
 			/** @type {number} */ maxItem = 0,
-			/** @type {number} */ value = 0,
+			/** @type {number} */ k = 0,
 			/** @type {number} */ offset = 2,
 			/** @type {number} */ x = 0,
 			/** @type {number} */ displayScale = this.view.viewMenu.xScale,
@@ -4896,18 +4912,14 @@ This file is part of LifeViewer
 			/** @type {number} */ y = startY,
 			/** @type {number} */ rowHeight = 24 * displayScale,
 			/** @type {number} */ boxSize = 16 * displayScale,
-			/** @type {number} */ numCols = this.cellPeriodNumCols,
+			/** @type {number} */ numRows = 0,
 			/** @type {number} */ fieldWidth = (width >> 2) - 1,
 			/** @type {number} */ leftX = (this.displayWidth - width) >> 1,
 			/** @type {CanvasRenderingContext2D} */ ctx = this.context;
 
-		// get number of subperiods
-		if (this.popSubPeriod[this.popSubPeriod.length - 1] === 0) {
-			numCols -= 1;
-		}
-		if (this.popSubPeriod[1] === 0) {
-			numCols -= 1;
-		}
+		// get the rows
+		this.getCellMapRows(type);
+		numRows = this.cellTableRows.length;
 
 		// draw background
 		ctx.fillStyle = bgCol;
@@ -4915,10 +4927,8 @@ This file is part of LifeViewer
 
 		// calculate the height of the table including the column header row
 		y = rowHeight;
-		for (k = this.popSubPeriodHelp.length - 1; k >= 0; k -= 1) {
-			i = this.view.engine.popSubPeriodHelp[k];
-			value = this.popSubPeriod[i];
-			if (value > 0 && y + startY < this.displayHeight - 80 * displayScale) {
+		for (i = 0; i < numRows; i += 1) {
+			if (y + startY < this.displayHeight - 80 * displayScale) {
 				y += rowHeight;
 			}
 		}
@@ -4933,28 +4943,23 @@ This file is part of LifeViewer
 		for (j = 0; j < 2; j += 1) {
 			// draw the table header
 			x = leftX;
-			x = this.drawRightString("Period", fieldWidth, x, y, offset);
-			x = this.drawRightString("Count", fieldWidth, x, y, offset);
-			x = this.drawRightString("% Total", fieldWidth, x, y, offset);
-			x = this.drawRightString("% Rotor", fieldWidth, x, y, offset);
+			for (k = 0; k < this.cellTableHeadings.length; k += 1) {
+				x = this.drawRightString(this.cellTableHeadings[k], fieldWidth, x, y, offset);
+			}
 			y += rowHeight;
 
 			// draw the table rows
 			itemNum = 0;
 
-			for (k = this.popSubPeriodHelp.length - 1; k >= 0; k -= 1) {
-				i = this.view.engine.popSubPeriodHelp[k];
-				value = this.popSubPeriod[i];
-				if (value > 0 && (y - (rowHeight >> 1)) < this.displayHeight - 80 * displayScale) {
+			for (i = 0; i < numRows; i += 1) {
+				if ((y - (rowHeight >> 1)) < this.displayHeight - 80 * displayScale) {
 					if (itemNum >= (this.tableStartRow | 0)) {
 						// draw row data
 						x = leftX;
-						x = this.drawRightString(String(i), fieldWidth, x, y, offset);
-						x = this.drawRightString(String(value), fieldWidth, x, y, offset);
-						x = this.drawRightString((Math.floor(10000 * value / this.popTotal) / 100).toFixed(2) + "%", fieldWidth, x, y, offset);
-
-						if (i > 1) {
-							this.drawRightString((Math.floor(10000 * value / this.popRotor) / 100).toFixed(2) + "%", fieldWidth, x, y, offset);
+						for (k = 0; k < this.cellTableRows[i].length; k += 1) {
+							if (this.cellTableRows[i][k] !== "") {
+								x = this.drawRightString(this.cellTableRows[i][k], fieldWidth, x, y, offset);
+							}
 						}
 						y += rowHeight;
 					}
@@ -4972,110 +4977,7 @@ This file is part of LifeViewer
 		maxItem = itemNum;
 		itemNum = 0;
 		offset = ((28 * displayScale) >> 1);
-		for (k = this.popSubPeriodHelp.length - 1; k >= 0; k -= 1) {
-			i = this.view.engine.popSubPeriodHelp[k];
-			value = this.popSubPeriod[i];
-			if (value > 0 && itemNum < maxItem) {
-				if (itemNum >= (this.tableStartRow | 0)) {
-					x = leftX;
-
-					// draw box
-					ctx.fillStyle = this.view.menuManager.bgCol;
-					ctx.fillRect(leftX + (boxSize >> 1) + 2, y + offset + 2, boxSize, boxSize);
-					ctx.fillStyle = "#" + ("000000" + this.cellPeriodRGB[i].toString(16)).slice(-6);
-					ctx.fillRect(leftX + (boxSize >> 1), y + offset, boxSize, boxSize);
-					y += rowHeight;
-				}
-				itemNum += 1;
-			}
-		}
-
-		// set the page size
-		if (this.tableStartRow === 0) {
-			this.tablePageSize = Math.max(0, maxItem - 1);
-		}
-	};
-
-	// draw cell frequency table under and in the style of the supplied label
-	Life.prototype.drawCellFrequencyTable = function(/** @type {MenuItem} */ label) {
-		var	/** @type {number} */ i = 0,
-			/** @type {number} */ j = 0,
-			/** @type {number} */ itemNum = 0,
-			/** @type {number} */ maxItem = 0,
-			/** @type {number} */ value = 0,
-			/** @type {number} */ offset = 2,
-			/** @type {number} */ x = 0,
-			/** @type {number} */ displayScale = this.view.viewMenu.xScale,
-			/** @type {number} */ startY = label.y + label.height,
-			/** @type {number} */ width = label.width,
-			/** @type {number} */ alpha = label.bgAlpha,
-			/** @type {string} */ bgCol = label.bgCol,
-			/** @type {string} */ fgCol = label.fgCol,
-			/** @type {number} */ y = startY,
-			/** @type {number} */ rowHeight = 24 * displayScale,
-			/** @type {number} */ boxSize = 16 * displayScale,
-			/** @type {number} */ numCols = this.cellFrequencyNumCols,
-			/** @type {number} */ fieldWidth = (width >> 2) - 1,
-			/** @type {number} */ leftX = (this.displayWidth - width) >> 1,
-			/** @type {CanvasRenderingContext2D} */ ctx = this.context;
-
-		// draw background
-		ctx.fillStyle = bgCol;
-		ctx.globalAlpha = alpha;
-
-		// calculate the height of the table including the column header row
-		y = rowHeight;
-		for (i = numCols - 1; i >= 0; i -= 1) {
-			if (y + startY < this.displayHeight - 80 * displayScale) {
-				y += rowHeight;
-			}
-		}
-		ctx.fillRect(leftX, startY, width, y);
-
-		// draw shadow and then text
-		ctx.font = ((20 * displayScale) | 0) + "px Arial";
-		ctx.globalAlpha = 1;
-		ctx.fillStyle = bgCol;
-		y = startY + (rowHeight >> 1);
-
-		for (j = 0; j < 2; j += 1) {
-			// draw the table header
-			x = leftX;
-			x = this.drawRightString("Frequency", fieldWidth, x, y, offset);
-			x = this.drawRightString("Count", fieldWidth, x, y, offset);
-			x = this.drawRightString("% Total", fieldWidth, x, y, offset);
-			y += rowHeight;
-
-			// draw the table rows
-			itemNum = 0;
-
-			for (i = numCols - 1; i >= 0; i -= 1) {
-				value = this.uniqueCellCounts[i];
-				if ((y - (rowHeight >> 1)) < this.displayHeight - 80 * displayScale) {
-					if (itemNum >= (this.tableStartRow | 0)) {
-						// draw row data
-						x = leftX;
-						x = this.drawRightString(String(value), fieldWidth, x, y, offset);
-						x = this.drawRightString(String(this.uniqueCellCountsCounts[i]), fieldWidth, x, y, offset);
-						x = this.drawRightString(String((100 * this.uniqueCellCountsCounts[i] / this.cellCountsTotal).toFixed(2)) + "%", fieldWidth, x, y, offset);
-						y += rowHeight;
-					}
-					itemNum += 1;
-				}
-			}
-
-			// switch to drawing text
-			y = startY + (rowHeight >> 1);
-			offset = 0;
-			ctx.fillStyle = fgCol;
-		}
-
-		// draw the legend
-		maxItem = itemNum;
-		itemNum = 0;
-		offset = ((28 * displayScale) >> 1);
-		for (i = numCols - 1; i >= 0; i -= 1) {
-			value = this.cellFrequencyCounts[i];
+		for (i = 0; i < numRows; i += 1) {
 			if (itemNum < maxItem) {
 				if (itemNum >= (this.tableStartRow | 0)) {
 					x = leftX;
@@ -5083,7 +4985,7 @@ This file is part of LifeViewer
 					// draw box
 					ctx.fillStyle = this.view.menuManager.bgCol;
 					ctx.fillRect(leftX + (boxSize >> 1) + 2, y + offset + 2, boxSize, boxSize);
-					ctx.fillStyle = "#" + ("000000" + this.cellFrequencyRGB[i].toString(16)).slice(-6);
+					ctx.fillStyle = "#" + ("000000" + this.cellTableColours[i].toString(16)).slice(-6);
 					ctx.fillRect(leftX + (boxSize >> 1), y + offset, boxSize, boxSize);
 					y += rowHeight;
 				}
@@ -5097,215 +4999,23 @@ This file is part of LifeViewer
 		}
 	};
 
-	// draw cell period map
-	Life.prototype.drawCellPeriodMap = function(/** @type {MenuItem} */ label) {
-		var	/** @type {number} */ x = 0,
-			/** @type {number} */ y = 0,
-			/** @type {number} */ p = 0,
-			/** @type {number} */ s = 0,
-			/** @type {number} */ k = 0,
-			/** @type {number} */ displayScale = this.view.viewMenu.xScale,
-			/** @type {number} */ legendWidth = 50 * displayScale,
-			/** @type {number} */ rowSize = 15 * displayScale,
-			/** @type {number} */ colSize = 16 * displayScale,
-			/** @type {number} */ boxSize = (rowSize * 0.7) | 0,
-			/** @type {number} */ width = this.displayWidth - (displayScale * (legendWidth + legendWidth + 20)),
-			/** @type {number} */ height = this.displayHeight - (displayScale * 90),
-			/** @type {number} */ numCols = this.cellPeriodNumCols,
-			/** @type {number} */ cellSize = this.cellPeriodCellSize,
-			/** @type {number} */ cellBorderSize = this.cellBorderSize,
-			/** @type {number} */ leftX = 0,
-			/** @type {number} */ bottomY = 0,
-			/** @type {number} */ maxY = 0,
-			/** @type {number} */ itemNum = 0,
-			/** @type {number} */ legendCols = 1,
-			/** @type {number} */ alpha = label.bgAlpha,
-			/** @type {string} */ fgCol = label.fgCol,
-			/** @type {string} */ bgCol = label.bgCol,
-			/** @type {CanvasRenderingContext2D} */ ctx = this.context,
-			/** @type {number} */ maxLabelWidth = 0,
-			/** @type {number} */ legendBorder = displayScale * 80,
-			/** @type {number} */ yFactor = this.getYFactor();
+	// get the canvas for a cell map
+	/** @returns {HTMLCanvasElement} */
+	Life.prototype.getCellMapCanvas = function(/** @type {number} */ type) {
+		switch (type) {
+			case ViewConstants.identifyDisplayPeriod:
+				return this.cellPeriodCanvas;
 
-		// scale the image to fit
-		x = width / ((this.cellPeriodWidth + cellBorderSize + cellBorderSize) * cellSize);
-		y = height / ((this.cellPeriodHeight + cellBorderSize + cellBorderSize) * cellSize);
+			case ViewConstants.identifyDisplayHeat:
+				return this.cellHeatCanvas;
 
-		if (x > y) {
-			s = y;
-		} else {
-			s = x;
-		}
-
-		// make cells integer width if scale >= 1
-		if (this.cellMapShaped) {
-			// hexagons and triangles are already the right size and shape
-			s = 1;
-			yFactor = 1;
-		} else if (cellSize === 2 && s >= 0.5) {
-			s = ((s * 2) | 0) / 2;
-		} else if (s >= 1) {
-			s |= 0;
-		}
-
-		// recompute size based on scale factor
-		x = this.cellPeriodCanvas.width * s;
-		y = this.cellPeriodCanvas.height * s;
-
-		// render the map centered on the display
-		ctx.save();
-		leftX = ((this.displayWidth - x) / 2);
-		bottomY = ((this.displayHeight - y) / 2);
-		ctx.translate(this.displayWidth >> 1, this.displayHeight >> 1);
-		if (yFactor > 1 && y * yFactor > height - 160) {
-			ctx.scale(s / yFactor, s);
-		} else {
-			ctx.scale(s, s * yFactor);
-		}
-
-		// use image smoothing for scales below 1 pixel per cell
-		if (s < 1 || s * yFactor <= 1 || s / yFactor < 1) {
-			ctx.imageSmoothingEnabled = true;
-		} else {
-			ctx.imageSmoothingEnabled = false;
-		}
-		ctx.drawImage(this.cellPeriodCanvas, -(this.cellPeriodCanvas.width >> 1), -(this.cellPeriodCanvas.height >> 1));
-		ctx.imageSmoothingEnabled = false;
-		ctx.restore();
-
-		// draw the legend
-		leftX = 55 * displayScale;
-		bottomY = 180 * displayScale;
-		ctx.font = ((11 * displayScale) | 0) + "px Arial";
-		if (this.popSubPeriod[this.popSubPeriod.length - 1] === 0) {
-			numCols -= 1;
-		}
-		if (this.popSubPeriod[1] === 0) {
-			numCols -= 1;
-		}
-		if (this.cellPeriodState6) {
-			numCols += 1;
-		}
-
-		// set the box width to the longest period value or the State 6 label
-		y = 0;
-		for (k = this.popSubPeriodHelp.length - 1; k >= 0; k -= 1) {
-			x = this.popSubPeriodHelp[k];
-			p = this.popSubPeriod[x];
-			if (p > 0) {
-				if (x > y) {
-					y = x;
-				}
-			}
-		}
-		maxLabelWidth = ctx.measureText(String(y) + " ").width;
-		if (this.cellPeriodState6) {
-			if (this.isExtended) {
-				y = ctx.measureText(LifeConstants.state3Label + " ").width;
-			} else {
-				y = ctx.measureText(LifeConstants.state6Label + " ").width;
-			}
-			if (y > maxLabelWidth) {
-				maxLabelWidth = y;
-			}
-		}
-
-		// check if the legend fits in one column
-		y = 0;
-		maxY = 0;
-		for (k = this.popSubPeriodHelp.length - 1; k >= 0; k -= 1) {
-			x = this.popSubPeriodHelp[k];
-			p = this.popSubPeriod[x];
-			if (p > 0) {
-				if (y >= this.displayHeight - 2 * legendBorder) {
-					if (y > maxY) {
-						maxY = y;
-					}
-					y = 0;
-					legendCols += 1;
-				} else {
-					y += rowSize;
-				}
-			}
-		}
-
-		if (legendCols > 1) {
-			bottomY = legendBorder;
-		} else {
-			bottomY = (this.displayHeight - y) / 2;
-		}
-
-		// draw the legend box
-		ctx.globalAlpha = alpha;
-		ctx.fillStyle = bgCol;
-
-		if (legendCols > 1) {
-			ctx.fillRect(leftX - legendWidth - 2, bottomY - 2, boxSize + maxLabelWidth + 8 * displayScale, maxY);
-		} else {
-			ctx.fillRect(leftX - legendWidth - 2, bottomY - 2, boxSize + maxLabelWidth + 8 * displayScale, (numCols + 2) * rowSize + 3 * displayScale);
-		}
-		ctx.globalAlpha = 1;
-
-		// draw each legend entry
-		y = 0;
-		itemNum = 0;
-
-		// check for state 6 cells
-		if (this.cellPeriodState6 && itemNum >= (this.tableStartRow | 0)) {
-			// draw colour
-			ctx.fillStyle = this.view.menuManager.bgCol;
-			ctx.fillRect(leftX - legendWidth + 2, bottomY + y + 2, boxSize, boxSize);
-			ctx.fillStyle = "#" + ("000000" + this.cellPeriodRGB[-1].toString(16)).slice(-6);
-			ctx.fillRect(leftX - legendWidth, bottomY + y, boxSize, boxSize);
-
-			// draw period
-			if (this.isExtended) {
-				ctx.fillStyle = bgCol;
-				ctx.fillText(LifeConstants.state3Label, leftX - legendWidth + colSize + 2, bottomY + y + 2 + (7 * displayScale));
-				ctx.fillStyle = fgCol;
-				ctx.fillText(LifeConstants.state3Label, leftX - legendWidth + colSize, bottomY + y + (7 * displayScale));
-			} else {
-				ctx.fillStyle = bgCol;
-				ctx.fillText(LifeConstants.state6Label, leftX - legendWidth + colSize + 2, bottomY + y + 2 + (7 * displayScale));
-				ctx.fillStyle = fgCol;
-				ctx.fillText(LifeConstants.state6Label, leftX - legendWidth + colSize, bottomY + y + (7 * displayScale));
-			}
-
-			y += rowSize;
-			itemNum += 1;
-		}
-
-		for (k = this.popSubPeriodHelp.length - 1; k >= 0; k -= 1) {
-			x = this.popSubPeriodHelp[k];
-			p = this.popSubPeriod[x];
-			if (p > 0 && y < this.displayHeight - 2 * legendBorder) {
-				if (itemNum >= (this.tableStartRow | 0)) {
-					// draw colour
-					ctx.fillStyle = this.view.menuManager.bgCol;
-					ctx.fillRect(leftX - legendWidth + 2, bottomY + y + 2 + (1 * displayScale), boxSize, boxSize);
-					ctx.fillStyle = "#" + ("000000" + this.cellPeriodRGB[x].toString(16)).slice(-6);
-					ctx.fillRect(leftX - legendWidth, bottomY + y + (1 * displayScale), boxSize, boxSize);
-
-					// draw period
-					ctx.fillStyle = bgCol;
-					ctx.fillText(String(x), leftX - legendWidth + colSize + 2, bottomY + y + 2 + (7 * displayScale));
-					ctx.fillStyle = fgCol;
-					ctx.fillText(String(x), leftX - legendWidth + colSize, bottomY + y + (7 * displayScale));
-
-					y += rowSize;
-				}
-				itemNum += 1;
-			}
-		}
-
-		// set the page size
-		if (this.tableStartRow === 0) {
-			this.tablePageSize = itemNum - 1;
+			default:
+				return this.cellFrequencyCanvas;
 		}
 	};
 
-	// draw cell frequency map
-	Life.prototype.drawCellFrequencyMap = function(/** @type {MenuItem} */ label) {
+	// draw a cell period, heat or frequency map
+	Life.prototype.drawCellMap = function(/** @type {MenuItem} */ label, /** @type {number} */ type) {
 		var	/** @type {number} */ x = 0,
 			/** @type {number} */ y = 0,
 			/** @type {number} */ s = 0,
@@ -5330,8 +5040,11 @@ This file is part of LifeViewer
 			/** @type {CanvasRenderingContext2D} */ ctx = this.context,
 			/** @type {number} */ maxLabelWidth = 0,
 			/** @type {number} */ legendBorder = displayScale * 80,
-			/** @type {Uint32Array} */ uniqueCounts = this.uniqueCellCounts,
+			/** @type {HTMLCanvasElement} */ canvas = this.getCellMapCanvas(type),
 			/** @type {number} */ yFactor = this.getYFactor();
+
+		// get the values for the legend
+		this.getCellMapRows(type);
 
 		// scale the image to fit
 		x = width / ((this.cellPeriodWidth + cellBorderSize + cellBorderSize) * cellSize);
@@ -5355,8 +5068,8 @@ This file is part of LifeViewer
 		}
 
 		// recompute size based on scale factor
-		x = this.cellFrequencyCanvas.width * s;
-		y = this.cellFrequencyCanvas.height * s;
+		x = canvas.width * s;
+		y = canvas.height * s;
 
 		// render the map centered on the display
 		ctx.save();
@@ -5375,7 +5088,7 @@ This file is part of LifeViewer
 		} else {
 			ctx.imageSmoothingEnabled = false;
 		}
-		ctx.drawImage(this.cellFrequencyCanvas, -(this.cellFrequencyCanvas.width >> 1), -(this.cellFrequencyCanvas.height >> 1));
+		ctx.drawImage(canvas, -(canvas.width >> 1), -(canvas.height >> 1));
 		ctx.imageSmoothingEnabled = false;
 		ctx.restore();
 
@@ -5384,8 +5097,8 @@ This file is part of LifeViewer
 		bottomY = 180 * displayScale;
 		ctx.font = ((11 * displayScale) | 0) + "px Arial";
 
-		// set the box width to the longest unique cell count value
-		maxLabelWidth = ctx.measureText(String(uniqueCounts[uniqueCounts.length - 1]) + " ").width;
+		// set the box width to the highest value or the State 6 label
+		maxLabelWidth = ctx.measureText(this.cellTableRows[0][0] + " ").width;
 		if (this.cellPeriodState6) {
 			if (this.isExtended) {
 				y = ctx.measureText(LifeConstants.state3Label + " ").width;
@@ -5398,7 +5111,7 @@ This file is part of LifeViewer
 		}
 
 		// check if the legend fits in one column
-		numCols = uniqueCounts.length;
+		numCols = this.cellTableRows.length;
 		if (this.cellPeriodState6) {
 			numCols += 1;
 		}
@@ -5443,7 +5156,7 @@ This file is part of LifeViewer
 			// draw colour
 			ctx.fillStyle = this.view.menuManager.bgCol;
 			ctx.fillRect(leftX - legendWidth + 2, bottomY + y + 2, boxSize, boxSize);
-			ctx.fillStyle = "#" + ("000000" + this.cellPeriodRGB[-1].toString(16)).slice(-6);
+			ctx.fillStyle = "#" + ("000000" + (0x606060).toString(16)).slice(-6);
 			ctx.fillRect(leftX - legendWidth, bottomY + y, boxSize, boxSize);
 
 			// draw period
@@ -5464,20 +5177,20 @@ This file is part of LifeViewer
 			numCols -= 1;
 		}
 
-		for (x = numCols - 1; x >= 0; x -= 1) {
+		for (x = 0; x < numCols; x += 1) {
 			if (y < this.displayHeight - 2 * legendBorder) {
 				if (itemNum >= (this.tableStartRow | 0)) {
 					// draw colour
 					ctx.fillStyle = this.view.menuManager.bgCol;
 					ctx.fillRect(leftX - legendWidth + 2, bottomY + y + 2 + (1 * displayScale), boxSize, boxSize);
-					ctx.fillStyle = "#" + ("000000" + this.cellFrequencyRGB[x].toString(16)).slice(-6);
+					ctx.fillStyle = "#" + ("000000" + this.cellTableColours[x].toString(16)).slice(-6);
 					ctx.fillRect(leftX - legendWidth, bottomY + y + (1 * displayScale), boxSize, boxSize);
 
-					// draw period
+					// draw value
 					ctx.fillStyle = bgCol;
-					ctx.fillText(String(uniqueCounts[x]), leftX - legendWidth + colSize + 2, bottomY + y + 2 + (7 * displayScale));
+					ctx.fillText(this.cellTableRows[x][0], leftX - legendWidth + colSize + 2, bottomY + y + 2 + (7 * displayScale));
 					ctx.fillStyle = fgCol;
-					ctx.fillText(String(uniqueCounts[x]), leftX - legendWidth + colSize, bottomY + y + (7 * displayScale));
+					ctx.fillText(this.cellTableRows[x][0], leftX - legendWidth + colSize, bottomY + y + (7 * displayScale));
 
 					y += rowSize;
 				}
@@ -7082,9 +6795,12 @@ This file is part of LifeViewer
 				}
 			}
 
-			// check for hexagonal Mod
+			// check for hexagonal or triangular Mod
 			if (this.isHex) {
 				this.checkHexMod(hexModState, extent, p, period, rulesAlternate, deltaX, deltaY);
+			} else if (this.isTriangular) {
+				// convert the distance moved to the lattice used for hexagonal cells
+				this.checkHexMod(hexModState, extent, p, period, rulesAlternate, deltaX + deltaY, deltaY * 2);
 			}
 
 			// ignore hex or triangular patterns
@@ -7357,6 +7073,8 @@ This file is part of LifeViewer
 
 			t = performance.now();
 			this.createCellFrequencyMap(cellCounts, period);
+			this.cellHeats = this.computeCellHeats(frames, period, boxWidth, boxHeight, bitFrameIn16Bits, bitRowIn16Bits);
+			this.createCellHeatMap();
 			t = performance.now() - t;
 			//console.log("created frequency map in", (t / 1000).toFixed(1) + " seconds");
 		} else {
@@ -7787,13 +7505,6 @@ This file is part of LifeViewer
 			this.popRotor = rotor;
 		}
 
-		// check if all cells were in rotor
-		if (rotor === boxWidth * boxHeight) {
-			this.identifyAllCells = true;
-		} else {
-			this.identifyAllCells = false;
-		}
-
 		// temperature
 		if (type === "Oscillator") {
 			if (rotor === 0) {
@@ -7807,9 +7518,9 @@ This file is part of LifeViewer
 		activeResult = String(rotor + " | " + stator + " | " + (rotor + stator));
 
 		// mod value
-		if (this.isHex) {
+		if (this.isHex || this.isTriangular) {
 			modResult = (this.modValue <= 0) ? String(period) : this.modValue + " (" + this.modHexName + ")";
-		} else if (!this.isTriangular) {
+		} else {
 			if (this.modValue <= 0) {
 				this.modValue = period;
 				modResult = String(this.modValue);
@@ -22912,18 +22623,15 @@ This file is part of LifeViewer
 
 			// compute the maximum data value based on data types selected
 			this.maxDataValue = 0;
-			if (this.boundedGridType === -1) {
-				if (view.graphShowBirths) {
-					this.maxDataValue = this.maxBirthsValue;
-				}
-
-				if (view.graphShowDeaths) {
-					if (this.maxDeathsValue > this.maxDataValue) {
-						this.maxDataValue = this.maxDeathsValue;
-					}
+			if (view.graphShowBirths) {
+				this.maxDataValue = this.maxBirthsValue;
+			}
+			if (view.graphShowDeaths) {
+				if (this.maxDeathsValue > this.maxDataValue) {
+					this.maxDataValue = this.maxDeathsValue;
 				}
 			}
-			if (this.boundedGridType !== -1 || view.graphShowPopulation) {
+			if (view.graphShowPopulation) {
 				if (this.maxPopValue > this.maxDataValue) {
 					this.maxDataValue = this.maxPopValue;
 				}
@@ -22989,36 +22697,31 @@ This file is part of LifeViewer
 				}
 			}
 
-			// only draw births and deaths if grid is not bounded
-			if (this.boundedGridType === -1) {
-				// draw deaths unless disabled
-				if (view.graphShowDeaths) {
-					this.renderGraph(ctx, graphDeathColor, displayX, graphHeight - borderY - borderAxis, borderX, borderY, borderAxis, this.deathGraphData, lines);
-				}
-
-				// draw births unless disabled
-				if (view.graphShowBirths) {
-					this.renderGraph(ctx, graphBirthColor, displayX, graphHeight - borderY - borderAxis, borderX, borderY, borderAxis, this.birthGraphData, lines);
-				}
+			// draw deaths unless disabled
+			if (view.graphShowDeaths) {
+				this.renderGraph(ctx, graphDeathColor, displayX, graphHeight - borderY - borderAxis, borderX, borderY, borderAxis, this.deathGraphData, lines);
 			}
 
-			// draw population unless disabled but always show in bounded grids
-			if (this.boundedGridType !== -1 || view.graphShowPopulation) {
+			// draw births unless disabled
+			if (view.graphShowBirths) {
+				this.renderGraph(ctx, graphBirthColor, displayX, graphHeight - borderY - borderAxis, borderX, borderY, borderAxis, this.birthGraphData, lines);
+			}
+
+			// draw population unless disabled
+			if (view.graphShowPopulation) {
 				this.renderGraph(ctx, graphAliveColor, displayX, graphHeight - borderY - borderAxis, borderX, borderY, borderAxis, this.popGraphData, lines);
 			}
 
 			// if nothing selected to draw display a message
-			if (this.boundedGridType === -1) {
-				if (!(view.graphShowDeaths || view.graphShowBirths || view.graphShowPopulation)) {
-					ctx.save();
-					ctx.font = ((24 * xScale) | 0) + "px Arial";
-					ctx.translate(this.displayWidth / 2, this.displayHeight / 2);
-					ctx.fillStyle = view.menuManager.bgCol;
-					ctx.fillText("Select Data", 2, 2);
-					ctx.fillStyle = graphAxisColor;
-					ctx.fillText("Select Data", 0, 0);
-					ctx.restore();
-				}
+			if (!(view.graphShowDeaths || view.graphShowBirths || view.graphShowPopulation)) {
+				ctx.save();
+				ctx.font = ((24 * xScale) | 0) + "px Arial";
+				ctx.translate(this.displayWidth / 2, this.displayHeight / 2);
+				ctx.fillStyle = view.menuManager.bgCol;
+				ctx.fillText("Select Data", 2, 2);
+				ctx.fillStyle = graphAxisColor;
+				ctx.fillText("Select Data", 0, 0);
+				ctx.restore();
 			}
 
 			// draw axes
@@ -23578,19 +23281,21 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ colourGrid = this.colourGrid,
 			/** @type {Array<Uint16Array>} */ grid16 = this.grid16,
 			/** @type {Uint8Array} */ colourRow = null,
+			/** @type {Uint8Array} */ populations = this.pcaPopulations,
 			/** @type {Uint16Array} */ gridRow = null;
 
 		if (this.isPCA) {
 			if ((this.counter & 1) !== 0) {
 				colourGrid = this.nextColourGrid;
 			}
+			// count the cells in each state (values up to the number of history states are dead)
+			for (state = 0; state < 256; state += 1) {
+				populations[state] = (state > this.historyStates ? bitCounts16[state - this.historyStates] : 0);
+			}
 			for (y = bottomY; y <= topY; y += 1) {
 				colourRow = colourGrid[y];
 				for (x = leftX; x <= rightX; x += 1) {
-					state = colourRow[x];
-					if (state > this.historyStates) {
-						population += bitCounts16[state - this.historyStates];
-					}
+					population += populations[colourRow[x]];
 				}
 			}
 		} else {
@@ -49955,20 +49660,37 @@ This file is part of LifeViewer
 		this.deaths = deaths;
 	};
 
+	// convert a row of the colour grid for the PCA iterator, including the group of 4 cells before the first and after the last
+	Life.prototype.getPCARow = function(/** @type {Uint32Array} */ gridRow, /** @type {Uint32Array} */ row, /** @type {number} */ firstGroup, /** @type {number} */ lastGroup, /** @type {number} */ empty) {
+		var	/** @type {Uint8Array} */ cells = this.pcaCells,
+			/** @type {number} */ values = 0,
+			/** @type {number} */ i = Math.max(0, firstGroup - 1),
+			/** @type {number} */ last = Math.min((this.width >> 2) - 1, lastGroup + 1);
+
+		while (i <= last) {
+			values = gridRow[i] | 0;
+			row[i + 1] = (values === 0 ? empty : cells[values & 255] | (cells[(values >> 8) & 255] << 8) | (cells[(values >> 16) & 255] << 16) | (cells[values >>> 24] << 24));
+			i += 1;
+		}
+	};
+
 	// next generation for PCA rules
+	// 4 cells are processed at once: a cell receives one particle from each neighbour so its next state only depends on 4 bits
 	Life.prototype.nextGenerationPCATile = function() {
 		var	/** @type {Uint16Array} */ indexLookup = this.margolusLookup1,
 			/** @type {number} */ y = 0,
 			/** @type {number} */ x = 0,
-			/** @type {Array<Uint8Array>} */ grid = this.colourGrid,
-			/** @type {Array<Uint8Array>} */ nextGrid = this.nextColourGrid,
+			/** @type {number} */ i = 0,
+			/** @type {Array<Uint32Array>} */ grid32 = this.colourGrid32,
+			/** @type {Array<Uint32Array>} */ nextGrid32 = this.nextColourGrid32,
+			/** @type {Uint32Array} */ gridRow32 = null,
+			/** @type {Uint32Array} */ nextRow32 = null,
 			/** @type {BoundingBox} */ zoomBox = this.zoomBox,
 			/** @type {BoundingBox} */ historyBox = this.historyBox,
 			/** @type {number} */ leftX = historyBox.leftX,
 			/** @type {number} */ bottomY = historyBox.bottomY,
 			/** @type {number} */ rightX = historyBox.rightX,
 			/** @type {number} */ topY = historyBox.topY,
-			/** @type {number} */ state = 0,
 			/** @type {number} */ index = 0,
 			/** @type {number} */ population = 0,
 			/** @type {number} */ births = 0,
@@ -49982,26 +49704,62 @@ This file is part of LifeViewer
 			/** @type {number} */ zRightX = 0,
 			/** @type {number} */ zTopY = 0,
 			/** @type {Array<Uint16Array>} */ colourTileGrid = this.colourTileHistoryGrid,
-			/** @type {Uint8Array} */ aboveRow = null,
-			/** @type {Uint8Array} */ gridRow = null,
-			/** @type {Uint8Array} */ belowRow = null,
 			/** @type {Uint16Array} */ tileRow = null,
-			/** @type {Uint8Array} */ nextRow = null,
-			/** @type {boolean} */ rowAlive = false,
-			/** @type {boolean} */ zAlive = false,
 			/** @type {Uint8Array} */ bitCounts = this.bitCounts16,
+			/** @type {Array<Uint8Array>} */ nextGrid = this.nextColourGrid,
+			/** @type {Uint8Array} */ nextRow = null,
+
+			// lookups for each colour grid value: the cell (state in the low 4 bits, particles sent to neighbours in the high 4 bits)
+			// and the next value if the cell is not alive
+			/** @type {Uint8Array} */ cells = this.pcaCells,
+			/** @type {Uint8Array} */ deadNext = this.pcaDeadNext,
+
+			// next state for each set of incoming particles
+			/** @type {Uint8Array} */ rule = this.pcaRule,
+
+			// next colour grid values (low 16 bits) and states (next 8 bits) for the incoming particles of two cells,
+			// and a mask of the ones that are not alive
+			/** @type {Uint32Array} */ pairs = this.pcaPairs,
+			/** @type {Uint16Array} */ pairsDead = this.pcaPairsDead,
+
+			// rows of cells
+			/** @type {Array<Uint32Array>} */ rows = this.pcaRows,
+			/** @type {Uint32Array} */ above = null,
+			/** @type {Uint32Array} */ centre = null,
+			/** @type {Uint32Array} */ below = null,
+
+			// groups of 4 cells to process
+			/** @type {number} */ firstGroup = 0,
+			/** @type {number} */ lastGroup = 0,
+			/** @type {number} */ firstMask = 0,
+			/** @type {number} */ lastMask = 0,
+			/** @type {number} */ mask = 0,
+
+			// first and last group in the row with cells or history, and with cells
+			/** @type {number} */ firstUsed = 0,
+			/** @type {number} */ lastUsed = 0,
+			/** @type {number} */ firstAlive = 0,
+			/** @type {number} */ lastAlive = 0,
+
+			// 4 cells
+			/** @type {number} */ values = 0,
+			/** @type {number} */ current = 0,
+			/** @type {number} */ incoming = 0,
+			/** @type {number} */ index1 = 0,
+			/** @type {number} */ pair0 = 0,
+			/** @type {number} */ pair1 = 0,
+			/** @type {number} */ next = 0,
+			/** @type {number} */ states = 0,
+
+			// 4 empty cells and what they receive from each other
+			/** @type {number} */ empty = 0,
+			/** @type {boolean} */ skipEmpty = false,
 
 			// maximum dead state number
 			/** @type {number} */ deadState = this.historyStates,
 
 			// minimum dead state number
 			/** @type {number} */ minDeadState = (this.historyStates > 0 ? 1 : 0),
-
-			// cells
-			/** @type {number} */ n = 0,
-			/** @type {number} */ e = 0,
-			/** @type {number} */ s = 0,
-			/** @type {number} */ w = 0,
 
 			// bounded grid width and height
 			/** @type {number} */ width = this.boundedGridWidth,
@@ -50041,7 +49799,8 @@ This file is part of LifeViewer
 
 		// select the correct grid
 		if ((this.counter & 1) !== 0) {
-			grid = this.nextColourGrid;
+			grid32 = this.nextColourGrid32;
+			nextGrid32 = this.colourGrid32;
 			nextGrid = this.colourGrid;
 
 			// check for reverse playback
@@ -50055,8 +49814,6 @@ This file is part of LifeViewer
 				}
 			}
 		} else {
-			grid = this.colourGrid;
-			nextGrid = this.nextColourGrid;
 			if (this.altSpecified) {
 				indexLookup = this.margolusLookup2;
 			}
@@ -50093,108 +49850,176 @@ This file is part of LifeViewer
 		this.pcaDoneBox.rightX = rightX + 1;
 		this.pcaDoneBox.topY = topY + 1;
 
-		// process each cell in the bounding box
+		// incoming particles are bit 0 from n, 1 from w, 2 from s and 3 from e
+		for (x = 0; x < 16; x += 1) {
+			if (this.reverseMargolus) {
+				rule[x] = x;
+				index = (indexLookup[x << 4] & 1) | (indexLookup[x] & 2) | (indexLookup[x << 12] & 4) | (indexLookup[x << 8] & 8);
+			} else {
+				rule[x] = indexLookup[((x & 1) << 6) | ((x & 2) << 2) | ((x & 4) << 10) | ((x & 8) << 6)];
+				index = ((x & 4) >> 2) | ((x & 8) >> 2) | ((x & 1) << 2) | ((x & 2) << 2);
+			}
+			cells[deadState + x] = x | (index << 4);
+		}
+
+		// states that are not alive are the same as an empty cell
+		cells.fill(cells[deadState], 0, deadState);
+		empty = (cells[0] * 0x01010101) | 0;
+		skipEmpty = (indexLookup[0] === 0);
+
+		// create the lookups
+		for (x = 0; x < 256; x += 1) {
+			deadNext[x] = (x > deadState ? deadState : (x > minDeadState ? x - 1 : x));
+			index = rule[x & 15];
+			index1 = rule[x >> 4];
+			pairs[x] = (index > 0 ? index + deadState : 0) | ((index1 > 0 ? index1 + deadState : 0) << 8) | (index << 16) | (index1 << 20);
+			pairsDead[x] = (index > 0 ? 0 : 0x00ff) | (index1 > 0 ? 0 : 0xff00);
+		}
+
+		// allocate the rows if needed (with an extra group at each end)
+		if (rows.length === 0 || rows[0].length < (this.width >> 2) + 2) {
+			for (i = 0; i < 3; i += 1) {
+				rows[i] = new Uint32Array((this.width >> 2) + 2);
+			}
+		}
+		for (i = 0; i < 3; i += 1) {
+			rows[i][0] = empty;
+			rows[i][(this.width >> 2) + 1] = empty;
+		}
+
+		// find the groups to process and which cells in the first and last are in the bounding box
+		firstGroup = (leftX - 1) >> 2;
+		lastGroup = (rightX + 1) >> 2;
+		firstMask = -1 << (((leftX - 1) & 3) << 3);
+		lastMask = -1 >>> ((3 - ((rightX + 1) & 3)) << 3);
+
+		// get the first two rows
+		if (bottomY <= topY + 2 && firstGroup <= lastGroup) {
+			this.getPCARow(grid32[bottomY - 2], rows[(bottomY - 2) % 3], firstGroup, lastGroup, empty);
+			this.getPCARow(grid32[bottomY - 1], rows[(bottomY - 1) % 3], firstGroup, lastGroup, empty);
+		} else {
+			// nothing to process
+			topY = bottomY - 3;
+		}
+
+		// process each row in the bounding box
 		for (y = bottomY - 1; y <= topY + 1; y += 1) {
-			aboveRow = grid[y - 1];
-			gridRow = grid[y];
-			belowRow = grid[y + 1];
+			above = rows[(y - 1) % 3];
+			centre = rows[y % 3];
+			below = rows[(y + 1) % 3];
+			this.getPCARow(grid32[y + 1], below, firstGroup, lastGroup, empty);
+			gridRow32 = grid32[y];
+			nextRow32 = nextGrid32[y];
 			tileRow = colourTileGrid[y >> 4];
-			nextRow = nextGrid[y];
+			firstUsed = -1;
+			lastUsed = -1;
+			firstAlive = -1;
+			lastAlive = -1;
 
-			// process each row in the bounding box
-			rowAlive = false;
-			zAlive = false;
-			w = gridRow[leftX - 2];
-			for (x = leftX - 1; x <= rightX + 1; x += 1) {
-				n = belowRow[x];
-				e = gridRow[x + 1];
-				s = aboveRow[x];
+			for (i = firstGroup; i <= lastGroup; i += 1) {
+				values = gridRow32[i] | 0;
+				current = centre[i + 1] | 0;
+				incoming = (below[i + 1] & 0x10101010) | (((current << 8) | (centre[i] >>> 24)) & 0x20202020) |
+					(above[i + 1] & 0x40404040) | (((current >>> 8) | (centre[i + 2] << 24)) & 0x80808080);
 
-				if (deadState > 0) {
-					n = (n <= deadState ? 0 : n - deadState);
-					e = (e <= deadState ? 0 : e - deadState);
-					s = (s <= deadState ? 0 : s - deadState);
-					w = (w <= deadState ? 0 : w - deadState);
+				// check for empty cells with nothing arriving
+				if (skipEmpty && values === 0 && ((incoming ^ empty) & 0xf0f0f0f0) === 0 && i !== firstGroup && i !== lastGroup) {
+					nextRow32[i] = 0;
+				} else {
+					index = ((incoming >>> 4) & 0x0f) | ((incoming >>> 8) & 0xf0);
+					index1 = ((incoming >>> 20) & 0x0f) | ((incoming >>> 24) & 0xf0);
+					pair0 = pairs[index] | 0;
+					pair1 = pairs[index1] | 0;
+					next = (pair0 & 0xffff) | (pair1 << 16);
+					states = (pair0 >> 16) | ((pair1 >> 16) << 8);
+
+					// cells that are not alive become or fade through the history states
+					if (values !== 0) {
+						next |= (pairsDead[index] | (pairsDead[index1] << 16)) & (deadNext[values & 255] | (deadNext[(values >> 8) & 255] << 8) |
+							(deadNext[(values >> 16) & 255] << 16) | (deadNext[values >>> 24] << 24));
+					}
+
+					// pack the current states into 16 bits
+					current &= 0x0f0f0f0f;
+					current = (current | (current >>> 4)) & 0x00ff00ff;
+					current = (current | (current >>> 8)) & 0xffff;
+
+					// ignore cells outside the bounding box
+					if (i === firstGroup || i === lastGroup) {
+						mask = (i === firstGroup ? firstMask : -1) & (i === lastGroup ? lastMask : -1);
+						next = (next & mask) | (nextRow32[i] & ~mask);
+						mask &= 0x0f0f0f0f;
+						mask = (mask | (mask >>> 4)) & 0x00ff00ff;
+						mask = (mask | (mask >>> 8)) & 0xffff;
+						states &= mask;
+						current &= mask;
+					}
+					nextRow32[i] = next;
+
+					// update statistics
+					population += bitCounts[states];
+					births += bitCounts[states & ~current];
+					deaths += bitCounts[current & ~states];
+
+					// update the groups used
+					if (next !== 0) {
+						if (firstUsed === -1) {
+							firstUsed = i;
+						}
+						lastUsed = i;
+						if (states !== 0) {
+							if (firstAlive === -1) {
+								firstAlive = i;
+							}
+							lastAlive = i;
+							tileRow[i >> 6] = 65535;
+						}
+					}
 				}
+			}
 
-				index = w | (n << 4) | (e << 8) | (s << 12);
-				state = indexLookup[index];
-				w = gridRow[x];
-
-				// check if state is alive
-				if (state > 0) {
-					population += bitCounts[state];
-					nextRow[x] = state + deadState;
-					rowAlive = true;
-					tileRow[x >> 8] = 65535;
-
-					// update bounding box
+			// update the bounding boxes by checking the first and last groups (which can include cells outside the box)
+			if (firstUsed !== -1) {
+				nextRow = nextGrid[y];
+				x = Math.max(firstUsed << 2, leftX - 1);
+				i = Math.min((lastUsed << 2) + 3, rightX + 1);
+				while (x <= i && nextRow[x] === 0) {
+					x += 1;
+				}
+				if (x <= i) {
+					while (nextRow[i] === 0) {
+						i -= 1;
+					}
 					if (x < nLeftX) {
 						nLeftX = x;
 					}
-					if (x > nRightX) {
-						nRightX = x;
+					if (i > nRightX) {
+						nRightX = i;
 					}
-				} else {
-					// check for death
-					state = w;
-					if (state > deadState) {
-						state = deadState;
-					} else {
-						// check for dying
-						if (state > minDeadState) {
-							state -= 1;
-						}
+					if (y < nBottomY) {
+						nBottomY = y;
 					}
-					nextRow[x] = state;
-					if (state > 0) {
-						rowAlive = true;
-						if (x < nLeftX) {
-							nLeftX = x;
-						}
-						if (x > nRightX) {
-							nRightX = x;
-						}
-					}
-					state = 0;
+					nTopY = y;
 				}
 
-				// updates births and deaths from the 4 cell bitmap
-				if (w > deadState) {
-					w -= deadState;
-					births += bitCounts[state & ~w];
-					deaths += bitCounts[w & ~state];
-					w += deadState;
-				} else {
-					births += bitCounts[state];
-				}
-
-				// check for alive states
-				if (state > 0) {
+				if (firstAlive !== -1) {
+					x = Math.max(firstAlive << 2, leftX - 1);
+					i = Math.min((lastAlive << 2) + 3, rightX + 1);
+					while (nextRow[x] <= deadState) {
+						x += 1;
+					}
+					while (nextRow[i] <= deadState) {
+						i -= 1;
+					}
 					if (x < zLeftX) {
 						zLeftX = x;
 					}
-					if (x > zRightX) {
-						zRightX = x;
+					if (i > zRightX) {
+						zRightX = i;
 					}
-					zAlive = true;
-				}
-			}
-
-			// if any cells alive in the row then update bounding box
-			if (rowAlive) {
-				if (y < nBottomY) {
-					nBottomY = y;
-				}
-				if (y > nTopY) {
-					nTopY = y;
-				}
-			}
-			if (zAlive) {
-				if (y < zBottomY) {
-					zBottomY = y;
-				}
-				if (y > zTopY) {
+					if (y < zBottomY) {
+						zBottomY = y;
+					}
 					zTopY = y;
 				}
 			}
@@ -51666,8 +51491,13 @@ This file is part of LifeViewer
 
 		// adjust for Margolus in Bounded Grid
 		if (this.isMargolus && this.boundedGridType !== -1) {
-			newX -= 1;
-			newY -= 1;
+			// (the bounded grid only moves if it would not start on a partition boundary)
+			if (this.boundedGridWidth !== 0) {
+				newX += this.margolusOffsetX();
+			}
+			if (this.boundedGridHeight !== 0) {
+				newY += this.margolusOffsetY();
+			}
 		}
 
 		// return zoom
@@ -53137,16 +52967,34 @@ This file is part of LifeViewer
 				marginX = Math.abs(sampleX[0]) + 1 + downY;
 			}
 
-			// clear the row to the colour outside the grid
+			// find the pixels that are inside the maximum size grid
 			this.findRowSpan(span, x + hexX, rightX, -xadj, maxGridSize - xadj, y, rightY, -yadj, maxGridSize - yadj, width);
+			from = span[0];
+			end = span[1];
 			row = h * width;
-			data32.fill(offMaxGrid, row, row + width);
-			data32.fill(offGrid, row + span[0], row + span[1]);
 
 			// find the pixels with all of their samples on the grid
 			this.findRowSpan(span, x + hexX, rightX, marginX, gridWidth - marginX, y, rightY, marginY, gridHeight - marginY, width);
 			first = span[0];
 			last = span[1];
+
+			// clear the rest of the row to the colour outside the grid
+			if (from > 0) {
+				data32.fill(offMaxGrid, row, row + from);
+			}
+			if (last > first) {
+				if (first > from) {
+					data32.fill(offGrid, row + from, row + first);
+				}
+				if (end > last) {
+					data32.fill(offGrid, row + last, row + end);
+				}
+			} else {
+				data32.fill(offGrid, row + from, row + end);
+			}
+			if (end < width) {
+				data32.fill(offMaxGrid, row + end, row + width);
+			}
 
 			// find the pixels that could have samples on the grid
 			this.findRowSpan(span, x + hexX, rightX, -marginX, gridWidth + marginX, y, rightY, -marginY, gridHeight + marginY, width);
@@ -53633,7 +53481,7 @@ This file is part of LifeViewer
 			x = sx;
 			for (w = 0; w < w8; w += 1) {
 				// clip to the grid
-				if ((x >= 0 && ((x & wt) === (x & wm))) && (y > 0 && ((y & ht) === (y & hm)))) {
+				if ((x >= 0 && ((x & wt) === (x & wm))) && (y >= 0 && ((y & ht) === (y & hm)))) {
 					// lookup the colour
 					col = colourGrid[y & hm][x & wm] | 0;
 
@@ -53654,7 +53502,7 @@ This file is part of LifeViewer
 				y -= dxy;
 
 				// loop unroll
-				if ((x >= 0 && ((x & wt) === (x & wm))) && (y > 0 && ((y & ht) === (y & hm)))) {
+				if ((x >= 0 && ((x & wt) === (x & wm))) && (y >= 0 && ((y & ht) === (y & hm)))) {
 					col = colourGrid[y & hm][x & wm] | 0;
 					data32[idx] = pixelColours[col];
 				} else {
@@ -53669,7 +53517,7 @@ This file is part of LifeViewer
 				y -= dxy;
 
 				// loop unroll
-				if ((x >= 0 && ((x & wt) === (x & wm))) && (y > 0 && ((y & ht) === (y & hm)))) {
+				if ((x >= 0 && ((x & wt) === (x & wm))) && (y >= 0 && ((y & ht) === (y & hm)))) {
 					col = colourGrid[y & hm][x & wm] | 0;
 					data32[idx] = pixelColours[col];
 				} else {
@@ -53684,7 +53532,7 @@ This file is part of LifeViewer
 				y -= dxy;
 
 				// loop unroll
-				if ((x >= 0 && ((x & wt) === (x & wm))) && (y > 0 && ((y & ht) === (y & hm)))) {
+				if ((x >= 0 && ((x & wt) === (x & wm))) && (y >= 0 && ((y & ht) === (y & hm)))) {
 					col = colourGrid[y & hm][x & wm] | 0;
 					data32[idx] = pixelColours[col];
 				} else {
@@ -53699,7 +53547,7 @@ This file is part of LifeViewer
 				y -= dxy;
 
 				// loop unroll
-				if ((x >= 0 && ((x & wt) === (x & wm))) && (y > 0 && ((y & ht) === (y & hm)))) {
+				if ((x >= 0 && ((x & wt) === (x & wm))) && (y >= 0 && ((y & ht) === (y & hm)))) {
 					col = colourGrid[y & hm][x & wm] | 0;
 					data32[idx] = pixelColours[col];
 				} else {
@@ -53714,7 +53562,7 @@ This file is part of LifeViewer
 				y -= dxy;
 
 				// loop unroll
-				if ((x >= 0 && ((x & wt) === (x & wm))) && (y > 0 && ((y & ht) === (y & hm)))) {
+				if ((x >= 0 && ((x & wt) === (x & wm))) && (y >= 0 && ((y & ht) === (y & hm)))) {
 					col = colourGrid[y & hm][x & wm] | 0;
 					data32[idx] = pixelColours[col];
 				} else {
@@ -53729,7 +53577,7 @@ This file is part of LifeViewer
 				y -= dxy;
 
 				// loop unroll
-				if ((x >= 0 && ((x & wt) === (x & wm))) && (y > 0 && ((y & ht) === (y & hm)))) {
+				if ((x >= 0 && ((x & wt) === (x & wm))) && (y >= 0 && ((y & ht) === (y & hm)))) {
 					col = colourGrid[y & hm][x & wm] | 0;
 					data32[idx] = pixelColours[col];
 				} else {
@@ -53744,7 +53592,7 @@ This file is part of LifeViewer
 				y -= dxy;
 
 				// loop unroll
-				if ((x >= 0 && ((x & wt) === (x & wm))) && (y > 0 && ((y & ht) === (y & hm)))) {
+				if ((x >= 0 && ((x & wt) === (x & wm))) && (y >= 0 && ((y & ht) === (y & hm)))) {
 					col = colourGrid[y & hm][x & wm] | 0;
 					data32[idx] = pixelColours[col];
 				} else {
@@ -53814,7 +53662,7 @@ This file is part of LifeViewer
 				x = sx;
 				for (w = 0; w < w8; w += 1) {
 					// clip to the grid
-					if ((x >= 0 && ((x & wt) === (x & wm))) && (y > 0 && ((y & ht) === (y & hm)))) {
+					if ((x >= 0 && ((x & wt) === (x & wm))) && (y >= 0 && ((y & ht) === (y & hm)))) {
 						// lookup the colour
 						col = colourGrid[y & hm][x & wm] | 0;
 
@@ -53831,7 +53679,7 @@ This file is part of LifeViewer
 					y -= dxy;
 
 					// loop unroll
-					if ((x >= 0 && ((x & wt) === (x & wm))) && (y > 0 && ((y & ht) === (y & hm)))) {
+					if ((x >= 0 && ((x & wt) === (x & wm))) && (y >= 0 && ((y & ht) === (y & hm)))) {
 						col = colourGrid[y & hm][x & wm] | 0;
 						if (col >= transparentTarget) {
 							data32[idx] = pixelColours[col];
@@ -53842,7 +53690,7 @@ This file is part of LifeViewer
 					y -= dxy;
 
 					// loop unroll
-					if ((x >= 0 && ((x & wt) === (x & wm))) && (y > 0 && ((y & ht) === (y & hm)))) {
+					if ((x >= 0 && ((x & wt) === (x & wm))) && (y >= 0 && ((y & ht) === (y & hm)))) {
 						col = colourGrid[y & hm][x & wm] | 0;
 						if (col >= transparentTarget) {
 							data32[idx] = pixelColours[col];
@@ -53853,7 +53701,7 @@ This file is part of LifeViewer
 					y -= dxy;
 
 					// loop unroll
-					if ((x >= 0 && ((x & wt) === (x & wm))) && (y > 0 && ((y & ht) === (y & hm)))) {
+					if ((x >= 0 && ((x & wt) === (x & wm))) && (y >= 0 && ((y & ht) === (y & hm)))) {
 						col = colourGrid[y & hm][x & wm] | 0;
 						if (col >= transparentTarget) {
 							data32[idx] = pixelColours[col];
@@ -53864,7 +53712,7 @@ This file is part of LifeViewer
 					y -= dxy;
 
 					// loop unroll
-					if ((x >= 0 && ((x & wt) === (x & wm))) && (y > 0 && ((y & ht) === (y & hm)))) {
+					if ((x >= 0 && ((x & wt) === (x & wm))) && (y >= 0 && ((y & ht) === (y & hm)))) {
 						col = colourGrid[y & hm][x & wm] | 0;
 						if (col >= transparentTarget) {
 							data32[idx] = pixelColours[col];
@@ -53875,7 +53723,7 @@ This file is part of LifeViewer
 					y -= dxy;
 
 					// loop unroll
-					if ((x >= 0 && ((x & wt) === (x & wm))) && (y > 0 && ((y & ht) === (y & hm)))) {
+					if ((x >= 0 && ((x & wt) === (x & wm))) && (y >= 0 && ((y & ht) === (y & hm)))) {
 						col = colourGrid[y & hm][x & wm] | 0;
 						if (col >= transparentTarget) {
 							data32[idx] = pixelColours[col];
@@ -53886,7 +53734,7 @@ This file is part of LifeViewer
 					y -= dxy;
 
 					// loop unroll
-					if ((x >= 0 && ((x & wt) === (x & wm))) && (y > 0 && ((y & ht) === (y & hm)))) {
+					if ((x >= 0 && ((x & wt) === (x & wm))) && (y >= 0 && ((y & ht) === (y & hm)))) {
 						col = colourGrid[y & hm][x & wm] | 0;
 						if (col >= transparentTarget) {
 							data32[idx] = pixelColours[col];
@@ -53897,7 +53745,7 @@ This file is part of LifeViewer
 					y -= dxy;
 
 					// loop unroll
-					if ((x >= 0 && ((x & wt) === (x & wm))) && (y > 0 && ((y & ht) === (y & hm)))) {
+					if ((x >= 0 && ((x & wt) === (x & wm))) && (y >= 0 && ((y & ht) === (y & hm)))) {
 						col = colourGrid[y & hm][x & wm] | 0;
 						if (col >= transparentTarget) {
 							data32[idx] = pixelColours[col];
@@ -58131,13 +57979,14 @@ This file is part of LifeViewer
 		// compute deltas in horizontal and vertical direction based on rotation
 		var	/** @type {number} */ dxy = Math.sin(this.camAngle / 180 * Math.PI) / this.camZoom,
 			/** @type {number} */ dyy = Math.cos(this.camAngle / 180 * Math.PI) / this.camZoom,
+			/** @type {number} */ yFactor = this.getYFactor(),
 
 			// display width and height
 			/** @type {number} */ width = this.displayWidth,
 			/** @type {number} */ height = this.displayHeight,
 
 			// compute bottom left
-			/** @type {number} */ bottomLeftY = -((this.displayWidth / 2) * (-dxy) + (this.displayHeight / 2) * dyy) + this.camYOff,
+			/** @type {number} */ bottomLeftY = -((this.displayWidth / 2) * (-dxy) + (this.displayHeight / 2) * dyy / yFactor) + this.camYOff,
 			/** @type {number} */ bottomLeftX = -((this.displayWidth / 2) * dyy + (this.displayHeight / 2) * dxy) + this.camXOff,
 
 			// compute bottom right
@@ -58145,7 +57994,7 @@ This file is part of LifeViewer
 			/** @type {number} */ bottomRightX = bottomLeftX + width * dyy,
 
 			// compute top left
-			/** @type {number} */ topLeftY = bottomLeftY + height * dyy,
+			/** @type {number} */ topLeftY = bottomLeftY + height * dyy / yFactor,
 			/** @type {number} */ topLeftX = bottomLeftX + height * dxy,
 
 			// compute top right

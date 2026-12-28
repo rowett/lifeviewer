@@ -406,7 +406,7 @@ This file is part of LifeViewer
 
 					// e for toggle identify display type
 					case 69:
-						// toggle identify display type (period or frequency)
+						// toggle identify display type (period, heat or frequency)
 						if (me.lastIdentifyType === "Oscillator" && me.engine.cellPeriod !== null) {
 							me.identifyDisplayType += 1;
 							if (me.identifyDisplayType > ViewConstants.identifyDisplayFrequency) {
@@ -888,8 +888,16 @@ This file is part of LifeViewer
 					me.statesToggle.current = me.toggleStates([!me.showStates], true, me);
 					me.menuManager.notification.notify("States Display " + (me.showStates ? "On" : "Off"), 15, 80, 15, true);
 				} else {
-					if (!me.identifySaveCellMapButton.locked) {
-						me.downloadCellMap(me);
+					if (shiftKey) {
+						// toggle density or births and deaths
+						if (!me.densityButton.locked) {
+							me.densityButton.current = me.viewDensityToggle([!me.densityEnabled], true, me);
+							me.menuManager.notification.notify("Display " + (me.densityEnabled ? "Density" : "Births and Deaths"), 15, 40, 15, true);
+						}
+					} else {
+						if (!me.identifySaveCellMapButton.locked) {
+							me.downloadCellMap(me);
+						}
 					}
 				}
 				break;

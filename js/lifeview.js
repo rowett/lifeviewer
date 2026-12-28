@@ -79,7 +79,8 @@ This file is part of LifeViewer
 
 		// identify display type
 		/** @const {number} */ identifyDisplayPeriod : 0,
-		/** @const {number} */ identifyDisplayFrequency : 1,
+		/** @const {number} */ identifyDisplayHeat : 1,
+		/** @const {number} */ identifyDisplayFrequency : 2,
 
 		// safe update period in ms (2.5 times per second)
 		/** @type {number} */ safeUpdatePeriod : 400,
@@ -92,6 +93,9 @@ This file is part of LifeViewer
 
 		// y coordinate direction setting name
 		/** @const {string} */ ySettingName : "yDirection",
+
+		// density display
+		/** @const {string} */ densitySettingName : "density",
 
 		// safe mode setting name
 		/** @const {string} */ safeModeSettingName : "safeMode",
@@ -368,7 +372,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1404,
+		/** @const {number} */ versionBuild : 1405,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -1047,6 +1051,9 @@ This file is part of LifeViewer
 
 		// y coordinate direction
 		/** @type {boolean} */ this.yUp = false;
+
+		// whether to show density rather than births and deaths for bounded grids
+		/** @type {boolean} */ this.densityEnabled = false;
 
 		// safe mode
 		/** @type {boolean} */ this.safeMode = false;
@@ -2272,6 +2279,9 @@ This file is part of LifeViewer
 
 		// autohide toggle button
 		/** @type {MenuItem} */ this.autoHideButton = null;
+
+		// density button
+		/** @type {MenuItem} */ this.densityButton = null;
 
 		// autogrid toggle button
 		/** @type {MenuItem} */ this.autoGridButton = null;
@@ -5202,7 +5212,7 @@ This file is part of LifeViewer
 
 	// download cell period map
 	View.prototype.downloadCellMap = function(/** @type {View} */ me) {
-		var	/** @type {HTMLCanvasElement} */ cellCanvas = me.identifyDisplayType === ViewConstants.identifyDisplayPeriod ? me.engine.cellPeriodCanvas : me.engine.cellFrequencyCanvas;
+		var	/** @type {HTMLCanvasElement} */ cellCanvas = me.engine.getCellMapCanvas(me.identifyDisplayType);
 
 		// create a link
 		if (me.lastIdentifyType !== "Oscillator") {
@@ -5223,6 +5233,31 @@ This file is part of LifeViewer
 			// notify that image captured
 			me.menuManager.notification.notify("Cell Map saved", 15, 300, 15, true);
 		}
+	};
+
+	// check if any pattern cells are inside the bounded grid
+	/** @returns {boolean} */
+	View.prototype.patternInBounds = function(/** @type {Pattern} */ pattern) {
+		var	/** @type {BoundingBox} */ box = new BoundingBox(0, 0, 0, 0),
+			/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0,
+			/** @type {number} */ left = 0,
+			/** @type {number} */ right = 0;
+
+		if (pattern && pattern.lifeMap) {
+			this.getBoundingBox(box, this.engine.isMargolus ? -1 : 0);
+			left = Math.max(0, box.leftX - this.patternDrawX);
+			right = Math.min(pattern.width - 1, box.rightX - this.patternDrawX);
+			for (y = Math.max(0, box.bottomY - this.patternDrawY); y < pattern.height && y + this.patternDrawY <= box.topY; y += 1) {
+				for (x = left; x <= right; x += 1) {
+					if (pattern.multiStateMap ? pattern.multiStateMap[y][x] !== 0 : (pattern.lifeMap[y][x >> 4] & (1 << (~x & 15))) !== 0) {
+						return true;
+					}
+				}
+			}
+		}
+
+		return false;
 	};
 
 	// copy pattern to grid position
@@ -6597,6 +6632,9 @@ This file is part of LifeViewer
 	// set the identify results label positions
 	View.prototype.setResultsPosition = function() {
 		var	/** @type {number} */ y = 170,
+			/** @type {number} */ itemY = 0,
+			/** @type {number} */ size = 40,
+			/** @type {number} */ iconSize = 40,
 			/** @type {number} */ h = this.identifyCellsLabel.relHeight,
 			/** @type {number} */ x = this.identifyCellsLabel.relX,
 			/** @type {number} */ xv = this.identifyCellsValueLabel.relX;
@@ -6610,18 +6648,35 @@ This file is part of LifeViewer
 		// close button at same height as banner
 		this.identifyCloseButton.setY(y - 48);
 
+		// use smaller items in small windows so they all fit above the controls at the bottom
+		size = this.displayHeight / this.viewMenu.yScale - 45 - (y - 48 + 45) - 20;
+		if (size < 360) {
+			iconSize = 32;
+		}
+		size = Math.max(20, Math.min(40, Math.floor((size - 3 * iconSize) / 6)));
+		itemY = y - 48 + 45;
+
 		// identify display mode toggle
-		this.identifyModeToggle.setY(y - 48 + 45);
+		this.identifyModeToggle.setY(itemY);
+		this.identifyModeToggle.setHeight(size * 3);
+		itemY += size * 3 + 5;
 
 		// identify display type toggle
-		this.identifyTypeToggle.setY(y - 48 + 170);
+		this.identifyTypeToggle.setY(itemY);
+		this.identifyTypeToggle.setHeight(size * 3);
+		itemY += size * 3 + 5;
 
-		// save cell period map button
-		this.identifySaveCellMapButton.setY(y - 48 + 255);
+		// save cell map button
+		this.identifySaveCellMapButton.setY(itemY);
+		this.identifySaveCellMapButton.setHeight(iconSize);
+		itemY += iconSize + 5;
 
 		// page up and down buttons
-		this.identifyPageUpButton.setY(y - 48 + 300);
-		this.identifyPageDownButton.setY(y - 48 + 345);
+		this.identifyPageUpButton.setY(itemY);
+		this.identifyPageUpButton.setHeight(iconSize);
+		itemY += iconSize + 5;
+		this.identifyPageDownButton.setY(itemY);
+		this.identifyPageDownButton.setHeight(iconSize);
 
 		// cells
 		this.identifyCellsLabel.setPosition(Menu.north, x, y);
@@ -6656,11 +6711,9 @@ This file is part of LifeViewer
 			y += h;
 
 			// mod
-			if (!this.engine.isTriangular) {
-				this.identifyModLabel.setPosition(Menu.north, x, y);
-				this.identifyModValueLabel.setPosition(Menu.north, xv, y);
-				y += h;
-			}
+			this.identifyModLabel.setPosition(Menu.north, x, y);
+			this.identifyModValueLabel.setPosition(Menu.north, xv, y);
+			y += h;
 		}
 
 		if (this.lastIdentifyType === "Spaceship") {
@@ -6677,7 +6730,7 @@ This file is part of LifeViewer
 			y += h;
 		}
 
-		if (this.lastIdentifyType !== "Still Life" && (!(this.engine.isRuleTree && this.engine.multiNumStates > 2) || this.engine.isLifeHistory) && !this.engine.altSpecified && this.engine.boundedGridType === -1) {
+		if (this.lastIdentifyType !== "Still Life" && (!(this.engine.isRuleTree && this.engine.multiNumStates > 2) || this.engine.isLifeHistory) && !this.engine.altSpecified) {
 			// heat
 			this.identifyHeatLabel.setPosition(Menu.north, x, y);
 			this.identifyHeatValueLabel.setPosition(Menu.north, xv, y);
@@ -6685,7 +6738,7 @@ This file is part of LifeViewer
 		}
 
 		if (this.lastIdentifyType === "Oscillator") {
-			if (this.engine.boundedGridType === -1 && (!(this.engine.isRuleTree && this.engine.multiNumStates > 2))) {
+			if (!(this.engine.isRuleTree && this.engine.multiNumStates > 2)) {
 				// temperature
 				this.identifyTemperatureLabel.setPosition(Menu.north, x, y);
 				this.identifyTemperatureValueLabel.setPosition(Menu.north, xv, y);
@@ -7758,23 +7811,12 @@ This file is part of LifeViewer
 				if (me.displayHelp === 0 && me.displayErrors === 0 && me.navToggle.current[0] === false) {
 					switch (me.identifyDisplayMode) {
 						case ViewConstants.identifyDisplayTable:
-							if (me.identifyDisplayType === ViewConstants.identifyDisplayPeriod) {
-								// draw cell period table below the main banner
-								me.engine.drawCellPeriodTable(me.identifyBannerLabel);
-							} else {
-								// draw cell period frequency below the main banner
-								me.engine.drawCellFrequencyTable(me.identifyBannerLabel);
-							}
+							// draw cell table below the main banner
+							me.engine.drawCellTable(me.identifyBannerLabel, me.identifyDisplayType);
 							break;
 
 						case ViewConstants.identifyDisplayMap:
-							if (me.identifyDisplayType === ViewConstants.identifyDisplayPeriod) {
-								// draw cell period map
-								me.engine.drawCellPeriodMap(me.identifyBannerLabel);
-							} else {
-								// draw cell frequency map
-								me.engine.drawCellFrequencyMap(me.identifyBannerLabel);
-							}
+							me.engine.drawCellMap(me.identifyBannerLabel, me.identifyDisplayType);
 							break;
 					}
 				}
@@ -7800,34 +7842,21 @@ This file is part of LifeViewer
 		// update population counter label
 		me.popValue.preText = me.shortenNumber(me.engine.population);
 
-		if (me.finitelyBounded()) {
-			// update births label with density
-			if (me.engine.isPCA) {
-				me.birthsValue.preText = (((me.engine.population * 25) / (me.engine.boundedGridHeight * me.engine.boundedGridWidth)) | 0) + "%";
-			} else {
-				me.birthsValue.preText = (((me.engine.population * 100) / (me.engine.boundedGridHeight * me.engine.boundedGridWidth)) | 0) + "%";
-			}
+		// update births and deaths or density
+		if (me.showDensity()) {
+			me.birthsLabel.preText = "Density";
+			me.birthsLabel.toolTip = "cell density";
+			me.birthsValue.preText = (((me.engine.population * (me.engine.isPCA ? 25 : 100)) / (me.engine.boundedGridHeight * me.engine.boundedGridWidth)) | 0) + "%";
+			me.birthsValue.toolTip = "density " + me.birthsValue.preText;
 		} else {
-			// update births label
+			me.birthsLabel.preText = "Births";
+			me.birthsLabel.toolTip = "cells born this generation";
 			me.birthsValue.preText = me.shortenNumber(me.engine.births);
-			// update deaths label
-			me.deathsValue.preText = me.shortenNumber(me.engine.deaths);
-		}
-
-		// update tool tips for alive, births and deaths
-		me.popValue.toolTip = "alive " + me.engine.population;
-		if (me.finitelyBounded()) {
-			// show density
-			if (me.engine.isPCA) {
-				me.birthsValue.toolTip = "density " + (((me.engine.population * 25) / (me.engine.boundedGridHeight * me.engine.boundedGridWidth)) | 0) + "%";
-			} else {
-				me.birthsValue.toolTip = "density " + (((me.engine.population * 100) / (me.engine.boundedGridHeight * me.engine.boundedGridWidth)) | 0) + "%";
-			}
-		} else {
-			// show births and deaths
 			me.birthsValue.toolTip = "births " + me.engine.births;
+			me.deathsValue.preText = me.shortenNumber(me.engine.deaths);
 			me.deathsValue.toolTip = "deaths " + me.engine.deaths;
 		}
+		me.popValue.toolTip = "alive " + me.engine.population;
 
 		// update gps and step control background based on performance if enabled
 		if (me.perfWarning) {
@@ -8081,23 +8110,23 @@ This file is part of LifeViewer
 		this.identifyBoxLabel.deleted = shown || this.engine.isTriangular;
 		this.identifyDirectionLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship") || (this.engine.isHex || this.engine.isTriangular);
 		this.identifyPeriodLabel.deleted = shown || (this.lastIdentifyType === "Still Life");
-		this.identifyModLabel.deleted = shown || this.engine.isTriangular;
+		this.identifyModLabel.deleted = shown || (this.engine.isTriangular && this.lastIdentifyType === "Still Life");
 		this.identifyActiveLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator");
 		this.identifySlopeLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship") || (this.engine.isHex || this.engine.isTriangular);
 		this.identifySpeedLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship");
-		this.identifyHeatLabel.deleted = shown || (this.lastIdentifyType === "Still Life") || (this.engine.altSpecified || (this.engine.isRuleTree && this.engine.multiNumStates > 2)) || (this.engine.boundedGridType !== -1);
-		this.identifyTemperatureLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator") || (this.engine.boundedGridType !== -1) || (this.engine.isRuleTree && this.engine.multiNumStates > 2);
+		this.identifyHeatLabel.deleted = shown || (this.lastIdentifyType === "Still Life") || (this.engine.altSpecified || (this.engine.isRuleTree && this.engine.multiNumStates > 2));
+		this.identifyTemperatureLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator") || (this.engine.isRuleTree && this.engine.multiNumStates > 2);
 		this.identifyVolatilityLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator");
 		this.identifyCellsValueLabel.deleted = shown;
 		this.identifyBoxValueLabel.deleted = shown || this.engine.isTriangular;
 		this.identifyDirectionValueLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship") || (this.engine.isHex || this.engine.isTriangular);
 		this.identifyPeriodValueLabel.deleted = shown || (this.lastIdentifyType === "Still Life");
-		this.identifyModValueLabel.deleted = shown || this.engine.isTriangular;
+		this.identifyModValueLabel.deleted = shown || (this.engine.isTriangular && this.lastIdentifyType === "Still Life");
 		this.identifyActiveValueLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator");
 		this.identifySlopeValueLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship") || (this.engine.isHex || this.engine.isTriangular);
 		this.identifySpeedValueLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship");
-		this.identifyHeatValueLabel.deleted = shown || (this.lastIdentifyType === "Still Life") || this.engine.altSpecified || (this.engine.boundedGridType !== -1) || (this.engine.isRuleTree && this.engine.multiNumStates > 2);
-		this.identifyTemperatureValueLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator") || (this.engine.boundedGridType !== -1) || (this.engine.isRuleTree && this.engine.multiNumStates > 2);
+		this.identifyHeatValueLabel.deleted = shown || (this.lastIdentifyType === "Still Life") || this.engine.altSpecified || (this.engine.isRuleTree && this.engine.multiNumStates > 2);
+		this.identifyTemperatureValueLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator") || (this.engine.isRuleTree && this.engine.multiNumStates > 2);
 		this.identifyVolatilityValueLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator");
 
 		// identify page up and down buttons
@@ -8130,7 +8159,7 @@ This file is part of LifeViewer
 		this.opacityItem.deleted = shown;
 		this.graphCloseButton.deleted = shown;
 		this.linesToggle.deleted = shown;
-		this.graphDataToggle.deleted = shown || (this.engine.boundedGridType !== -1);
+		this.graphDataToggle.deleted = shown;
 
 		// cancel button
 		// (not while the photosensitivity warning is displayed since it would cover the buttons)
@@ -8144,10 +8173,9 @@ This file is part of LifeViewer
 		this.elapsedTimeLabel.deleted = hide;
 		this.popLabel.deleted = hide;
 		this.popValue.deleted = hide;
-		shown = hide || this.infinitelyBounded();
-		this.birthsLabel.deleted = shown;
-		this.birthsValue.deleted = shown;
-		shown = shown || this.finitelyBounded();
+		this.birthsLabel.deleted = hide;
+		this.birthsValue.deleted = hide;
+		shown = hide || this.showDensity();
 		this.deathsLabel.deleted = shown;
 		this.deathsValue.deleted = shown;
 		this.ruleLabel.deleted = hide;
@@ -8271,6 +8299,8 @@ This file is part of LifeViewer
 		this.showLagToggle.deleted = shown;
 		this.killButton.deleted = shown;
 		this.autoHideButton.deleted = shown;
+		this.densityButton.deleted = shown;
+		this.densityButton.locked = !this.finitelyBounded();
 		this.defaultSpeedToggle.deleted = shown;
 		this.saveDefaultSpeedButton.deleted = shown;
 
@@ -9616,6 +9646,25 @@ This file is part of LifeViewer
 		}
 
 		return [me.yUp];
+	};
+
+	// whether density is displayed rather than births and deaths (only possible if the bounded grid is finite)
+	/** @returns {boolean} */
+	View.prototype.showDensity = function() {
+		return this.densityEnabled && this.finitelyBounded();
+	};
+
+	// toggle density
+	/** @returns {Array<boolean>} */
+	View.prototype.viewDensityToggle = function(/** @type {Array<boolean>} */ newValue, /** @type {boolean} */ change, /** @type {View} */ me) {
+		// check if changing
+		if (change) {
+			me.densityEnabled = newValue[0];
+			Controller.saveBooleanSetting(ViewConstants.densitySettingName, me.densityEnabled);
+			me.menuManager.toggleRequired = true;
+		}
+
+		return [me.densityEnabled];
 	};
 
 	// toggle graph data elements
@@ -16419,6 +16468,12 @@ This file is part of LifeViewer
 		if (!me.viewOnly) {
 			// check if there is a selection
 			if (me.isSelection) {
+				// triangles point the other way in the next cell so move two cells to keep the shape
+				if (me.engine.isTriangular) {
+					dx *= 2;
+					dy *= 2;
+				}
+
 				// order selection
 				if (leftX > rightX) {
 					swap = rightX;
@@ -16512,13 +16567,13 @@ This file is part of LifeViewer
 
 					// save edit
 					if (dx === 0) {
-						if (dy === -1) {
+						if (dy < 0) {
 							direction = "up";
 						} else {
 							direction = "down";
 						}
 					} else {
-						if (dx === -1) {
+						if (dx < 0) {
 							direction = "left";
 						} else {
 							direction = "right";
@@ -19041,6 +19096,8 @@ This file is part of LifeViewer
 			} else {
 				if (this.identifyDisplayType === ViewConstants.identifyDisplayFrequency) {
 					this.engine.createFrequencyTableRowNumbers(this.identifyBannerLabel);
+				} else {
+					this.engine.createHeatTableRowNumbers(this.identifyBannerLabel);
 				}
 			}
 		}
@@ -20540,35 +20597,39 @@ This file is part of LifeViewer
 		this.qualityToggle.toolTip = ["toggle anti-aliased cell display [" + this.controlKeyText + " Q]"];
 
 		// go to generation button
-		this.goToGenButton = this.viewMenu.addButtonItem(this.goToGenPressed, Menu.middle, -100, -75, 180, 40, "Go To Gen");
+		this.goToGenButton = this.viewMenu.addButtonItem(this.goToGenPressed, Menu.middle, -100, -100, 180, 40, "Go To Gen");
 		this.goToGenButton.toolTip = "go to specified generation [Shift N]";
 
 		// historyfit toggle button
-		this.historyFitButton = this.viewMenu.addListItem(this.viewHistoryFitToggle, Menu.middle, 100, -75, 180, 40, ["AutoFit History"], [this.historyFit], Menu.multi);
+		this.historyFitButton = this.viewMenu.addListItem(this.viewHistoryFitToggle, Menu.middle, 100, -100, 180, 40, ["AutoFit History"], [this.historyFit], Menu.multi);
 		this.historyFitButton.toolTip = ["toggle AutoFit History [Shift H]"];
 
 		// add the throttle toggle button
-		this.throttleToggle = this.viewMenu.addListItem(this.toggleThrottle, Menu.middle, -100, -25, 180, 40, ["Throttle"], [this.canBailOut], Menu.multi);
+		this.throttleToggle = this.viewMenu.addListItem(this.toggleThrottle, Menu.middle, -100, -50, 180, 40, ["Throttle"], [this.canBailOut], Menu.multi);
 		this.throttleToggle.toolTip = ["toggle playback throttling [" + this.altKeyText + " T]"];
 
 		// add the show lag toggle button
-		this.showLagToggle = this.viewMenu.addListItem(this.toggleShowLag, Menu.middle, 100, -25, 180, 40, ["Perf. Warning"], [this.perfWarning], Menu.multi);
+		this.showLagToggle = this.viewMenu.addListItem(this.toggleShowLag, Menu.middle, 100, -50, 180, 40, ["Perf. Warning"], [this.perfWarning], Menu.multi);
 		this.showLagToggle.toolTip = ["toggle performance warning display [Shift W]"];
 
 		// kill gliders toggle button
-		this.killButton = this.viewMenu.addListItem(this.viewKillToggle, Menu.middle, -100, 25, 180, 40, ["Kill Gliders"], [this.engine.clearGliders], Menu.multi);
+		this.killButton = this.viewMenu.addListItem(this.viewKillToggle, Menu.middle, -100, 0, 180, 40, ["Kill Gliders"], [this.engine.clearGliders], Menu.multi);
 		this.killButton.toolTip = ["toggle kill escaping gliders [" + this.controlKeyText + " L]"];
 
 		// autohide toggle button
-		this.autoHideButton = this.viewMenu.addListItem(this.viewAutoHideToggle, Menu.middle, 100, 25, 180, 40, ["AutoHide UI"], [this.hideGUI], Menu.multi);
+		this.autoHideButton = this.viewMenu.addListItem(this.viewAutoHideToggle, Menu.middle, 100, 0, 180, 40, ["AutoHide UI"], [this.hideGUI], Menu.multi);
 		this.autoHideButton.toolTip = ["toggle hide UI on playback [" + this.altKeyText + " U]"];
 
+		// density button
+		this.densityButton = this.viewMenu.addListItem(this.viewDensityToggle, Menu.middle, 0, 100, 180, 40, ["Show Density"], [this.densityEnabled], Menu.multi);
+		this.densityButton.toolTip = ["toggle density or births and deaths for bounded grids [Shift D]"];
+
 		// default speed toggle button
-		this.defaultSpeedToggle = this.viewMenu.addListItem(this.viewDefaultSpeedToggle, Menu.middle, 100, 75, 180, 40, ["Use Saved"], [this.defaultSpeedSet], Menu.multi);
+		this.defaultSpeedToggle = this.viewMenu.addListItem(this.viewDefaultSpeedToggle, Menu.middle, 100, 50, 180, 40, ["Use Saved"], [this.defaultSpeedSet], Menu.multi);
 		this.defaultSpeedToggle.toolTip = ["toggle use saved default playback speed [Shift E]"];
 
 		// save default speed button
-		this.saveDefaultSpeedButton = this.viewMenu.addButtonItem(this.saveDefaultSpeedPressed, Menu.middle, -100, 75, 180, 40, "Save Speed");
+		this.saveDefaultSpeedButton = this.viewMenu.addButtonItem(this.saveDefaultSpeedPressed, Menu.middle, -100, 50, 180, 40, "Save Speed");
 		this.saveDefaultSpeedButton.toolTip = "save default playback speed [" + this.controlKeyText + " E]";
 
 		// rule button
@@ -20695,8 +20756,8 @@ This file is part of LifeViewer
 		this.identifyModeToggle.setFont("15px Arial");
 		this.identifyModeToggle.textOrientation = Menu.horizontal;
 
-		this.identifyTypeToggle = this.viewMenu.addListItem(this.toggleIdentifyDisplayType, Menu.northEast, -40, 45, 40, 80, ["Per", "Frq"], this.identifyDisplayType, Menu.single);
-		this.identifyTypeToggle.toolTip = ["cell periods [" + this.altKeyText + " E]", "cell frequencies [" + this.altKeyText + " E]"];
+		this.identifyTypeToggle = this.viewMenu.addListItem(this.toggleIdentifyDisplayType, Menu.northEast, -40, 45, 40, 120, ["Per", "Heat", "Frq"], this.identifyDisplayType, Menu.single);
+		this.identifyTypeToggle.toolTip = ["cell periods [" + this.altKeyText + " E]", "cell heats [" + this.altKeyText + " E]", "cell frequencies [" + this.altKeyText + " E]"];
 		this.identifyTypeToggle.setFont("15px Arial");
 		this.identifyTypeToggle.textOrientation = Menu.horizontal;
 
@@ -21115,7 +21176,7 @@ This file is part of LifeViewer
 		// add items to the main toggle menu
 		this.navToggle.addItemsToToggleMenu([this.fullScreenToggle, this.themeSectionLabel, this.layersItem, this.depthItem, this.angleItem, this.tiltItem, this.backButton, this.themeButton,
 			this.patternButton, this.clipboardButton, this.infoButton, this.displayButton, this.playbackButton, this.throttleToggle, this.showLagToggle, this.shrinkButton,
-			this.escButton, this.autoHideButton, this.autoGridButton, this.altGridButton, this.integerZoomButton, this.centerPatternButton, this.hexCellButton, this.bordersButton,
+			this.escButton, this.autoHideButton, this.densityButton, this.autoGridButton, this.altGridButton, this.integerZoomButton, this.centerPatternButton, this.hexCellButton, this.bordersButton,
 			this.labelButton, this.killButton, this.graphButton, this.fpsButton, this.clearDrawingStateButton, this.timingDetailButton, this.infoBarButton, this.starsButton,
 			this.resetAllButton, this.stopAllButton, this.stopOthersButton, this.snapToNearest45Button, this.historyFitButton, this.majorButton, this.prevUniverseButton,
 			this.nextUniverseButton, this.multiverseButton, this.actionsButton, this.saveViewButton, this.restoreViewButton, this.lastIdentifyResultsButton, this.photosensitivityButton], []);
@@ -21664,6 +21725,7 @@ This file is part of LifeViewer
 		if (!(this.lastIdentifyType === "Empty" || this.lastIdentifyType === "none" || this.lastIdentifyType === "") && (this.engine.cellPeriod !== null)) {
 			this.engine.createCellPeriodMap(this);
 			this.engine.createCellFrequencyMap(this.engine.cellFrequencyCounts, this.engine.identifyPeriod);
+			this.engine.createCellHeatMap();
 			this.updateIdentifyDisplay();
 		} else if (this.resultsDisplayed) {
 			this.setResultsPosition();
@@ -22093,6 +22155,7 @@ This file is part of LifeViewer
 
 		// read settings
 		this.yUp = Controller.loadBooleanSetting(ViewConstants.ySettingName);
+		this.densityEnabled = Controller.loadBooleanSetting(ViewConstants.densitySettingName);
 		this.safeMode = Controller.loadBooleanSetting(ViewConstants.safeModeSettingName);
 		this.defaultSpeedSet = Controller.loadBooleanSetting(ViewConstants.defaultSpeedSettingName);
 		this.defaultSpeedToggle.current = [this.defaultSpeedSet];
@@ -23645,6 +23708,11 @@ This file is part of LifeViewer
 				stateCount += me.patternStateCount[i];
 			}
 
+			// ignore cells outside a bounded grid
+			if (me.wasClipped && me.engine.population === 0 && stateCount > 0 && !me.patternInBounds(pattern)) {
+				stateCount = 0;
+			}
+
 			// display message if pattern is too big or has no alive cells
 			if (pattern && me.engine.population === 0 && !me.isPasteEvery) {
 				if (stateCount === 0) {
@@ -24001,15 +24069,6 @@ This file is part of LifeViewer
 		// set saved view to current view
 		me.saveCamera(me);
 
-		// if grid is finitely bounded then show density rather than births and deaths
-		if (me.finitelyBounded()) {
-			me.birthsLabel.preText = "Density";
-			me.birthsLabel.toolTip = "cell density";
-		} else {
-			me.birthsLabel.preText = "Births";
-			me.birthsLabel.toolTip = "cells born this generation";
-		}
-
 		// ensure update
 		me.menuManager.toggleRequired = true;
 		me.menuManager.setAutoUpdate(true);
@@ -24119,6 +24178,7 @@ This file is part of LifeViewer
 
 		// set the y direction UI control
 		me.yDirectionButton.current = [me.yUp];
+		me.densityButton.current = [me.densityEnabled];
 
 		// set the safe mode UI control
 		me.safeModeButton.current = [me.safeMode];
