@@ -260,6 +260,12 @@ This file is part of LifeViewer
 		// vertical distance (in rows) from the middle of a hexagon to the ends of its sides
 		/** @const {number} */ hexShoulder : 1 / 3,
 
+		// number of runs of hexagons or triangles to fill at once (large paths are slow)
+		/** @const {number} */ runBatchSize : 512,
+
+		// how far in pixels to extend hexagons under their neighbours to hide any gaps (less than the height of the side of the smallest hexagon drawn)
+		/** @const {number} */ hexExtend : 1,
+
 		// adjustment (in cells) so rounding does not move the edge of a cell to the next pixel
 		/** @const {number} */ cellEdgeAdjust : 1e-7,
 
@@ -923,6 +929,21 @@ This file is part of LifeViewer
 		// whether the palette has a fixed colour for each state (for none rules and patterns with errors)
 		/** @type {boolean} */ this.fixedStateColours = false;
 
+		// first run of hexagons or triangles to draw in each state
+		/** @type {Int32Array} */ this.runHeads = new Int32Array(257);
+
+		// runs of triangles (first and last cell, row, which ends to extend, and next run in the same state) with the first unused
+		/** @type {Int32Array} */ this.triangleRuns = new Int32Array(0);
+		/** @type {number} */ this.numTriangleRuns = 0;
+
+		// state and position of the last triangle added to a run
+		/** @type {number} */ this.triangleRunState = 0;
+		/** @type {number} */ this.triangleRunX = 0;
+		/** @type {number} */ this.triangleRunY = 0;
+
+		// next run of hexagons in the same state as each run
+		/** @type {Int32Array} */ this.hexRunNext = new Int32Array(0);
+
 		// states of the cells in the visible area used to draw runs of hexagons, and the size and position of the area
 		/** @type {Uint16Array} */ this.hexRunStates = new Uint16Array(0);
 		/** @type {number} */ this.hexRunRows = 0;
@@ -1221,6 +1242,12 @@ This file is part of LifeViewer
 
 		// 32 bit view of image data
 		/** @type {Uint32Array} */ this.data32 = null;
+
+		// cell column for each pixel used when drawing the grid without rotation (and with half a cell added for hexagonal grids)
+		/** @type {Int32Array} */ this.projectColumns = new Int32Array(0);
+		/** @type {Int32Array} */ this.projectHalfColumns = new Int32Array(0);
+		/** @type {Int32Array} */ this.projectCells = new Int32Array(0);
+		/** @type {Int32Array} */ this.lastProjectColumns = null;
 
 		// buffers for rendering offsets
 		/** @type {Uint32Array} */ this.xOffsets = null;
@@ -7945,8 +7972,9 @@ This file is part of LifeViewer
 
 	// add a run of triangles on the same row to the current path
 	// aligned is whether cells are being drawn without borders or grid lines
+	// extend is which ends to extend under neighbours that are drawn later so there are no gaps (1 for left and 2 for right)
 	// (the path is only filled so do not close it since that is many times slower)
-	Life.prototype.addTriangleRun = function(/** @type {number} */ firstX, /** @type {number} */ lastX, /** @type {number} */ cellY, /** @type {boolean} */ aligned) {
+	Life.prototype.addTriangleRun = function(/** @type {number} */ firstX, /** @type {number} */ lastX, /** @type {number} */ cellY, /** @type {boolean} */ aligned, /** @type {number} */ extend) {
 		var	/** @type {CanvasRenderingContext2D} */ context = this.context,
 			/** @const {number} */ xZoom = this.zoom * this.originZ,
 			/** @const {number} */ yZoom = this.getYZoom(this.zoom) * this.originZ,
@@ -7968,10 +7996,7 @@ This file is part of LifeViewer
 			/** @type {number} */ topY = 0,
 			/** @type {number} */ bottomY = 0,
 			/** @type {number} */ topPart = 0,
-			/** @type {number} */ bottomPart = 0,
-
-			// how much wider to make each side to hide any gaps
-			/** @const {number} */ overlap = LifeConstants.triangleLineWidth / ViewConstants.sqrt3;
+			/** @type {number} */ bottomPart = 0;
 
 		if (aligned) {
 			// start and end each row on the same pixels as rectangular cells (allowing for rounding in the position)
@@ -7981,14 +8006,52 @@ This file is part of LifeViewer
 			// keep the sides on the same straight lines through every row
 			topPart = (topY - 0.5 - top) / yZoom;
 			bottomPart = (bottomY - 0.5 - top) / yZoom;
-			left = leftTop + 0.5 - overlap;
-			right = rightTop + 0.5 + overlap;
+			left = leftTop + 0.5;
+			right = rightTop + 0.5;
+
 			leftBottom -= leftTop;
 			rightBottom -= rightTop;
-			context.moveTo(left + leftBottom * topPart, topY);
-			context.lineTo(right + rightBottom * topPart, topY);
-			context.lineTo(right + rightBottom * bottomPart, bottomY);
-			context.lineTo(left + leftBottom * bottomPart, bottomY);
+			leftTop = left + leftBottom * topPart;
+			rightTop = right + rightBottom * topPart;
+			leftBottom = left + leftBottom * bottomPart;
+			rightBottom = right + rightBottom * bottomPart;
+
+			// extend a little at the narrow end of the neighbour and to half way along the wide side
+			if ((extend & 1) !== 0) {
+				if (leftTop > leftBottom) {
+					leftTop -= xZoom;
+					leftBottom -= 1;
+				} else {
+					leftTop -= 1;
+					leftBottom -= xZoom;
+				}
+			}
+			if ((extend & 2) !== 0) {
+				if (rightTop < rightBottom) {
+					rightTop += xZoom;
+					rightBottom += 1;
+				} else {
+					rightTop += 1;
+					rightBottom += xZoom;
+				}
+			}
+
+			// the sides of a single cell must not cross after its point
+			if (rightTop < leftTop) {
+				topPart = (leftTop - rightTop) / (leftTop - rightTop + rightBottom - leftBottom);
+				leftTop += (leftBottom - leftTop) * topPart;
+				rightTop = leftTop;
+				topY += (bottomY - topY) * topPart;
+			} else if (rightBottom < leftBottom) {
+				bottomPart = (leftBottom - rightBottom) / (leftBottom - rightBottom + rightTop - leftTop);
+				leftBottom += (leftTop - leftBottom) * bottomPart;
+				rightBottom = leftBottom;
+				bottomY += (topY - bottomY) * bottomPart;
+			}
+			context.moveTo(leftTop, topY);
+			context.lineTo(rightTop, topY);
+			context.lineTo(rightBottom, bottomY);
+			context.lineTo(leftBottom, bottomY);
 		} else {
 			// use the same corners as the grid lines
 			topY = top | 0;
@@ -7997,6 +8060,80 @@ This file is part of LifeViewer
 			context.lineTo(rightTop | 0, topY);
 			context.lineTo(rightBottom | 0, bottomY);
 			context.lineTo(leftBottom | 0, bottomY);
+		}
+	};
+
+	// add a triangle to the runs of cells to draw (cells on each row must be added from left to right)
+	Life.prototype.addTriangleCell = function(/** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ state) {
+		var	/** @type {Int32Array} */ runs = this.triangleRuns,
+			/** @type {Int32Array} */ heads = this.runHeads,
+			/** @type {number} */ next = this.numTriangleRuns * 5,
+			/** @type {number} */ lastState = this.triangleRunState;
+
+		// check for the start of a row
+		if (y !== this.triangleRunY || x !== this.triangleRunX + 1) {
+			lastState = 0;
+			this.triangleRunY = y;
+		}
+		this.triangleRunX = x;
+		this.triangleRunState = state;
+
+		if (state === lastState) {
+			if (state > 0) {
+				// extend the current run
+				runs[next - 4] = x;
+			}
+		} else {
+			if (lastState > 0 && state > lastState) {
+				// the end of the last run needs extending since this cell will be drawn later
+				runs[next - 2] |= 2;
+			}
+			if (state > 0) {
+				// start a new run
+				if (next + 5 > runs.length) {
+					runs = /** @type {!Int32Array} */ (this.allocator.allocate(Type.Int32, Math.max(5 * LifeConstants.coordBufferSize, runs.length * 2), "Life.triangleRuns", false));
+					runs.set(/** @type {!Int32Array} */ (this.triangleRuns));
+					this.triangleRuns = runs;
+				}
+				runs[next] = x;
+				runs[next + 1] = x;
+				runs[next + 2] = y;
+				runs[next + 3] = (lastState > state) ? 1 : 0;
+				runs[next + 4] = heads[state];
+				heads[state] = next;
+				this.numTriangleRuns += 1;
+			}
+		}
+	};
+
+	// draw the runs of triangles in state order across the whole display since the edges depend on which neighbours are drawn first
+	Life.prototype.drawTriangleRuns = function() {
+		var	/** @type {CanvasRenderingContext2D} */ context = this.context,
+			/** @type {Int32Array} */ runs = this.triangleRuns,
+			/** @type {number} */ state = 0,
+			/** @type {number} */ run = 0,
+			/** @type {number} */ count = 0;
+
+		for (state = 1; state <= 256; state += 1) {
+			run = this.runHeads[state];
+			if (run !== 0) {
+				context.fillStyle = this.cellColourStrings[state];
+				context.beginPath();
+				count = 0;
+				while (run !== 0) {
+					this.addTriangleRun(runs[run], runs[run + 1], runs[run + 2], true, runs[run + 3]);
+					run = runs[run + 4];
+
+					// large paths are slow so split them
+					count += 1;
+					if (count === LifeConstants.runBatchSize) {
+						context.fill();
+						context.beginPath();
+						count = 0;
+					}
+				}
+				context.fill();
+			}
 		}
 	};
 
@@ -8028,7 +8165,7 @@ This file is part of LifeViewer
 			if (cells === null) {
 				// draw the whole row
 				if (firstX <= lastX) {
-					this.addTriangleRun(firstX, lastX, y, aligned);
+					this.addTriangleRun(firstX, lastX, y, aligned, 0);
 				}
 			} else {
 				row = (y - originY) * width - originX;
@@ -8042,7 +8179,7 @@ This file is part of LifeViewer
 							start = x;
 						}
 						if (x === lastX || cells[row + x + 1] === 0) {
-							this.addTriangleRun(start, x, y, aligned);
+							this.addTriangleRun(start, x, y, aligned, 0);
 						}
 					}
 				}
@@ -8088,7 +8225,8 @@ This file is part of LifeViewer
 			/** @type {number} */ displayX = 0,
 			/** @type {number} */ xOffset = 0,
 			/** @type {number} */ oddEven = 0,
-			/** @type {boolean} */ drawFilledCellBorders = !this.displayGrid && !this.cellBorders,
+			/** @type {Array<boolean>} */ seeThrough = [],
+			/** @type {boolean} */ useRuns = !this.displayGrid && !this.cellBorders,
 			/** @type {number} */ xg = this.width,
 			/** @type {number} */ yg = this.height,
 			/** @type {number} */ xadj = 0,
@@ -8136,6 +8274,20 @@ This file is part of LifeViewer
 		this.context.lineCap = "butt";
 		this.context.lineJoin = "bevel";
 
+		// start with no runs (the first is not used so 0 can mean no more runs)
+		if (useRuns) {
+			this.runHeads.fill(0);
+			this.numTriangleRuns = 1;
+			this.triangleRunState = 0;
+
+			// when stars are on cells in the background colour are not filled so the stars show, as for square cells
+			if (this.view.starsOn) {
+				for (j = 1; j <= 256; j += 1) {
+					seeThrough[j] = (this.cellColourStrings[j] !== undefined && this.isBackgroundString(this.cellColourStrings[j]));
+				}
+			}
+		}
+
 		j = 0;
 		k = 0;
 
@@ -8175,43 +8327,33 @@ This file is part of LifeViewer
 							}
 						}
 
-						if (state > 0) {
-							if (drawFilledCellBorders && j > 0 && coords[k - 4] === y && coords[k - 5] === x - 1 && (colours[j - 1] >> LifeConstants.coordBufferBits) === state) {
-								// extend the previous run of cells
-								coords[k - 5] = x;
-							} else {
-								// encode coordinate index into the colour state so it can be sorted later
-								colours[j] = (state << LifeConstants.coordBufferBits) + k;
-								if (drawFilledCellBorders) {
-									// start a new run of cells
-									coords[k] = x;
-									coords[k + 1] = x;
-									coords[k + 2] = y;
-								} else {
-									cx = x - w2 + 0.5;
-									oddEven = ((x + y) & 1);
-									coords[k] = cx - 1;
-									coords[k + 1] = cy + oddEven;
-									coords[k + 2] = cx + 1;
-									coords[k + 3] = cy + oddEven;
-									coords[k + 4] = cx;
-									coords[k + 5] = cy + 1 - oddEven;
-								}
-								k += 6;
-								j += 1;
-							}
+						if (useRuns) {
+							this.addTriangleCell(x, y, seeThrough[state] ? 0 : state);
+						} else if (state > 0) {
+							// encode coordinate index into the colour state so it can be sorted later
+							colours[j] = (state << LifeConstants.coordBufferBits) + k;
+							cx = x - w2 + 0.5;
+							oddEven = ((x + y) & 1);
+							coords[k] = cx - 1;
+							coords[k + 1] = cy + oddEven;
+							coords[k + 2] = cx + 1;
+							coords[k + 3] = cy + oddEven;
+							coords[k + 4] = cx;
+							coords[k + 5] = cy + 1 - oddEven;
+							k += 6;
+							j += 1;
 						}
 
 						// check if buffer is full
 						if (j === LifeConstants.coordBufferSize) {
 							// draw buffer
 							this.numCells = j;
-							this.drawTriangleCells(true, drawFilledCellBorders);
+							this.drawTriangleCells(true);
 
 							// draw cell borders if enabled and grid lines disabled
 							if (this.cellBorders && !this.displayGrid) {
 								this.context.strokeStyle = "rgb(" + this.redChannel[0] + "," + this.greenChannel[0] + "," + this.blueChannel[0] + ")";
-								this.drawTriangleCells(false, false);
+								this.drawTriangleCells(false);
 							}
 
 							// clear buffer
@@ -8227,12 +8369,12 @@ This file is part of LifeViewer
 		this.numCells = j;
 		if (j > 0) {
 			// draw buffer
-			this.drawTriangleCells(true, drawFilledCellBorders);
+			this.drawTriangleCells(true);
 
 			// draw cell borders if enabled and grid lines disabled
 			if (this.cellBorders && !this.displayGrid) {
 				this.context.strokeStyle = "rgb(" + this.redChannel[0] + "," + this.greenChannel[0] + "," + this.blueChannel[0] + ")";
-				this.drawTriangleCells(false, false);
+				this.drawTriangleCells(false);
 			}
 
 			// clear buffer
@@ -8273,43 +8415,34 @@ This file is part of LifeViewer
 					displayX = ((x + xOffset) * zoom) + halfDisplayWidth;
 					if (displayX >= -zoom && displayX <= this.displayWidth + zoom * 2) {
 						// check if the cell is on the grid
-						if (x + xadj < 0 || x + xadj >= maxGridSize || y + yadj < 0 || y + yadj >= maxGridSize) {
-							if (drawFilledCellBorders && j > 0 && coords[k - 4] === y && coords[k - 5] === x - 1 && (colours[j - 1] >> LifeConstants.coordBufferBits) === 256) {
-								// extend the previous run of cells
-								coords[k - 5] = x;
-							} else {
-								// encode coordinate index into the colour state so it can be sorted later
-								colours[j] = (256 << LifeConstants.coordBufferBits) + k;
-								if (drawFilledCellBorders) {
-									// start a new run of cells
-									coords[k] = x;
-									coords[k + 1] = x;
-									coords[k + 2] = y;
-								} else {
-									cx = x - w2 + 0.5;
-									oddEven = ((x + y) & 1);
-									coords[k] = cx - 1;
-									coords[k + 1] = cy + oddEven;
-									coords[k + 2] = cx + 1;
-									coords[k + 3] = cy + oddEven;
-									coords[k + 4] = cx;
-									coords[k + 5] = cy + 1 - oddEven;
-								}
-								k += 6;
-								j += 1;
-							}
+						state = (x + xadj < 0 || x + xadj >= maxGridSize || y + yadj < 0 || y + yadj >= maxGridSize) ? 256 : 0;
+						if (useRuns) {
+							this.addTriangleCell(x, y, seeThrough[state] ? 0 : state);
+						} else if (state > 0) {
+							// encode coordinate index into the colour state so it can be sorted later
+							colours[j] = (256 << LifeConstants.coordBufferBits) + k;
+							cx = x - w2 + 0.5;
+							oddEven = ((x + y) & 1);
+							coords[k] = cx - 1;
+							coords[k + 1] = cy + oddEven;
+							coords[k + 2] = cx + 1;
+							coords[k + 3] = cy + oddEven;
+							coords[k + 4] = cx;
+							coords[k + 5] = cy + 1 - oddEven;
+							k += 6;
+							j += 1;
 						}
 
 						// check if buffer is full
 						if (j === LifeConstants.coordBufferSize) {
 							// draw buffer
 							this.numCells = j;
-							this.drawTriangleCells(true, drawFilledCellBorders);
+							this.drawTriangleCells(true);
 
 							// draw cell borders if enabled and grid lines disabled
 							if (this.cellBorders && !this.displayGrid) {
 								this.context.strokeStyle = "rgb(" + this.redChannel[0] + "," + this.greenChannel[0] + "," + this.blueChannel[0] + ")";
-								this.drawTriangleCells(false, false);
+								this.drawTriangleCells(false);
 							}
 
 							// clear buffer
@@ -8325,17 +8458,22 @@ This file is part of LifeViewer
 		this.numCells = j;
 		if (j > 0) {
 			// draw buffer
-			this.drawTriangleCells(true, drawFilledCellBorders);
+			this.drawTriangleCells(true);
 
 			// draw cell borders if enabled and grid lines disabled
 			if (this.cellBorders && !this.displayGrid) {
 				this.context.strokeStyle = "rgb(" + this.redChannel[0] + "," + this.greenChannel[0] + "," + this.blueChannel[0] + ")";
-				this.drawTriangleCells(false, false);
+				this.drawTriangleCells(false);
 			}
 
 			// clear buffer
 			j = 0;
 			k = 0;
+		}
+
+		// draw the runs of cells
+		if (useRuns) {
+			this.drawTriangleRuns();
 		}
 
 		// draw grid if enabled
@@ -8379,7 +8517,7 @@ This file is part of LifeViewer
 						if (j === LifeConstants.coordBufferSize) {
 							// draw and clear buffer
 							this.numCells = j;
-							this.drawTriangleCells(false, false);
+							this.drawTriangleCells(false);
 							j = 0;
 							k = 0;
 						}
@@ -8390,7 +8528,7 @@ This file is part of LifeViewer
 			// draw any remaining cells
 			this.numCells = j;
 			if (j > 0) {
-				this.drawTriangleCells(false, false);
+				this.drawTriangleCells(false);
 			}
 
 			// draw major grid lines if enabled
@@ -8469,7 +8607,7 @@ This file is part of LifeViewer
 	};
 
 	// draw triangle cells
-	Life.prototype.drawTriangleCells = function(/** @type {boolean} */ filled, /** @type {boolean} */ useRuns) {
+	Life.prototype.drawTriangleCells = function(/** @type {boolean} */ filled) {
 		var	/** @type {number} */ i = 0,
 			/** @type {CanvasRenderingContext2D} */ context = this.context,
 			/** @type {number} */ xOff = this.width / 2 - this.xOff - this.originX,
@@ -8508,7 +8646,7 @@ This file is part of LifeViewer
 			colours.sort();
 		}
 
-		// draw each triangle (or each run of triangles)
+		// draw each triangle
 		context.beginPath();
 		if (!filled) {
 			// if drawing the grid then draw in order since all triangles are the grid colour
@@ -8547,12 +8685,6 @@ This file is part of LifeViewer
 					context.fillStyle = this.cellColourStrings[state];
 					visible = !(seeThrough && this.isBackgroundString(this.cellColourStrings[state]));
 				}
-			}
-
-			// draw a run of triangles
-			if (useRuns) {
-				this.addTriangleRun(coords[coord], coords[coord + 1], coords[coord + 2], true);
-				continue;
 			}
 
 			// get triangle start position
@@ -8634,161 +8766,178 @@ This file is part of LifeViewer
 			/** @const {number} */ above = (row - 1) * cols + firstCol - 1 - this.hexRunFirstCol(y - 1),
 			/** @const {number} */ below = (row + 1) * cols + firstCol - this.hexRunFirstCol(y + 1),
 
-			// half the vertical size of a one pixel wide sloping line (make hexagons slightly taller to hide any gaps)
-			/** @const {number} */ overlap = 1 / ViewConstants.sqrt3,
+			// edges are extended under neighbours that are the same colour or are drawn later so there are no gaps, but never over
+			// neighbours that were drawn earlier (or not at all) so a cell is the same shape whatever is next to it
+			/** @const {number} */ extend = LifeConstants.hexExtend,
 
-			// the top and bottom points are level with the sides of the cells on the rows above and below (allowing for rounding in the coordinates)
-			/** @const {number} */ middleY = y * yZoom + this.hexRunY + 0.02,
-			/** @const {number} */ topY = ((middleY - (1 - LifeConstants.hexShoulder) * yZoom) | 0) + 0.5 - overlap,
-			/** @const {number} */ upperY = ((middleY - LifeConstants.hexShoulder * yZoom) | 0) + 0.5 - overlap,
-			/** @const {number} */ lowerY = ((middleY + LifeConstants.hexShoulder * yZoom) | 0) + 0.5 + overlap,
-			/** @const {number} */ bottomY = ((middleY + (1 - LifeConstants.hexShoulder) * yZoom) | 0) + 0.5 + overlap,
+			// height of the points in whole pixels so every row is the same shape
+			/** @const {number} */ point = Math.round((1 - LifeConstants.hexShoulder * 2) * yZoom),
+
+			// the points of each row are level with the sides of the row above or below (allowing for rounding in the coordinates)
+			/** @const {number} */ upperY = Math.floor((y - 0.5) * yZoom + this.hexRunY + point / 2 + 0.52),
+			/** @const {number} */ topY = upperY - point,
+			/** @const {number} */ bottomY = Math.floor((y + 0.5) * yZoom + this.hexRunY + point / 2 + 0.52),
+			/** @const {number} */ lowerY = bottomY - point,
 
 			// left of the first column (starting on the same pixels as rectangular cells, allowing for rounding in the coordinates)
 			/** @const {number} */ leftX = (firstCol - 0.5 - y / 2) * xZoom + this.hexRunX - 0.02,
-			/** @type {boolean} */ flat = false,
+			/** @type {number} */ leftState = 0,
+			/** @type {number} */ rightState = 0,
+			/** @type {number} */ left = 0,
+			/** @type {number} */ right = 0,
+			/** @type {number} */ middle = 0,
+			/** @type {number} */ penY = 0,
 			/** @type {number} */ x = 0;
 
 		// draw the top from left to right
 		context.moveTo(Math.ceil(first * xZoom + leftX), upperY);
+		penY = upperY;
+		rightState = states[above + first];
 		for (x = first; x <= last; x += 1) {
-			if (states[above + x] === state && states[above + x + 1] === state) {
+			leftState = rightState;
+			rightState = states[above + x + 1];
+			if (leftState === state && rightState === state) {
 				// the cells above are the same so there is no need to draw the point
-				if (!flat) {
+				if (x === first || states[above + x - 1] !== state) {
 					context.lineTo(Math.ceil(x * xZoom + leftX), topY);
-					flat = true;
 				}
+				if (x === last || states[above + x + 2] !== state) {
+					context.lineTo(Math.ceil((x + 1) * xZoom + leftX), topY);
+				}
+				penY = topY;
 			} else {
-				if (flat) {
-					context.lineTo(Math.ceil(x * xZoom + leftX), topY);
-					context.lineTo(Math.ceil(x * xZoom + leftX), upperY);
-					flat = false;
+				left = (leftState >= state) ? extend : 0;
+				right = (rightState >= state) ? extend : 0;
+				middle = Math.ceil((x + 0.5) * xZoom + leftX);
+				if (penY !== upperY - left) {
+					context.lineTo(Math.ceil(x * xZoom + leftX), upperY - left);
 				}
-				context.lineTo(Math.ceil((x + 0.5) * xZoom + leftX), topY);
-				context.lineTo(Math.ceil((x + 1) * xZoom + leftX), upperY);
+				context.lineTo(middle, topY - left);
+				if (left !== right) {
+					context.lineTo(middle, topY - right);
+				}
+				penY = upperY - right;
+				context.lineTo(Math.ceil((x + 1) * xZoom + leftX), penY);
 			}
-		}
-		if (flat) {
-			context.lineTo(Math.ceil((last + 1) * xZoom + leftX), topY);
-			flat = false;
 		}
 
 		// draw the bottom from right to left
 		context.lineTo(Math.ceil((last + 1) * xZoom + leftX), lowerY);
+		penY = lowerY;
+		leftState = states[below + last + 1];
 		for (x = last; x >= first; x -= 1) {
-			if (states[below + x] === state && states[below + x + 1] === state) {
-				if (!flat) {
+			rightState = leftState;
+			leftState = states[below + x];
+			if (leftState === state && rightState === state) {
+				if (x === last || states[below + x + 2] !== state) {
 					context.lineTo(Math.ceil((x + 1) * xZoom + leftX), bottomY);
-					flat = true;
 				}
+				if (x === first || states[below + x - 1] !== state) {
+					context.lineTo(Math.ceil(x * xZoom + leftX), bottomY);
+				}
+				penY = bottomY;
 			} else {
-				if (flat) {
-					context.lineTo(Math.ceil((x + 1) * xZoom + leftX), bottomY);
-					context.lineTo(Math.ceil((x + 1) * xZoom + leftX), lowerY);
-					flat = false;
+				left = (leftState >= state) ? extend : 0;
+				right = (rightState >= state) ? extend : 0;
+				middle = Math.ceil((x + 0.5) * xZoom + leftX);
+				if (penY !== lowerY + right) {
+					context.lineTo(Math.ceil((x + 1) * xZoom + leftX), lowerY + right);
 				}
-				context.lineTo(Math.ceil((x + 0.5) * xZoom + leftX), bottomY);
-				context.lineTo(Math.ceil(x * xZoom + leftX), lowerY);
-			}
-		}
-		if (flat) {
-			context.lineTo(Math.ceil(first * xZoom + leftX), bottomY);
-		}
-	};
-
-	// draw a batch of runs of hexagons
-	Life.prototype.drawHexRunBatch = function(/** @type {number} */ numRuns) {
-		var	/** @type {CanvasRenderingContext2D} */ context = this.context,
-			/** @type {Float32Array} */ coords = this.coords,
-			/** @type {Uint32Array} */ colours = this.cellColours,
-			/** @const {number} */ mask = (1 << LifeConstants.coordBufferBits) - 1,
-
-			// when stars are on cells in the background colour are not filled so the stars show, as for square cells
-			/** @const {boolean} */ seeThrough = this.view.starsOn,
-			/** @type {boolean} */ visible = false,
-			/** @type {number} */ lastState = -1,
-			/** @type {number} */ state = 0,
-			/** @type {number} */ coord = 0,
-			/** @type {number} */ i = 0;
-
-		// sort by colour (check for sort function since IE doesn't have it)
-		if (colours.sort) {
-			// ensure unused buffer is at end
-			colours.fill((LifeConstants.coordBufferSize << LifeConstants.coordBufferBits) + 256, numRuns);
-			colours.sort();
-		}
-
-		for (i = 0; i < numRuns; i += 1) {
-			coord = colours[i] & mask;
-			state = colours[i] >> LifeConstants.coordBufferBits;
-			if (state !== lastState) {
-				if (visible) {
-					context.fill();
+				context.lineTo(middle, bottomY + right);
+				if (left !== right) {
+					context.lineTo(middle, bottomY + left);
 				}
-				context.beginPath();
-				lastState = state;
-				context.fillStyle = this.cellColourStrings[state];
-				visible = !(seeThrough && this.isBackgroundString(this.cellColourStrings[state]));
+				penY = lowerY + left;
+				context.lineTo(Math.ceil(x * xZoom + leftX), penY);
 			}
-			if (visible) {
-				this.addHexRun(coords[coord], coords[coord + 1], coords[coord + 2]);
-			}
-		}
-		if (visible) {
-			context.fill();
 		}
 	};
 
 	// draw every run of hexagons in the visible area
 	Life.prototype.drawHexRuns = function(/** @type {boolean} */ drawingSelection) {
-		var	/** @const {Uint16Array} */ states = this.hexRunStates,
+		var	/** @type {CanvasRenderingContext2D} */ context = this.context,
+			/** @const {Uint16Array} */ states = this.hexRunStates,
 			/** @const {number} */ cols = this.hexRunCols,
-			/** @type {Float32Array} */ coords = this.coords,
-			/** @type {Uint32Array} */ colours = this.cellColours,
+			/** @const {number} */ size = this.hexRunRows * cols,
+
+			// position of the last run found in each state, and of the previous run in the same state as each run (or 0 for none)
+			/** @type {Int32Array} */ heads = this.runHeads,
+			/** @type {Int32Array} */ next = null,
 			/** @type {number} */ row = 0,
 			/** @type {number} */ base = 0,
 			/** @type {number} */ x = 0,
 			/** @type {number} */ first = 0,
 			/** @type {number} */ state = 0,
-			/** @type {number} */ j = 0;
+			/** @type {number} */ count = 0;
 
-		// selections are one path so there are no gaps since the colour is translucent
-		if (drawingSelection) {
-			this.context.beginPath();
+		if (this.hexRunNext.length < size) {
+			this.hexRunNext = /** @type {!Int32Array} */ (this.allocator.allocate(Type.Int32, size, "Life.hexRunNext", false));
 		}
-		for (row = 1; row < this.hexRunRows - 1; row += 1) {
+		next = this.hexRunNext;
+		heads.fill(0);
+
+		// when stars are on cells in the background colour are not filled so the stars show, as for square cells
+		if (this.view.starsOn && !drawingSelection) {
+			for (state = 1; state <= 256; state += 1) {
+				if (this.cellColourStrings[state] !== undefined && this.isBackgroundString(this.cellColourStrings[state])) {
+					heads[state] = -1;
+				}
+			}
+			for (x = 0; x < size; x += 1) {
+				if (heads[states[x]] === -1) {
+					states[x] = 0;
+				}
+			}
+			heads.fill(0);
+		}
+
+		// find the runs in each state
+		for (row = this.hexRunRows - 2; row > 0; row -= 1) {
 			base = row * cols;
-			x = 1;
-			while (x < cols - 1) {
-				// find the next run
-				first = x;
+			x = cols - 2;
+			while (x > 0) {
 				state = states[base + x];
-				x += 1;
-				while (x < cols - 1 && states[base + x] === state) {
-					x += 1;
+				x -= 1;
+				while (x > 0 && states[base + x] === state) {
+					x -= 1;
 				}
 				if (state > 0) {
-					if (drawingSelection) {
-						this.addHexRun(row, first, x - 1);
-					} else {
-						// encode the run index into the colour state so it can be sorted later
-						colours[j] = (state << LifeConstants.coordBufferBits) + j * 3;
-						coords[j * 3] = row;
-						coords[j * 3 + 1] = first;
-						coords[j * 3 + 2] = x - 1;
-						j += 1;
-						if (j === LifeConstants.coordBufferSize) {
-							this.drawHexRunBatch(j);
-							j = 0;
-						}
-					}
+					next[base + x + 1] = heads[state];
+					heads[state] = base + x + 1;
 				}
 			}
 		}
-		if (drawingSelection) {
-			this.context.fill();
-		} else if (j > 0) {
-			this.drawHexRunBatch(j);
+
+		// draw the runs in state order across the whole display since the edges depend on which neighbours are drawn first
+		// (selections are one path so there are no gaps since the colour is translucent)
+		for (state = 1; state <= 256; state += 1) {
+			base = heads[state];
+			if (base !== 0) {
+				if (!drawingSelection) {
+					context.fillStyle = this.cellColourStrings[state];
+				}
+				context.beginPath();
+				count = 0;
+				while (base !== 0) {
+					row = (base / cols) | 0;
+					first = base - row * cols;
+					x = first + 1;
+					while (x < cols - 1 && states[row * cols + x] === state) {
+						x += 1;
+					}
+					this.addHexRun(row, first, x - 1);
+					base = next[base];
+
+					// large paths are slow so split them
+					count += 1;
+					if (count === LifeConstants.runBatchSize && !drawingSelection) {
+						context.fill();
+						context.beginPath();
+						count = 0;
+					}
+				}
+				context.fill();
+			}
 		}
 	};
 
@@ -29782,6 +29931,26 @@ This file is part of LifeViewer
 		}
 	};
 
+	// check whether 16 cells in a row and the cells either side are all dead
+	/** @returns {boolean} */
+	Life.prototype.isRowBlank = function(/** @type {Uint32Array} */ row32, /** @type {number} */ x) {
+		var	/** @const {number} */ i = x >> 2;
+
+		return (row32[i] | row32[i + 1] | row32[i + 2] | row32[i + 3]) === 0 &&
+			(i === 0 || (row32[i - 1] >>> 24) === 0) &&
+			(i + 4 >= row32.length || (row32[i + 4] & 255) === 0);
+	};
+
+	// clear 16 cells in a row
+	Life.prototype.clearRow = function(/** @type {Uint32Array} */ row32, /** @type {number} */ x) {
+		var	/** @const {number} */ i = x >> 2;
+
+		row32[i] = 0;
+		row32[i + 1] = 0;
+		row32[i + 2] = 0;
+		row32[i + 3] = 0;
+	};
+
 	// compute extended rule next generation for von Neumann neighbourhood
 	Life.prototype.nextGenerationExtendedTileVN = function() {
 		var	/** @type {number} */ y = 0,
@@ -29794,6 +29963,13 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint8Array>} */ nextGrid = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+
+			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -29884,6 +30060,7 @@ This file is part of LifeViewer
 			grid = this.nextColourGrid;
 			grid32 = this.nextColourGrid32;
 			nextGrid = this.colourGrid;
+			nextGrid32 = this.colourGrid32;
 			tileGrid = this.nextTileGrid;
 			nextTileGrid = this.tileGrid;
 
@@ -29895,6 +30072,7 @@ This file is part of LifeViewer
 			grid = this.colourGrid;
 			grid32 = this.colourGrid32;
 			nextGrid = this.nextColourGrid;
+			nextGrid32 = this.nextColourGrid32;
 			tileGrid = this.tileGrid;
 			nextTileGrid = this.nextTileGrid;
 
@@ -29974,6 +30152,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -29984,6 +30164,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -30340,6 +30531,13 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint8Array>} */ nextGrid = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+
+			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -30432,6 +30630,7 @@ This file is part of LifeViewer
 			grid = this.nextColourGrid;
 			grid32 = this.nextColourGrid32;
 			nextGrid = this.colourGrid;
+			nextGrid32 = this.colourGrid32;
 			tileGrid = this.nextTileGrid;
 			nextTileGrid = this.tileGrid;
 
@@ -30443,6 +30642,7 @@ This file is part of LifeViewer
 			grid = this.colourGrid;
 			grid32 = this.colourGrid32;
 			nextGrid = this.nextColourGrid;
+			nextGrid32 = this.nextColourGrid32;
 			tileGrid = this.tileGrid;
 			nextTileGrid = this.nextTileGrid;
 
@@ -30521,6 +30721,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -30531,6 +30733,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -30899,6 +31112,13 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint8Array>} */ nextGrid = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+
+			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -30993,6 +31213,7 @@ This file is part of LifeViewer
 			grid = this.nextColourGrid;
 			grid32 = this.nextColourGrid32;
 			nextGrid = this.colourGrid;
+			nextGrid32 = this.colourGrid32;
 			tileGrid = this.nextTileGrid;
 			nextTileGrid = this.tileGrid;
 
@@ -31004,6 +31225,7 @@ This file is part of LifeViewer
 			grid = this.colourGrid;
 			grid32 = this.colourGrid32;
 			nextGrid = this.nextColourGrid;
+			nextGrid32 = this.nextColourGrid32;
 			tileGrid = this.tileGrid;
 			nextTileGrid = this.nextTileGrid;
 
@@ -31083,9 +31305,22 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -31461,6 +31696,10 @@ This file is part of LifeViewer
 			/** @type {number} */ nextCell = 0,
 			/** @type {Array<Uint8Array>} */ colourGrid = null,
 			/** @type {Array<Uint8Array>} */ outputGrid = null,
+			/** @type {Array<Uint32Array>} */ colourGrid32 = null,
+			/** @type {Array<Uint32Array>} */ outputGrid32 = null,
+			/** @type {Uint32Array} */ colourRow32 = null,
+			/** @type {Uint32Array} */ outputRow32 = null,
 			/** @type {Uint8Array} */ colourGridRow = null,
 			/** @type {Uint16Array} */ colourTileRow = null,
 			/** @type {Uint8Array} */ aboveRow = null,
@@ -31561,12 +31800,16 @@ This file is part of LifeViewer
 			tileGrid = this.nextTileGrid;
 			colourGrid = this.colourGrid;
 			outputGrid = this.nextColourGrid;
+			colourGrid32 = this.colourGrid32;
+			outputGrid32 = this.nextColourGrid32;
 
 		} else {
 			grid = this.grid16;
 			tileGrid = this.tileGrid;
 			colourGrid = this.nextColourGrid;
 			outputGrid = this.colourGrid;
+			colourGrid32 = this.nextColourGrid32;
+			outputGrid32 = this.colourGrid32;
 		}
 
 		// check the start and end row are in range
@@ -31624,6 +31867,27 @@ This file is part of LifeViewer
 
 							// process each row
 							for (h = bottomY; h < topY; h += 1) {
+								// skip the row if all of the cells are state 0 or 2 and none are about to be born since they do not change
+								colourRow32 = colourGrid32[h];
+								cr = leftX << 2;
+								if (grid[h][leftX] === 0 && ((colourRow32[cr] | colourRow32[cr + 1] | colourRow32[cr + 2] | colourRow32[cr + 3]) & 0xfdfdfdfd) === 0) {
+									outputRow32 = outputGrid32[h];
+									colIndex = 0;
+									for (value = cr; value < cr + 4; value += 1) {
+										nextCell = colourRow32[value];
+										outputRow32[value] = nextCell;
+
+										// get one bit per cell with the first cell highest
+										colIndex = (colIndex << 4) | ((Math.imul(nextCell >>> 1, 0x08040201) >>> 24) & 15);
+									}
+									if (colIndex !== 0) {
+										colOccupied |= colIndex;
+										rowOccupied |= rowIndex;
+									}
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// get the grid and colour grid row
 								gridRow = grid[h];
 								colourGridRow = colourGrid[h];
@@ -32051,6 +32315,10 @@ This file is part of LifeViewer
 			/** @type {number} */ nextCell = 0,
 			/** @type {Array<Uint8Array>} */ colourGrid = null,
 			/** @type {Array<Uint8Array>} */ outputGrid = null,
+			/** @type {Array<Uint32Array>} */ colourGrid32 = null,
+			/** @type {Array<Uint32Array>} */ outputGrid32 = null,
+			/** @type {Uint32Array} */ colourRow32 = null,
+			/** @type {Uint32Array} */ outputRow32 = null,
 			/** @type {Uint8Array} */ colourGridRow = null,
 			/** @type {Uint16Array} */ colourTileRow = null,
 			/** @type {Uint8Array} */ aboveRow = null,
@@ -32149,12 +32417,16 @@ This file is part of LifeViewer
 			tileGrid = this.nextTileGrid;
 			colourGrid = this.colourGrid;
 			outputGrid = this.nextColourGrid;
+			colourGrid32 = this.colourGrid32;
+			outputGrid32 = this.nextColourGrid32;
 
 		} else {
 			grid = this.grid16;
 			tileGrid = this.tileGrid;
 			colourGrid = this.nextColourGrid;
 			outputGrid = this.colourGrid;
+			colourGrid32 = this.nextColourGrid32;
+			outputGrid32 = this.colourGrid32;
 		}
 
 		// check the start and end row are in range
@@ -32212,6 +32484,27 @@ This file is part of LifeViewer
 
 							// process each row
 							for (h = bottomY; h < topY; h += 1) {
+								// skip the row if all of the cells are state 0 or 2 and none are about to be born since they do not change
+								colourRow32 = colourGrid32[h];
+								cr = leftX << 2;
+								if (grid[h][leftX] === 0 && ((colourRow32[cr] | colourRow32[cr + 1] | colourRow32[cr + 2] | colourRow32[cr + 3]) & 0xfdfdfdfd) === 0) {
+									outputRow32 = outputGrid32[h];
+									colIndex = 0;
+									for (value = cr; value < cr + 4; value += 1) {
+										nextCell = colourRow32[value];
+										outputRow32[value] = nextCell;
+
+										// get one bit per cell with the first cell highest
+										colIndex = (colIndex << 4) | ((Math.imul(nextCell >>> 1, 0x08040201) >>> 24) & 15);
+									}
+									if (colIndex !== 0) {
+										colOccupied |= colIndex;
+										rowOccupied |= rowIndex;
+									}
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// get the grid and colour grid row
 								gridRow = grid[h];
 								colourGridRow = colourGrid[h];
@@ -32634,6 +32927,10 @@ This file is part of LifeViewer
 			/** @type {number} */ nextCell = 0,
 			/** @type {Array<Uint8Array>} */ colourGrid = null,
 			/** @type {Array<Uint8Array>} */ outputGrid = null,
+			/** @type {Array<Uint32Array>} */ colourGrid32 = null,
+			/** @type {Array<Uint32Array>} */ outputGrid32 = null,
+			/** @type {Uint32Array} */ colourRow32 = null,
+			/** @type {Uint32Array} */ outputRow32 = null,
 			/** @type {Uint8Array} */ colourGridRow = null,
 			/** @type {Uint16Array} */ colourTileRow = null,
 			/** @type {Uint8Array} */ aboveRow = null,
@@ -32729,11 +33026,15 @@ This file is part of LifeViewer
 			tileGrid = this.nextTileGrid;
 			colourGrid = this.colourGrid;
 			outputGrid = this.nextColourGrid;
+			colourGrid32 = this.colourGrid32;
+			outputGrid32 = this.nextColourGrid32;
 		} else {
 			grid = this.grid16;
 			tileGrid = this.tileGrid;
 			colourGrid = this.nextColourGrid;
 			outputGrid = this.colourGrid;
+			colourGrid32 = this.nextColourGrid32;
+			outputGrid32 = this.colourGrid32;
 		}
 
 		// check the start and end row are in range
@@ -32791,6 +33092,27 @@ This file is part of LifeViewer
 
 							// process each row
 							for (h = bottomY; h < topY; h += 1) {
+								// skip the row if all of the cells are state 0 or 2 and none are about to be born since they do not change
+								colourRow32 = colourGrid32[h];
+								cr = leftX << 2;
+								if (grid[h][leftX] === 0 && ((colourRow32[cr] | colourRow32[cr + 1] | colourRow32[cr + 2] | colourRow32[cr + 3]) & 0xfdfdfdfd) === 0) {
+									outputRow32 = outputGrid32[h];
+									colIndex = 0;
+									for (value = cr; value < cr + 4; value += 1) {
+										nextCell = colourRow32[value];
+										outputRow32[value] = nextCell;
+
+										// get one bit per cell with the first cell highest
+										colIndex = (colIndex << 4) | ((Math.imul(nextCell >>> 1, 0x08040201) >>> 24) & 15);
+									}
+									if (colIndex !== 0) {
+										colOccupied |= colIndex;
+										rowOccupied |= rowIndex;
+									}
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// get the grid and colour grid row
 								gridRow = grid[h];
 								colourGridRow = colourGrid[h];
@@ -35507,6 +35829,14 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint8Array>} */ nextGrid = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+			/** @const {boolean} */ canSkip = !this.ruleTableB0,
+
+			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -35579,12 +35909,14 @@ This file is part of LifeViewer
 			grid = this.nextColourGrid;
 			grid32 = this.nextColourGrid32;
 			nextGrid = this.colourGrid;
+			nextGrid32 = this.colourGrid32;
 			tileGrid = this.nextTileGrid;
 			nextTileGrid = this.tileGrid;
 		} else {
 			grid = this.colourGrid;
 			grid32 = this.colourGrid32;
 			nextGrid = this.nextColourGrid;
+			nextGrid32 = this.nextColourGrid32;
 			tileGrid = this.tileGrid;
 			nextTileGrid = this.nextTileGrid;
 		}
@@ -35659,6 +35991,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -35669,6 +36003,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (canSkip && blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -36049,6 +36394,14 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint8Array>} */ nextGrid = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+			/** @const {boolean} */ canSkip = !this.ruleTableB0,
+
+			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -36121,12 +36474,14 @@ This file is part of LifeViewer
 			grid = this.nextColourGrid;
 			grid32 = this.nextColourGrid32;
 			nextGrid = this.colourGrid;
+			nextGrid32 = this.colourGrid32;
 			tileGrid = this.nextTileGrid;
 			nextTileGrid = this.tileGrid;
 		} else {
 			grid = this.colourGrid;
 			grid32 = this.colourGrid32;
 			nextGrid = this.nextColourGrid;
+			nextGrid32 = this.nextColourGrid32;
 			tileGrid = this.tileGrid;
 			nextTileGrid = this.nextTileGrid;
 		}
@@ -36201,6 +36556,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -36211,6 +36568,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (canSkip && blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -36621,6 +36989,14 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint8Array>} */ nextGrid = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+			/** @const {boolean} */ canSkip = !this.ruleTableB0,
+
+			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -36693,12 +37069,14 @@ This file is part of LifeViewer
 			grid = this.nextColourGrid;
 			grid32 = this.nextColourGrid32;
 			nextGrid = this.colourGrid;
+			nextGrid32 = this.colourGrid32;
 			tileGrid = this.nextTileGrid;
 			nextTileGrid = this.tileGrid;
 		} else {
 			grid = this.colourGrid;
 			grid32 = this.colourGrid32;
 			nextGrid = this.nextColourGrid;
+			nextGrid32 = this.nextColourGrid32;
 			tileGrid = this.tileGrid;
 			nextTileGrid = this.nextTileGrid;
 		}
@@ -36773,6 +37151,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -36783,6 +37163,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (canSkip && blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -38060,6 +38451,13 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+			/** @const {boolean} */ canSkip = !this.ruleTableB0,
+
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -38211,6 +38609,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -38221,6 +38621,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (canSkip && blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -39270,6 +39681,14 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint8Array>} */ nextGrid = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+			/** @const {boolean} */ canSkip = !this.ruleTableB0,
+
+			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -39342,12 +39761,14 @@ This file is part of LifeViewer
 			grid = this.nextColourGrid;
 			grid32 = this.nextColourGrid32;
 			nextGrid = this.colourGrid;
+			nextGrid32 = this.colourGrid32;
 			tileGrid = this.nextTileGrid;
 			nextTileGrid = this.tileGrid;
 		} else {
 			grid = this.colourGrid;
 			grid32 = this.colourGrid32;
 			nextGrid = this.nextColourGrid;
+			nextGrid32 = this.nextColourGrid32;
 			tileGrid = this.tileGrid;
 			nextTileGrid = this.nextTileGrid;
 		}
@@ -39421,6 +39842,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -39431,6 +39854,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (canSkip && blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -40152,6 +40586,14 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint8Array>} */ nextGrid = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+			/** @const {boolean} */ canSkip = !this.ruleTableB0,
+
+			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -40224,12 +40666,14 @@ This file is part of LifeViewer
 			grid = this.nextColourGrid;
 			grid32 = this.nextColourGrid32;
 			nextGrid = this.colourGrid;
+			nextGrid32 = this.colourGrid32;
 			tileGrid = this.nextTileGrid;
 			nextTileGrid = this.tileGrid;
 		} else {
 			grid = this.colourGrid;
 			grid32 = this.colourGrid32;
 			nextGrid = this.nextColourGrid;
+			nextGrid32 = this.nextColourGrid32;
 			tileGrid = this.tileGrid;
 			nextTileGrid = this.nextTileGrid;
 		}
@@ -40303,6 +40747,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -40313,6 +40759,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (canSkip && blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -41017,6 +41474,13 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+			/** @const {boolean} */ canSkip = !this.ruleTableB0,
+
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -41168,6 +41632,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -41178,6 +41644,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (canSkip && blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -41867,6 +42344,13 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+			/** @const {boolean} */ canSkip = !this.ruleTableB0,
+
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -42018,6 +42502,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -42028,6 +42514,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (canSkip && blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -42717,6 +43214,13 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+			/** @const {boolean} */ canSkip = !this.ruleTableB0,
+
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -42868,6 +43372,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -42878,6 +43384,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (canSkip && blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -43566,6 +44083,13 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+			/** @const {boolean} */ canSkip = !this.ruleTableB0,
+
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -43717,6 +44241,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -43727,6 +44253,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (canSkip && blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -44372,6 +44909,13 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+			/** @const {boolean} */ canSkip = !this.ruleTableB0,
+
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -44523,6 +45067,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -44533,6 +45079,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (canSkip && blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -45178,6 +45735,13 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+			/** @const {boolean} */ canSkip = !this.ruleTableB0,
+
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -45329,6 +45893,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -45339,6 +45905,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (canSkip && blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -45982,6 +46559,13 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+			/** @const {boolean} */ canSkip = !this.ruleTableB0,
+
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -46133,6 +46717,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -46143,6 +46729,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (canSkip && blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -46782,6 +47379,13 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+			/** @const {boolean} */ canSkip = !this.ruleTableB0,
+
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -46933,6 +47537,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -46943,6 +47549,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (canSkip && blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -47582,6 +48199,13 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+			/** @const {boolean} */ canSkip = !this.ruleTableB0,
+
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -47733,6 +48357,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -47743,6 +48369,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (canSkip && blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -48382,6 +49019,13 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+			/** @const {boolean} */ canSkip = !this.ruleTableB0,
+
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -48533,6 +49177,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -48543,6 +49189,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (canSkip && blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -49182,6 +49839,13 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ grid = null,
 			/** @type {Array<Uint32Array>} */ nextGrid32 = null,
 			/** @type {Array<Uint32Array>} */ grid32 = null,
+
+			// whether 16 cells and their neighbours in the row below, this row and the row above are all dead
+			/** @type {boolean} */ blank0 = false,
+			/** @type {boolean} */ blank1 = false,
+			/** @type {boolean} */ blank2 = false,
+			/** @const {boolean} */ canSkip = !this.ruleTableB0,
+
 			/** @type {Array<Uint16Array>} */ tileGrid = null,
 			/** @type {Array<Uint16Array>} */ nextTileGrid = null,
 			/** @type {Array<Uint16Array>} */ diedGrid = this.diedGrid,
@@ -49333,6 +49997,8 @@ This file is part of LifeViewer
 							// process the bottom row of the tile
 							y = bottomY;
 							rowIndex = 32768;
+							blank1 = (y === 0) || this.isRowBlank(grid32[y - 1], leftX);
+							blank2 = this.isRowBlank(grid32[y], leftX);
 
 							if (y === 0) {
 								gridRow0 = this.blankColourRow;
@@ -49343,6 +50009,17 @@ This file is part of LifeViewer
 
 							// process each row of the tile
 							while (y < topY) {
+								// skip the row if all of the cells are dead since they will stay dead
+								blank0 = blank1;
+								blank1 = blank2;
+								blank2 = (y === height - 1) || this.isRowBlank(grid32[y + 1], leftX);
+								if (canSkip && blank0 && blank1 && blank2) {
+									this.clearRow(nextGrid32[y], leftX);
+									y += 1;
+									rowIndex >>= 1;
+									continue;
+								}
+
 								// deal with bottom row of the grid
 								if (y === 0) {
 									gridRow0 = this.blankColourRow;
@@ -52580,9 +53257,26 @@ This file is part of LifeViewer
 		}
 	};
 
+	// draw vertical lines the height of the display at each of the given columns
+	// (drawing a row at a time is much faster than drawing each line from top to bottom)
+	Life.prototype.drawVLines = function(/** @type {Array<number>} */ columns, /** @type {number} */ colour) {
+		var	/** @type {Uint32Array} */ data32 = this.data32,
+			/** @const {number} */ w = this.displayWidth,
+			/** @const {number} */ end = (columns.length > 0) ? w * this.displayHeight : 0,
+			/** @type {number} */ idx = 0,
+			/** @type {number} */ i = 0;
+
+		for (idx = 0; idx < end; idx += w) {
+			for (i = 0; i < columns.length; i += 1) {
+				data32[idx + columns[i]] = colour;
+			}
+		}
+	};
+
 	// draw grid lines
 	Life.prototype.drawGridLines = function() {
-		var	/** @type {number} */ x = 0,
+		var	/** @type {Array<number>} */ columns = [],
+			/** @type {number} */ x = 0,
 			/** @type {number} */ y = 0,
 			/** @type {number} */ loop = 1,
 			/** @type {number} */ w = this.displayWidth,
@@ -52602,8 +53296,6 @@ This file is part of LifeViewer
 			/** @type {number} */ endY = 0,
 			/** @type {number} */ leftX = 0,
 			/** @type {number} */ rightX = w,
-			/** @type {number} */ bottomY = 0,
-			/** @type {number} */ topY = h,
 			// (major lines on a triangular grid can only be drawn with triangles)
 			/** @type {boolean} */ drawMajor = (this.gridLineMajor > 0 && this.gridLineMajorEnabled && !this.isTriangular),
 			/** @type {number} */ odd = (this.counter & 1),
@@ -52654,8 +53346,6 @@ This file is part of LifeViewer
 			gridLineNum = Math.round((this.xOff + this.originX) + (startX + xOff - w / 2) / xZoomStep);
 			leftX = -w / 1.5;
 			rightX = w + w / 1.5;
-			bottomY = -h / 1.5;
-			topY = h + h / 1.5;
 
 			// draw vertical lines
 			for (x = startX; x <= endX; x += xZoomStep) {
@@ -52694,11 +53384,17 @@ This file is part of LifeViewer
 							vLineNum += 1;
 						}
 					} else {
-						// draw vertical line
-						this.drawLine(Math.round(x + xOff), bottomY, Math.round(x + xOff), topY - 1, drawCol);
+						// save the column (camera is not rotated here)
+						xCol = Math.round(x + xOff);
+						if (xCol >= 0 && xCol < w) {
+							columns[columns.length] = xCol;
+						}
 					}
 				}
 			}
+
+			this.drawVLines(columns, targetCol);
+			columns = [];
 
 			// compute the grid cell boundary at the first horizontal line (lines are drawn at startY)
 			gridLineNum = Math.round((this.yOff + this.originY) + (startY - h / 2) / yZoomStep);
@@ -54066,59 +54762,344 @@ This file is part of LifeViewer
 		}
 	};
 
-	// project the life grid onto the canvas with transformation and clipping
-	Life.prototype.renderGridProjectionClipNoRotate = function(/** @type {Array<Uint8Array>} */ bottomGrid, /** @type {Array<Uint8Array>} */ layersGrid, /** @type {number} */ mask, /** @type {boolean} */ drawingSnow) {
-		var	/** @type {number} */ w8 = this.displayWidth >> 3,
-			/** @type {Uint32Array} */ pixelColours = this.pixelColours,
+	// find the position of the first column that is at least the given cell (columns are in ascending order)
+	/** @returns {number} */
+	Life.prototype.findColumn = function(/** @type {Int32Array} */ columns, /** @type {number} */ cell) {
+		var	/** @type {number} */ low = 0,
+			/** @type {number} */ high = this.displayWidth,
+			/** @type {number} */ middle = 0;
+
+		while (low < high) {
+			middle = (low + high) >> 1;
+			if (columns[middle] < cell) {
+				low = middle + 1;
+			} else {
+				high = middle;
+			}
+		}
+
+		return low;
+	};
+
+	// draw part of a row of cells
+	Life.prototype.projectRow = function(/** @type {Uint32Array} */ data32, /** @type {number} */ idx, /** @type {number} */ end, /** @type {Uint8Array} */ row, /** @type {Int32Array} */ columns, /** @type {number} */ x, /** @type {Uint32Array} */ pixelColours) {
+		// loop unroll
+		while (idx + 7 < end) {
+			data32[idx] = pixelColours[row[columns[x]]];
+			data32[idx + 1] = pixelColours[row[columns[x + 1]]];
+			data32[idx + 2] = pixelColours[row[columns[x + 2]]];
+			data32[idx + 3] = pixelColours[row[columns[x + 3]]];
+			data32[idx + 4] = pixelColours[row[columns[x + 4]]];
+			data32[idx + 5] = pixelColours[row[columns[x + 5]]];
+			data32[idx + 6] = pixelColours[row[columns[x + 6]]];
+			data32[idx + 7] = pixelColours[row[columns[x + 7]]];
+			idx += 8;
+			x += 8;
+		}
+		while (idx < end) {
+			data32[idx] = pixelColours[row[columns[x]]];
+			idx += 1;
+			x += 1;
+		}
+	};
+
+	// draw part of a row of cells when each pixel is the next cell
+	Life.prototype.projectRowNative = function(/** @type {Uint32Array} */ data32, /** @type {number} */ idx, /** @type {number} */ end, /** @type {Uint8Array} */ row, /** @type {number} */ x, /** @type {Uint32Array} */ pixelColours) {
+		// loop unroll
+		while (idx + 7 < end) {
+			data32[idx] = pixelColours[row[x]];
+			data32[idx + 1] = pixelColours[row[x + 1]];
+			data32[idx + 2] = pixelColours[row[x + 2]];
+			data32[idx + 3] = pixelColours[row[x + 3]];
+			data32[idx + 4] = pixelColours[row[x + 4]];
+			data32[idx + 5] = pixelColours[row[x + 5]];
+			data32[idx + 6] = pixelColours[row[x + 6]];
+			data32[idx + 7] = pixelColours[row[x + 7]];
+			idx += 8;
+			x += 8;
+		}
+		while (idx < end) {
+			data32[idx] = pixelColours[row[x]];
+			idx += 1;
+			x += 1;
+		}
+	};
+
+	// draw part of a row of cells with the [R]History overlay
+	Life.prototype.projectRowOverlay = function(/** @type {Uint32Array} */ data32, /** @type {number} */ idx, /** @type {number} */ end, /** @type {Uint8Array} */ row, /** @type {Uint8Array} */ overlayRow, /** @type {Int32Array} */ columns, /** @type {number} */ x, /** @type {Uint32Array} */ pixelColours) {
+		var	// get states 3, 4, 5 and 6
+			/** @const {number} */ state3 = ViewConstants.stateMap[3] + 128,
+			/** @const {number} */ state4 = ViewConstants.stateMap[4] + 128,
+			/** @const {number} */ state5 = ViewConstants.stateMap[5] + 128,
+			/** @const {number} */ state6 = ViewConstants.stateMap[6] + 128,
+			/** @const {number} */ aliveStart = this.aliveStart,
+			/** @const {number} */ pixel3 = pixelColours[state3],
+			/** @const {number} */ pixel4 = pixelColours[state4],
+			/** @const {number} */ pixel5 = pixelColours[state5],
+			/** @const {number} */ pixel6 = pixelColours[state6],
+			/** @type {number} */ col = 0,
+			/** @type {number} */ over = 0,
+			/** @type {number} */ column = 0;
+
+		while (idx < end) {
+			column = columns[x];
+			col = row[column];
+			over = overlayRow[column];
+			if (over < 128) {
+				data32[idx] = pixelColours[col];
+			} else if (over === state4) {
+				data32[idx] = (col >= aliveStart) ? pixel3 : pixel4;
+			} else if (over === state6) {
+				data32[idx] = (col >= aliveStart) ? pixel3 : pixel6;
+			} else if (over === state3) {
+				data32[idx] = (col < aliveStart) ? pixel4 : pixel3;
+			} else if (over === state5) {
+				data32[idx] = (col < aliveStart) ? pixel4 : pixel5;
+			} else {
+				data32[idx] = pixelColours[col];
+			}
+			idx += 1;
+			x += 1;
+		}
+	};
+
+	// project another layer of the grid onto the canvas when there is no rotation
+	// cells below the transparent target are not drawn
+	Life.prototype.projectLayer = function(/** @type {Array<Uint8Array>} */ colourGrid, /** @type {number} */ mask, /** @type {number} */ sx, /** @type {number} */ sy, /** @type {number} */ dyx, /** @type {number} */ dyy, /** @type {number} */ transparentTarget) {
+		var	/** @type {Uint32Array} */ pixelColours = this.pixelColours,
 			/** @type {Uint32Array} */ data32 = this.data32,
-			/** @type {number} */ i = 0,
+			/** @const {number} */ displayWidth = this.displayWidth,
+			/** @const {number} */ displayHeight = this.displayHeight,
+			/** @const {boolean} */ isHex = this.isHex,
+			/** @type {Int32Array} */ columns = null,
+			/** @type {Uint8Array} */ colourRow = null,
+			/** @type {number} */ offset = 0,
+			/** @type {number} */ idx = 0,
+			/** @type {number} */ y = sy,
 			/** @type {number} */ h = 0,
 			/** @type {number} */ w = 0,
-			/** @type {number} */ x = 0,
-			/** @type {number} */ y = 0,
+			/** @type {number} */ end = 0,
+			/** @type {number} */ row = 0,
+			/** @type {number} */ column = 0,
+			/** @type {number} */ col = 0,
+			/** @type {number} */ colour = 0,
+			/** @type {number} */ firstGrid = 0,
+			/** @type {number} */ lastGrid = 0,
+			/** @type {boolean} */ firstRow = true;
+
+		this.createProjectColumns(sx, dyx);
+
+		for (h = 0; h < displayHeight; h += 1) {
+			row = Math.floor(y);
+
+			// clip rows to the grid
+			if (row >= 0 && row < this.height) {
+				colourRow = colourGrid[row & ~mask];
+
+				// get the columns for this row
+				if (isHex) {
+					columns = ((row & 1) !== 0) ? this.projectHalfColumns : this.projectColumns;
+					offset = row >> 1;
+				} else {
+					columns = this.projectColumns;
+				}
+
+				// find the pixels that are on the grid
+				if (firstRow || isHex) {
+					firstRow = false;
+					firstGrid = this.findColumn(columns, -offset);
+					lastGrid = this.findColumn(columns, this.width - offset);
+				}
+
+				w = firstGrid;
+				if (dyx < 0.5) {
+					// cells are more than one pixel wide so process a cell at a time
+					while (w < lastGrid) {
+						column = columns[w];
+						col = colourRow[(column + offset) & ~mask];
+						end = w + 1;
+						while (end < lastGrid && columns[end] === column) {
+							end += 1;
+						}
+						if (col >= transparentTarget) {
+							colour = pixelColours[col];
+							while (w < end) {
+								data32[idx + w] = colour;
+								w += 1;
+							}
+						}
+						w = end;
+					}
+				} else {
+					while (w < lastGrid) {
+						col = colourRow[(columns[w] + offset) & ~mask];
+						if (col >= transparentTarget) {
+							data32[idx + w] = pixelColours[col];
+						}
+						w += 1;
+					}
+				}
+			}
+			idx += displayWidth;
+			y += dyy;
+		}
+	};
+
+	// compute the cell column for each pixel when there is no rotation
+	Life.prototype.createProjectColumns = function(/** @type {number} */ x, /** @type {number} */ dyx) {
+		var	/** @const {number} */ displayWidth = this.displayWidth,
+			/** @type {number} */ w = 0;
+
+		// check the column buffers are the right size
+		if (this.projectColumns.length !== displayWidth) {
+			this.projectColumns = new Int32Array(displayWidth);
+			this.projectHalfColumns = new Int32Array(displayWidth);
+			this.projectCells = new Int32Array(displayWidth);
+		}
+
+		for (w = 0; w < displayWidth; w += 1) {
+			this.projectColumns[w] = Math.floor(x);
+			if (this.isHex) {
+				this.projectHalfColumns[w] = Math.floor(x + 0.5);
+			}
+			x += dyx;
+		}
+	};
+
+	// project the first layer of the grid onto the canvas when there is no rotation
+	// every row uses the same columns (offset by a whole number of cells on hexagonal grids) so they only need computing once,
+	// and rows of pixels that show the same row of cells are copied
+	Life.prototype.projectGrid = function(/** @type {Array<Uint8Array>} */ colourGrid, /** @type {Array<Uint8Array>} */ overlayGrid, /** @type {number} */ mask, /** @type {number} */ sx, /** @type {number} */ sy, /** @type {number} */ dyx, /** @type {number} */ dyy) {
+		var	/** @type {Uint32Array} */ pixelColours = this.pixelColours,
+			/** @type {Uint32Array} */ data32 = this.data32,
+			/** @const {number} */ displayWidth = this.displayWidth,
+			/** @const {number} */ displayHeight = this.displayHeight,
+			/** @const {number} */ width = this.width,
+			/** @const {number} */ height = this.height,
+			/** @const {boolean} */ isHex = this.isHex,
+
+			// distance from the edge of the grid to the edge of the maximum size grid
+			/** @const {number} */ xadj = (this.maxGridSize - width) / 2,
+			/** @const {number} */ yadj = (this.maxGridSize - height) / 2,
+
+			// pixels off the maximum size grid and off the grid
+			/** @const {number} */ offMaxGrid = this.boundaryColour,
+			/** @const {number} */ offGrid = pixelColours[0],
+
+			// whether each pixel is the next cell
+			/** @const {boolean} */ native = (dyx === 1 && mask === 0),
+
+			/** @type {Int32Array} */ columns = null,
+			/** @type {Int32Array} */ cells = null,
+			/** @type {number} */ offset = 0,
+			/** @type {number} */ lastOffset = 0,
+			/** @type {number} */ idx = 0,
+			/** @type {number} */ y = sy,
+			/** @type {number} */ h = 0,
+			/** @type {number} */ w = 0,
+			/** @type {number} */ row = 0,
+			/** @type {number} */ lastRow = 0,
+
+			// first pixel on the maximum size grid and on the grid, and first pixel after each
+			/** @type {boolean} */ firstRow = true,
+			/** @type {number} */ firstMax = 0,
+			/** @type {number} */ firstGrid = 0,
+			/** @type {number} */ lastGrid = 0,
+			/** @type {number} */ lastMax = 0;
+
+		// compute the cell column for each pixel
+		this.createProjectColumns(sx, dyx);
+		cells = this.projectCells;
+
+		for (h = 0; h < displayHeight; h += 1) {
+			row = Math.floor(y);
+			if (h > 0 && row === lastRow) {
+				// same cells as the previous row of pixels
+				data32.copyWithin(idx, idx - displayWidth, idx);
+			} else if (row < -yadj || row >= height + yadj) {
+				data32.fill(offMaxGrid, idx, idx + displayWidth);
+			} else {
+				// get the columns for this row
+				if (isHex) {
+					columns = ((row & 1) !== 0) ? this.projectHalfColumns : this.projectColumns;
+					offset = row >> 1;
+				} else {
+					columns = this.projectColumns;
+				}
+
+				// find the pixels that are on the grid
+				if (firstRow || isHex) {
+					firstRow = false;
+					firstMax = this.findColumn(columns, -xadj - offset);
+					firstGrid = this.findColumn(columns, -offset);
+					lastGrid = this.findColumn(columns, width - offset);
+					lastMax = this.findColumn(columns, width + xadj - offset);
+				}
+
+				// draw pixels that are off the maximum size grid
+				if (firstMax > 0) {
+					data32.fill(offMaxGrid, idx, idx + firstMax);
+				}
+				if (lastMax < displayWidth) {
+					data32.fill(offMaxGrid, idx + lastMax, idx + displayWidth);
+				}
+
+				if (row < 0 || row >= height) {
+					data32.fill(offGrid, idx + firstMax, idx + lastMax);
+				} else {
+					// draw pixels that are off the grid
+					if (firstGrid > firstMax) {
+						data32.fill(offGrid, idx + firstMax, idx + firstGrid);
+					}
+					if (lastMax > lastGrid) {
+						data32.fill(offGrid, idx + lastGrid, idx + lastMax);
+					}
+
+					// draw pixels that are on the grid
+					if (native && overlayGrid === null) {
+						if (firstGrid < lastGrid) {
+							this.projectRowNative(data32, idx + firstGrid, idx + lastGrid, colourGrid[row], columns[firstGrid] + offset, pixelColours);
+						}
+					} else {
+						// find the cell for each pixel
+						if (columns !== this.lastProjectColumns || offset !== lastOffset) {
+							for (w = firstGrid; w < lastGrid; w += 1) {
+								cells[w] = (columns[w] + offset) & ~mask;
+							}
+							this.lastProjectColumns = columns;
+							lastOffset = offset;
+						}
+						if (overlayGrid === null) {
+							this.projectRow(data32, idx + firstGrid, idx + lastGrid, colourGrid[row & ~mask], cells, firstGrid, pixelColours);
+						} else {
+							this.projectRowOverlay(data32, idx + firstGrid, idx + lastGrid, colourGrid[row & ~mask], overlayGrid[row & ~mask], cells, firstGrid, pixelColours);
+						}
+					}
+				}
+			}
+			lastRow = row;
+			idx += displayWidth;
+			y += dyy;
+		}
+		this.lastProjectColumns = null;
+	};
+
+	// project the life grid onto the canvas with transformation and clipping
+	Life.prototype.renderGridProjectionClipNoRotate = function(/** @type {Array<Uint8Array>} */ bottomGrid, /** @type {Array<Uint8Array>} */ layersGrid, /** @type {number} */ mask, /** @type {boolean} */ drawingSnow) {
+		var	/** @type {number} */ i = 0,
 			/** @type {number} */ dyy = 0,
 			/** @type {number} */ dyx = 0,
 			/** @type {number} */ sy = 0,
 			/** @type {number} */ sx = 0,
-			/** @type {number} */ xadj = 0,
-			/** @type {number} */ yadj = 0,
-			/** @type {number} */ xg = this.width,
-			/** @type {number} */ yg = this.height,
 			/** @type {number} */ transparentTarget = 0,
-
-			// index in pixel buffer
-			/** @type {number} */ idx = 0,
 
 			// layer parameters
 			/** @type {number} */ layerTarget = 1,
 			/** @type {number} */ brightness = 1,
 			/** @type {number} */ brightInc = 0,
 
-			// max grid size
-			/** @type {number} */ maxGridSize = this.maxGridSize,
-
-			// index of pixel colour
-			/** @type {number} */ col = 0,
-
-			// create the width and height masks
-			/** @type {number} */ wm = this.widthMask & ~mask,
-			/** @type {number} */ hm = this.heightMask & ~mask,
-
-			// create the comparison masks for clipping
-			/** @type {number} */ wt = ~mask,
-			/** @type {number} */ ht = ~mask,
-
-			// pixel when off max grid
-			/** @type {number} */ offMaxGrid = this.boundaryColour,
-
-			// pixel when off grid
-			/** @type {number} */ offGrid = pixelColours[0],
-
 			// start with bottom grid
 			/** @type {Array<Uint8Array>} */ colourGrid = bottomGrid,
-
-			// colour grid row
-			/** @type {Uint8Array} */ colourGridRow = null,
 
 			// layer preparation result
 			/** @type {Array} */ prepResult = [],
@@ -54160,184 +55141,9 @@ This file is part of LifeViewer
 
 		// create pixel colours
 		this.createPixelColours(brightness);
-		offGrid = this.pixelColours[0];
 
-		// compute the x and y adjustments for full grid size
-		while (xg < maxGridSize) {
-			xadj += xg >> 1;
-			xg <<= 1;
-		}
-		while (yg < maxGridSize) {
-			yadj += yg >> 1;
-			yg <<= 1;
-		}
-
-		// draw each pixel
-		idx = 0;
-		y = sy;
-
-		for (h = 0; h < this.displayHeight; h += 1) {
-			// clip rows to the grid
-			if (y >= 0 && ((y & ht) === (y & hm))) {
-				// get the colour grid row
-				colourGridRow = colourGrid[y & hm];
-				x = sx;
-
-				// offset if hex rule
-				if (this.isHex) {
-					x += 0.5 * (y | 0);
-				}
-
-				// process the row
-				for (w = 0; w < w8; w += 1) {
-					// clip to the grid
-					if (x >= 0 && ((x & wt) === (x & wm))) {
-						// lookup the colour
-						col = colourGridRow[x & wm] | 0;
-
-						// set the pixel in the buffer
-						data32[idx] = pixelColours[col];
-					} else {
-						// use the off grid colour
-						if (x + xadj >= 0 && x + xadj < maxGridSize) {
-							data32[idx] = offGrid;
-						} else {
-							data32[idx] = offMaxGrid;
-						}
-					}
-					idx += 1;
-
-					// update row position
-					x += dyx;
-
-					// loop unroll
-					if (x >= 0 && ((x & wt) === (x & wm))) {
-						col = colourGridRow[x & wm] | 0;
-						data32[idx] = pixelColours[col];
-					} else {
-						if (x + xadj >= 0 && x + xadj < maxGridSize) {
-							data32[idx] = offGrid;
-						} else {
-							data32[idx] = offMaxGrid;
-						}
-					}
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					if (x >= 0 && ((x & wt) === (x & wm))) {
-						col = colourGridRow[x & wm] | 0;
-						data32[idx] = pixelColours[col];
-					} else {
-						if (x + xadj >= 0 && x + xadj < maxGridSize) {
-							data32[idx] = offGrid;
-						} else {
-							data32[idx] = offMaxGrid;
-						}
-					}
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					if (x >= 0 && ((x & wt) === (x & wm))) {
-						col = colourGridRow[x & wm] | 0;
-						data32[idx] = pixelColours[col];
-					} else {
-						if (x + xadj >= 0 && x + xadj < maxGridSize) {
-							data32[idx] = offGrid;
-						} else {
-							data32[idx] = offMaxGrid;
-						}
-					}
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					if (x >= 0 && ((x & wt) === (x & wm))) {
-						col = colourGridRow[x & wm] | 0;
-						data32[idx] = pixelColours[col];
-					} else {
-						if (x + xadj >= 0 && x + xadj < maxGridSize) {
-							data32[idx] = offGrid;
-						} else {
-							data32[idx] = offMaxGrid;
-						}
-					}
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					if (x >= 0 && ((x & wt) === (x & wm))) {
-						col = colourGridRow[x & wm] | 0;
-						data32[idx] = pixelColours[col];
-					} else {
-						if (x + xadj >= 0 && x + xadj < maxGridSize) {
-							data32[idx] = offGrid;
-						} else {
-							data32[idx] = offMaxGrid;
-						}
-					}
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					if (x >= 0 && ((x & wt) === (x & wm))) {
-						col = colourGridRow[x & wm] | 0;
-						data32[idx] = pixelColours[col];
-					} else {
-						if (x + xadj >= 0 && x + xadj < maxGridSize) {
-							data32[idx] = offGrid;
-						} else {
-							data32[idx] = offMaxGrid;
-						}
-					}
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					if (x >= 0 && ((x & wt) === (x & wm))) {
-						col = colourGridRow[x & wm] | 0;
-						data32[idx] = pixelColours[col];
-					} else {
-						if (x + xadj >= 0 && x + xadj < maxGridSize) {
-							data32[idx] = offGrid;
-						} else {
-							data32[idx] = offMaxGrid;
-						}
-					}
-					idx += 1;
-					x += dyx;
-				}
-			} else {
-				// draw off grid row
-				if (y + yadj >= 0 && y + yadj < maxGridSize) {
-					x = sx;
-
-					// offset if hex rule
-					if (this.isHex) {
-						x += 0.5 * (y | 0);
-					}
-
-					// process the row
-					for (w = 0; w < this.displayWidth; w += 1) {
-						if (x + xadj >= 0 && x + xadj < maxGridSize) {
-							data32[idx] = offGrid;
-						} else {
-							data32[idx] = offMaxGrid;
-						}
-						idx += 1;
-						x += dyx;
-					}
-				} else {
-					data32.fill(offMaxGrid, idx, idx + this.displayWidth + 1);
-					idx += this.displayWidth;
-				}
-			}
-
-			// update column position
-			sy += dyy;
-			y = sy;
-		}
+		// draw the first layer
+		this.projectGrid(colourGrid, null, mask, sx, sy, dyx, dyy);
 
 		// draw grid lines and snow
 		this.drawGridLinesAndSnow(drawingSnow);
@@ -54369,130 +55175,12 @@ This file is part of LifeViewer
 			colourGrid = prepResult[1];
 			firstLayer = false;
 
-			// create the width and height masks
-			wm = this.widthMask & ~mask;
-			hm = this.heightMask & ~mask;
-
-			// create the comparison masks for clipping
-			wt = ~mask;
-			ht = ~mask;
-
 			// compute starting position
 			sy = -((this.displayHeight / 2) * dyy) + this.camYOff;
 			sx = -((this.displayWidth / 2) * dyx) + this.camXOff;
 
-			// draw each pixel
-			idx = 0;
-			y = sy;
-			for (h = 0; h < this.displayHeight; h += 1) {
-				// clip rows to the grid
-				if (y >= 0 && ((y & ht) === (y & hm))) {
-					// get the colour grid row
-					colourGridRow = colourGrid[y & hm];
-					x = sx;
-
-					// offset if hex rule
-					if (this.isHex) {
-						x += 0.5 * (y | 0);
-					}
-
-					// process the row
-					for (w = 0; w < w8; w += 1) {
-						// clip to the grid
-						if (x >= 0 && ((x & wt) === (x & wm))) {
-							// lookup the colour
-							col = colourGridRow[x & wm] | 0;
-
-							// draw pixel if above the transparent target
-							if (col >= transparentTarget) {
-								data32[idx] = pixelColours[col];
-							}
-						}
-						// next pixel
-						idx += 1;
-
-						// update row position
-						x += dyx;
-
-						// loop unroll
-						if (x >= 0 && ((x & wt) === (x & wm))) {
-							col = colourGrid[y & hm][x & wm] | 0;
-							if (col >= transparentTarget) {
-								data32[idx] = pixelColours[col];
-							}
-						}
-						idx += 1;
-						x += dyx;
-
-						// loop unroll
-						if (x >= 0 && ((x & wt) === (x & wm))) {
-							col = colourGrid[y & hm][x & wm] | 0;
-							if (col >= transparentTarget) {
-								data32[idx] = pixelColours[col];
-							}
-						}
-						idx += 1;
-						x += dyx;
-
-						// loop unroll
-						if (x >= 0 && ((x & wt) === (x & wm))) {
-							col = colourGrid[y & hm][x & wm] | 0;
-							if (col >= transparentTarget) {
-								data32[idx] = pixelColours[col];
-							}
-						}
-						idx += 1;
-						x += dyx;
-
-						// loop unroll
-						if (x >= 0 && ((x & wt) === (x & wm))) {
-							col = colourGrid[y & hm][x & wm] | 0;
-							if (col >= transparentTarget) {
-								data32[idx] = pixelColours[col];
-							}
-						}
-						idx += 1;
-						x += dyx;
-
-						// loop unroll
-						if (x >= 0 && ((x & wt) === (x & wm))) {
-							col = colourGrid[y & hm][x & wm] | 0;
-							if (col >= transparentTarget) {
-								data32[idx] = pixelColours[col];
-							}
-						}
-						idx += 1;
-						x += dyx;
-
-						// loop unroll
-						if (x >= 0 && ((x & wt) === (x & wm))) {
-							col = colourGrid[y & hm][x & wm] | 0;
-							if (col >= transparentTarget) {
-								data32[idx] = pixelColours[col];
-							}
-						}
-						idx += 1;
-						x += dyx;
-
-						// loop unroll
-						if (x >= 0 && ((x & wt) === (x & wm))) {
-							col = colourGrid[y & hm][x & wm] | 0;
-							if (col >= transparentTarget) {
-								data32[idx] = pixelColours[col];
-							}
-						}
-						idx += 1;
-						x += dyx;
-					}
-				} else {
-					// skip blank row
-					idx += (w8 << 3);
-				}
-
-				// update column position
-				sy += dyy;
-				y = sy;
-			}
+			// draw the layer
+			this.projectLayer(colourGrid, mask, sx, sy, dyx, dyy, transparentTarget);
 		}
 	};
 
@@ -54767,39 +55455,20 @@ This file is part of LifeViewer
 
 	// project the life grid onto the canvas with transformation with no clipping and no rotation
 	Life.prototype.renderGridProjectionNoClipNoRotate = function(/** @type {Array<Uint8Array>} */ bottomGrid, /** @type {Array<Uint8Array>} */ layersGrid, /** @type {number} */ mask, /** @type {boolean} */ drawingSnow) {
-		var	/** @type {number} */ w8 = this.displayWidth >> 3,
-			/** @type {Uint32Array} */ pixelColours = this.pixelColours,
-			/** @type {Uint32Array} */ data32 = this.data32,
-			/** @type {number} */ i = 0,
-			/** @type {number} */ h = 0,
-			/** @type {number} */ w = 0,
-			/** @type {number} */ x = 0,
-			/** @type {number} */ y = 0,
+		var	/** @type {number} */ i = 0,
 			/** @type {number} */ dyy = 0,
 			/** @type {number} */ dyx = 0,
 			/** @type {number} */ sy = 0,
 			/** @type {number} */ sx = 0,
 			/** @type {number} */ transparentTarget = 0,
 
-			// index in pixel buffer
-			/** @type {number} */ idx = 0,
-
+			// layer parameters
 			/** @type {number} */ layerTarget = 1,
 			/** @type {number} */ brightness = 1,
 			/** @type {number} */ brightInc = 0,
 
-			// index of pixel colour
-			/** @type {number} */ col = 0,
-
-			// create the width and height masks
-			/** @type {number} */ wm = this.widthMask & ~mask,
-			/** @type {number} */ hm = this.heightMask & ~mask,
-
 			// start with bottom grid
 			/** @type {Array<Uint8Array>} */ colourGrid = bottomGrid,
-
-			// colour grid row
-			/** @type {Uint8Array} */ colourGridRow = null,
 
 			// layer preparation result
 			/** @type {Array} */ prepResult = [],
@@ -54843,79 +55512,8 @@ This file is part of LifeViewer
 		// create pixel colours
 		this.createPixelColours(brightness);
 
-		// draw each pixel
-		idx = 0;
-		y = sy;
-
-		for (h = 0; h < this.displayHeight; h += 1) {
-			// get the colour grid row
-			colourGridRow = colourGrid[y & hm];
-			x = sx;
-
-			// offset if hex rule
-			if (this.isHex) {
-				x += 0.5 * (y | 0);
-			}
-
-			// process the row
-			for (w = 0; w < w8; w += 1) {
-				// lookup the colour
-				col = colourGridRow[x & wm];
-
-				// set the pixel in the buffer
-				data32[idx] = pixelColours[col];
-				idx += 1;
-
-				// update row position
-				x += dyx;
-
-				// loop unroll
-				col = colourGridRow[x & wm];
-				data32[idx] = pixelColours[col];
-				idx += 1;
-				x += dyx;
-
-				// loop unroll
-				col = colourGridRow[x & wm];
-				data32[idx] = pixelColours[col];
-				idx += 1;
-				x += dyx;
-
-				// loop unroll
-				col = colourGridRow[x & wm];
-				data32[idx] = pixelColours[col];
-				idx += 1;
-				x += dyx;
-
-				// loop unroll
-				col = colourGridRow[x & wm];
-				data32[idx] = pixelColours[col];
-				idx += 1;
-				x += dyx;
-
-				// loop unroll
-				col = colourGridRow[x & wm];
-				data32[idx] = pixelColours[col];
-				idx += 1;
-				x += dyx;
-
-				// loop unroll
-				col = colourGridRow[x & wm];
-				data32[idx] = pixelColours[col];
-				idx += 1;
-				x += dyx;
-
-				// loop unroll
-				col = colourGridRow[x & wm];
-				data32[idx] = pixelColours[col];
-				idx += 1;
-				x += dyx;
-			}
-
-			// update column position
-			sy += dyy;
-			y = sy;
-		}
+		// draw the first layer
+		this.projectGrid(colourGrid, null, mask, sx, sy, dyx, dyy);
 
 		// draw grid lines and snow
 		this.drawGridLinesAndSnow(drawingSnow);
@@ -54947,104 +55545,12 @@ This file is part of LifeViewer
 			colourGrid = prepResult[1];
 			firstLayer = false;
 
-			// create the width and height masks
-			wm = this.widthMask & ~mask;
-			hm = this.heightMask & ~mask;
-
 			// compute starting position
 			sy = -((this.displayHeight / 2) * dyy) + this.camYOff;
 			sx = -((this.displayWidth / 2) * dyx) + this.camXOff;
 
-			// draw each pixel
-			idx = 0;
-			y = sy;
-			for (h = 0; h < this.displayHeight; h += 1) {
-				// get the colour grid row
-				colourGridRow = colourGrid[y & hm];
-				x = sx;
-
-				// offset if hex rule
-				if (this.isHex) {
-					x += 0.5 * (y | 0);
-				}
-
-				// process the row
-				for (w = 0; w < w8; w += 1) {
-					// lookup the colour
-					col = colourGridRow[x & wm] | 0;
-
-					// draw pixel if above the transparent target
-					if (col >= transparentTarget) {
-						data32[idx] = pixelColours[col];
-					}
-
-					// next pixel
-					idx += 1;
-
-					// update row position
-					x += dyx;
-
-					// loop unroll
-					col = colourGridRow[x & wm] | 0;
-					if (col >= transparentTarget) {
-						data32[idx] = pixelColours[col];
-					}
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					col = colourGridRow[x & wm] | 0;
-					if (col >= transparentTarget) {
-						data32[idx] = pixelColours[col];
-					}
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					col = colourGridRow[x & wm] | 0;
-					if (col >= transparentTarget) {
-						data32[idx] = pixelColours[col];
-					}
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					col = colourGridRow[x & wm] | 0;
-					if (col >= transparentTarget) {
-						data32[idx] = pixelColours[col];
-					}
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					col = colourGridRow[x & wm] | 0;
-					if (col >= transparentTarget) {
-						data32[idx] = pixelColours[col];
-					}
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					col = colourGridRow[x & wm] | 0;
-					if (col >= transparentTarget) {
-						data32[idx] = pixelColours[col];
-					}
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					col = colourGridRow[x & wm] | 0;
-					if (col >= transparentTarget) {
-						data32[idx] = pixelColours[col];
-					}
-					idx += 1;
-					x += dyx;
-				}
-
-				// update column position
-				sy += dyy;
-				y = sy;
-			}
+			// draw the layer
+			this.projectLayer(colourGrid, mask, sx, sy, dyx, dyy, transparentTarget);
 		}
 	};
 
@@ -57229,56 +57735,21 @@ This file is part of LifeViewer
 
 	// project the life grid onto the canvas with transformation but no clipping or rotation
 	Life.prototype.renderGridOverlayProjectionNoClipNoRotate = function(/** @type {Array<Uint8Array>} */ bottomGrid, /** @type {Array<Uint8Array>} */ layersGrid, /** @type {number} */ mask, /** @type {boolean} */ drawingSnow) {
-		var	/** @type {number} */ w8 = this.displayWidth >> 3,
-			/** @type {Uint32Array} */ pixelColours = this.pixelColours,
-			/** @type {Uint32Array} */ data32 = this.data32,
-			/** @type {number} */ i = 0,
-			/** @type {number} */ h = 0,
-			/** @type {number} */ w = 0,
-			/** @type {number} */ x = 0,
-			/** @type {number} */ y = 0,
+		var	/** @type {number} */ i = 0,
 			/** @type {number} */ dyy = 0,
 			/** @type {number} */ dyx = 0,
 			/** @type {number} */ sy = 0,
 			/** @type {number} */ sx = 0,
 			/** @type {number} */ transparentTarget = 0,
 
-			// get states 3, 4, 5 and 6
-			/** @type {number} */ state3 = ViewConstants.stateMap[3] + 128,
-			/** @type {number} */ state4 = ViewConstants.stateMap[4] + 128,
-			/** @type {number} */ state5 = ViewConstants.stateMap[5] + 128,
-			/** @type {number} */ state6 = ViewConstants.stateMap[6] + 128,
-
-			// index in pixel buffer
-			/** @type {number} */ idx = 0,
-
+			// layer parameters
 			/** @type {number} */ layerTarget = 1,
 			/** @type {number} */ brightness = 1,
 			/** @type {number} */ brightInc = 0,
 
-			// index of pixel colour
-			/** @type {number} */ col = 0,
-
-			// index of overlay colour
-			/** @type {number} */ over = 0,
-
-			// computed pixel colour
-			/** @type {number} */ pixel = 0,
-
-			// first alive colour
-			/** @type {number} */ aliveStart = this.aliveStart,
-
-			// create the width and height masks
-			/** @type {number} */ wm = this.widthMask & ~mask,
-			/** @type {number} */ hm = this.heightMask & ~mask,
-
 			// start with bottom grid
 			/** @type {Array<Uint8Array>} */ colourGrid = layersGrid,
 			/** @type {Array<Uint8Array>} */ overlayGrid = bottomGrid,
-
-			// colour and overlay grid rows
-			/** @type {Uint8Array} */ colourGridRow = null,
-			/** @type {Uint8Array} */ overlayGridRow = null,
 
 			// layer preparation result
 			/** @type {Array} */ prepResult = [],
@@ -57321,213 +57792,8 @@ This file is part of LifeViewer
 		// create pixel colours
 		this.createPixelColours(brightness);
 
-		// draw each pixel
-		idx = 0;
-		y = sy;
-
-		for (h = 0; h < this.displayHeight; h += 1) {
-			// get the colour grid row
-			colourGridRow = colourGrid[y & hm];
-			overlayGridRow = overlayGrid[y & hm];
-			x = sx;
-
-			// offset if hex rule
-			if (this.isHex) {
-				x += 0.5 * (y | 0);
-			}
-
-			// process the row
-			for (w = 0; w < w8; w += 1) {
-				// lookup the colour and overlay
-				col = colourGridRow[x & wm];
-				over = overlayGridRow[x & wm];
-
-				// states 4 and 6
-				if (over === state4 || over === state6) {
-					// if alive cell then use state 3
-					if (col >= aliveStart) {
-						over = state3;
-					}
-					pixel = pixelColours[over] | 0;
-				} else {
-					// states 3 and 5
-					if (over === state3 || over === state5) {
-						// if dead cell then use state 4
-						if (col < aliveStart) {
-							over = state4;
-						}
-						pixel = pixelColours[over] | 0;
-					} else {
-						pixel = pixelColours[col] | 0;
-					}
-				}
-
-				// set the pixel colour
-				data32[idx] = pixel;
-				idx += 1;
-
-				// update row position
-				x += dyx;
-
-				// loop unroll
-				col = colourGridRow[x & wm];
-				over = overlayGridRow[x & wm];
-				if (over === state4 || over === state6) {
-					if (col >= aliveStart) {
-						over = state3;
-					}
-					pixel = pixelColours[over] | 0;
-				} else {
-					if (over === state3 || over === state5) {
-						if (col < aliveStart) {
-							over = state4;
-						}
-						pixel = pixelColours[over] | 0;
-					} else {
-						pixel = pixelColours[col] | 0;
-					}
-				}
-				data32[idx] = pixel;
-				idx += 1;
-				x += dyx;
-
-				// loop unroll
-				col = colourGridRow[x & wm];
-				over = overlayGridRow[x & wm];
-				if (over === state4 || over === state6) {
-					if (col >= aliveStart) {
-						over = state3;
-					}
-					pixel = pixelColours[over] | 0;
-				} else {
-					if (over === state3 || over === state5) {
-						if (col < aliveStart) {
-							over = state4;
-						}
-						pixel = pixelColours[over] | 0;
-					} else {
-						pixel = pixelColours[col] | 0;
-					}
-				}
-				data32[idx] = pixel;
-				idx += 1;
-				x += dyx;
-
-				// loop unroll
-				col = colourGridRow[x & wm];
-				over = overlayGridRow[x & wm];
-				if (over === state4 || over === state6) {
-					if (col >= aliveStart) {
-						over = state3;
-					}
-					pixel = pixelColours[over] | 0;
-				} else {
-					if (over === state3 || over === state5) {
-						if (col < aliveStart) {
-							over = state4;
-						}
-						pixel = pixelColours[over] | 0;
-					} else {
-						pixel = pixelColours[col] | 0;
-					}
-				}
-				data32[idx] = pixel;
-				idx += 1;
-				x += dyx;
-
-				// loop unroll
-				col = colourGridRow[x & wm];
-				over = overlayGridRow[x & wm];
-				if (over === state4 || over === state6) {
-					if (col >= aliveStart) {
-						over = state3;
-					}
-					pixel = pixelColours[over] | 0;
-				} else {
-					if (over === state3 || over === state5) {
-						if (col < aliveStart) {
-							over = state4;
-						}
-						pixel = pixelColours[over] | 0;
-					} else {
-						pixel = pixelColours[col] | 0;
-					}
-				}
-				data32[idx] = pixel;
-				idx += 1;
-				x += dyx;
-
-				// loop unroll
-				col = colourGridRow[x & wm];
-				over = overlayGridRow[x & wm];
-				if (over === state4 || over === state6) {
-					if (col >= aliveStart) {
-						over = state3;
-					}
-					pixel = pixelColours[over] | 0;
-				} else {
-					if (over === state3 || over === state5) {
-						if (col < aliveStart) {
-							over = state4;
-						}
-						pixel = pixelColours[over] | 0;
-					} else {
-						pixel = pixelColours[col] | 0;
-					}
-				}
-				data32[idx] = pixel;
-				idx += 1;
-				x += dyx;
-
-				// loop unroll
-				col = colourGridRow[x & wm];
-				over = overlayGridRow[x & wm];
-				if (over === state4 || over === state6) {
-					if (col >= aliveStart) {
-						over = state3;
-					}
-					pixel = pixelColours[over] | 0;
-				} else {
-					if (over === state3 || over === state5) {
-						if (col < aliveStart) {
-							over = state4;
-						}
-						pixel = pixelColours[over] | 0;
-					} else {
-						pixel = pixelColours[col] | 0;
-					}
-				}
-				data32[idx] = pixel;
-				idx += 1;
-				x += dyx;
-
-				// loop unroll
-				col = colourGridRow[x & wm];
-				over = overlayGridRow[x & wm];
-				if (over === state4 || over === state6) {
-					if (col >= aliveStart) {
-						over = state3;
-					}
-					pixel = pixelColours[over] | 0;
-				} else {
-					if (over === state3 || over === state5) {
-						if (col < aliveStart) {
-							over = state4;
-						}
-						pixel = pixelColours[over] | 0;
-					} else {
-						pixel = pixelColours[col] | 0;
-					}
-				}
-				data32[idx] = pixel;
-				idx += 1;
-				x += dyx;
-			}
-
-			// update column position
-			sy += dyy;
-			y = sy;
-		}
+		// draw the first layer
+		this.projectGrid(colourGrid, overlayGrid, mask, sx, sy, dyx, dyy);
 
 		// draw grid lines and snow
 		this.drawGridLinesAndSnow(drawingSnow);
@@ -57576,177 +57842,32 @@ This file is part of LifeViewer
 			colourGrid = prepResult[1];
 			firstLayer = false;
 
-			// create the width and height masks
-			wm = this.widthMask & ~mask;
-			hm = this.heightMask & ~mask;
-
 			// compute starting position
 			sy = -((this.displayHeight / 2) * dyy) + this.camYOff;
 			sx = -((this.displayWidth / 2) * dyx) + this.camXOff;
 
-			// draw each pixel
-			idx = 0;
-			y = sy;
-			for (h = 0; h < this.displayHeight; h += 1) {
-				// get the colour grid row
-				colourGridRow = colourGrid[y & hm];
-				x = sx;
-
-				// offset if hex rule
-				if (this.isHex) {
-					x += 0.5 * (y | 0);
-				}
-
-				// process the row
-				for (w = 0; w < w8; w += 1) {
-					// lookup the colour
-					col = colourGridRow[x & wm] | 0;
-
-					// draw pixel if above the transparent target
-					if (col >= transparentTarget) {
-						data32[idx] = pixelColours[col];
-					}
-
-					// next pixel
-					idx += 1;
-
-					// update row position
-					x += dyx;
-
-					// loop unroll
-					col = colourGridRow[x & wm] | 0;
-					if (col >= transparentTarget) {
-						data32[idx] = pixelColours[col];
-					}
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					col = colourGridRow[x & wm] | 0;
-					if (col >= transparentTarget) {
-						data32[idx] = pixelColours[col];
-					}
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					col = colourGridRow[x & wm] | 0;
-					if (col >= transparentTarget) {
-						data32[idx] = pixelColours[col];
-					}
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					col = colourGridRow[x & wm] | 0;
-					if (col >= transparentTarget) {
-						data32[idx] = pixelColours[col];
-					}
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					col = colourGridRow[x & wm] | 0;
-					if (col >= transparentTarget) {
-						data32[idx] = pixelColours[col];
-					}
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					col = colourGridRow[x & wm] | 0;
-					if (col >= transparentTarget) {
-						data32[idx] = pixelColours[col];
-					}
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					col = colourGridRow[x & wm] | 0;
-					if (col >= transparentTarget) {
-						data32[idx] = pixelColours[col];
-					}
-					idx += 1;
-					x += dyx;
-				}
-
-				// update column position
-				sy += dyy;
-				y = sy;
-			}
+			// draw the layer
+			this.projectLayer(colourGrid, mask, sx, sy, dyx, dyy, transparentTarget);
 		}
 	};
 
 	// project the life grid onto the canvas with transformation with clipping but no rotation
 	Life.prototype.renderGridOverlayProjectionClipNoRotate = function(/** @type {Array<Uint8Array>} */ bottomGrid, /** @type {Array<Uint8Array>} */ layersGrid, /** @type {number} */ mask, /** @type {boolean} */ drawingSnow) {
-		var	/** @type {number} */ w8 = this.displayWidth >> 3,
-			/** @type {Uint32Array} */ pixelColours = this.pixelColours,
-			/** @type {Uint32Array} */ data32 = this.data32,
-			/** @type {number} */ i = 0,
-			/** @type {number} */ h = 0,
-			/** @type {number} */ w = 0,
-			/** @type {number} */ x = 0,
-			/** @type {number} */ y = 0,
+		var	/** @type {number} */ i = 0,
 			/** @type {number} */ dyy = 0,
 			/** @type {number} */ dyx = 0,
 			/** @type {number} */ sy = 0,
 			/** @type {number} */ sx = 0,
-			/** @type {number} */ xadj = 0,
-			/** @type {number} */ yadj = 0,
-			/** @type {number} */ xg = this.width,
-			/** @type {number} */ yg = this.height,
 			/** @type {number} */ transparentTarget = 0,
-
-			// get states 3, 4, 5 and 6
-			/** @type {number} */ state3 = ViewConstants.stateMap[3] + 128,
-			/** @type {number} */ state4 = ViewConstants.stateMap[4] + 128,
-			/** @type {number} */ state5 = ViewConstants.stateMap[5] + 128,
-			/** @type {number} */ state6 = ViewConstants.stateMap[6] + 128,
-
-			// index in pixel buffer
-			/** @type {number} */ idx = 0,
 
 			// layer parameters
 			/** @type {number} */ layerTarget = 1,
 			/** @type {number} */ brightness = 1,
 			/** @type {number} */ brightInc = 0,
 
-			// max grid size
-			/** @type {number} */ maxGridSize = this.maxGridSize,
-
-			// index of pixel colour
-			/** @type {number} */ col = 0,
-
-			// index of overlay colour
-			/** @type {number} */ over = 0,
-
-			// computed pixel colour
-			/** @type {number} */ pixel = 0,
-
-			// pixel when off max grid
-			/** @type {number} */ offMaxGrid = this.boundaryColour,
-
-			// pixel when off grid
-			/** @type {number} */ offGrid = pixelColours[0],
-
-			// first alive colour
-			/** @type {number} */ aliveStart = this.aliveStart,
-
-			// create the width and height masks
-			/** @type {number} */ wm = this.widthMask & ~mask,
-			/** @type {number} */ hm = this.heightMask & ~mask,
-
-			// create the comparison masks for clipping
-			/** @type {number} */ wt = ~mask,
-			/** @type {number} */ ht = ~mask,
-
 			// start with bottom grid
 			/** @type {Array<Uint8Array>} */ colourGrid = layersGrid,
 			/** @type {Array<Uint8Array>} */ overlayGrid = bottomGrid,
-
-			// colour and overlay grid rows
-			/** @type {Uint8Array} */ colourGridRow = null,
-			/** @type {Uint8Array} */ overlayGridRow = null,
 
 			// layer preparation result
 			/** @type {Array} */ prepResult = [],
@@ -57788,318 +57909,9 @@ This file is part of LifeViewer
 
 		// create pixel colours
 		this.createPixelColours(brightness);
-		offGrid = this.pixelColours[0];
 
-		// compute the x and y adjustments for full grid size
-		while (xg < maxGridSize) {
-			xadj += xg >> 1;
-			xg <<= 1;
-		}
-		while (yg < maxGridSize) {
-			yadj += yg >> 1;
-			yg <<= 1;
-		}
-
-		// draw each pixel
-		idx = 0;
-		y = sy;
-
-		for (h = 0; h < this.displayHeight; h += 1) {
-			// clip rows to the grid
-			if (y >= 0 && ((y & ht) === (y & hm))) {
-				// get the colour grid row
-				colourGridRow = colourGrid[y & hm];
-				overlayGridRow = overlayGrid[y & hm];
-				x = sx;
-
-				// offset if hex rule
-				if (this.isHex) {
-					x += 0.5 * (y | 0);
-				}
-
-				// process the row
-				for (w = 0; w < w8; w += 1) {
-					// clip to the grid
-					if (x >= 0 && ((x & wt) === (x & wm))) {
-						// lookup the colour and overlay
-						col = colourGridRow[x & wm];
-						over = overlayGridRow[x & wm];
-
-						// states 4 and 6
-						if (over === state4 || over === state6) {
-							// if alive cell then use state 3
-							if (col >= aliveStart) {
-								over = state3;
-							}
-							pixel = pixelColours[over] | 0;
-						} else {
-							// states 3 and 5
-							if (over === state3 || over === state5) {
-								// if dead cell then use state 4
-								if (col < aliveStart) {
-									over = state4;
-								}
-								pixel = pixelColours[over] | 0;
-							} else {
-								pixel = pixelColours[col] | 0;
-							}
-						}
-					} else {
-						// use the off grid colour
-						if (x + xadj >= 0 && x + xadj < maxGridSize) {
-							pixel = offGrid;
-						} else {
-							pixel = offMaxGrid;
-						}
-					}
-
-					// set the pixel colour
-					data32[idx] = pixel;
-					idx += 1;
-
-					// update row position
-					x += dyx;
-
-					// loop unroll
-					if (x >= 0 && ((x & wt) === (x & wm))) {
-						col = colourGridRow[x & wm];
-						over = overlayGridRow[x & wm];
-						if (over === state4 || over === state6) {
-							if (col >= aliveStart) {
-								over = state3;
-							}
-							pixel = pixelColours[over] | 0;
-						} else {
-							if (over === state3 || over === state5) {
-								if (col < aliveStart) {
-									over = state4;
-								}
-								pixel = pixelColours[over] | 0;
-							} else {
-								pixel = pixelColours[col] | 0;
-							}
-						}
-					} else {
-						if (x + xadj >= 0 && x + xadj < maxGridSize) {
-							pixel = offGrid;
-						} else {
-							pixel = offMaxGrid;
-						}
-					}
-					data32[idx] = pixel;
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					if (x >= 0 && ((x & wt) === (x & wm))) {
-						col = colourGridRow[x & wm];
-						over = overlayGridRow[x & wm];
-						if (over === state4 || over === state6) {
-							if (col >= aliveStart) {
-								over = state3;
-							}
-							pixel = pixelColours[over] | 0;
-						} else {
-							if (over === state3 || over === state5) {
-								if (col < aliveStart) {
-									over = state4;
-								}
-								pixel = pixelColours[over] | 0;
-							} else {
-								pixel = pixelColours[col] | 0;
-							}
-						}
-					} else {
-						if (x + xadj >= 0 && x + xadj < maxGridSize) {
-							pixel = offGrid;
-						} else {
-							pixel = offMaxGrid;
-						}
-					}
-					data32[idx] = pixel;
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					if (x >= 0 && ((x & wt) === (x & wm))) {
-						col = colourGridRow[x & wm];
-						over = overlayGridRow[x & wm];
-						if (over === state4 || over === state6) {
-							if (col >= aliveStart) {
-								over = state3;
-							}
-							pixel = pixelColours[over] | 0;
-						} else {
-							if (over === state3 || over === state5) {
-								if (col < aliveStart) {
-									over = state4;
-								}
-								pixel = pixelColours[over] | 0;
-							} else {
-								pixel = pixelColours[col] | 0;
-							}
-						}
-					} else {
-						if (x + xadj >= 0 && x + xadj < maxGridSize) {
-							pixel = offGrid;
-						} else {
-							pixel = offMaxGrid;
-						}
-					}
-					data32[idx] = pixel;
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					if (x >= 0 && ((x & wt) === (x & wm))) {
-						col = colourGridRow[x & wm];
-						over = overlayGridRow[x & wm];
-						if (over === state4 || over === state6) {
-							if (col >= aliveStart) {
-								over = state3;
-							}
-							pixel = pixelColours[over] | 0;
-						} else {
-							if (over === state3 || over === state5) {
-								if (col < aliveStart) {
-									over = state4;
-								}
-								pixel = pixelColours[over] | 0;
-							} else {
-								pixel = pixelColours[col] | 0;
-							}
-						}
-					} else {
-						if (x + xadj >= 0 && x + xadj < maxGridSize) {
-							pixel = offGrid;
-						} else {
-							pixel = offMaxGrid;
-						}
-					}
-					data32[idx] = pixel;
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					if (x >= 0 && ((x & wt) === (x & wm))) {
-						col = colourGridRow[x & wm];
-						over = overlayGridRow[x & wm];
-						if (over === state4 || over === state6) {
-							if (col >= aliveStart) {
-								over = state3;
-							}
-							pixel = pixelColours[over] | 0;
-						} else {
-							if (over === state3 || over === state5) {
-								if (col < aliveStart) {
-									over = state4;
-								}
-								pixel = pixelColours[over] | 0;
-							} else {
-								pixel = pixelColours[col] | 0;
-							}
-						}
-					} else {
-						if (x + xadj >= 0 && x + xadj < maxGridSize) {
-							pixel = offGrid;
-						} else {
-							pixel = offMaxGrid;
-						}
-					}
-					data32[idx] = pixel;
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					if (x >= 0 && ((x & wt) === (x & wm))) {
-						col = colourGridRow[x & wm];
-						over = overlayGridRow[x & wm];
-						if (over === state4 || over === state6) {
-							if (col >= aliveStart) {
-								over = state3;
-							}
-							pixel = pixelColours[over] | 0;
-						} else {
-							if (over === state3 || over === state5) {
-								if (col < aliveStart) {
-									over = state4;
-								}
-								pixel = pixelColours[over] | 0;
-							} else {
-								pixel = pixelColours[col] | 0;
-							}
-						}
-					} else {
-						if (x + xadj >= 0 && x + xadj < maxGridSize) {
-							pixel = offGrid;
-						} else {
-							pixel = offMaxGrid;
-						}
-					}
-					data32[idx] = pixel;
-					idx += 1;
-					x += dyx;
-
-					// loop unroll
-					if (x >= 0 && ((x & wt) === (x & wm))) {
-						col = colourGridRow[x & wm];
-						over = overlayGridRow[x & wm];
-						if (over === state4 || over === state6) {
-							if (col >= aliveStart) {
-								over = state3;
-							}
-							pixel = pixelColours[over] | 0;
-						} else {
-							if (over === state3 || over === state5) {
-								if (col < aliveStart) {
-									over = state4;
-								}
-								pixel = pixelColours[over] | 0;
-							} else {
-								pixel = pixelColours[col] | 0;
-							}
-						}
-					} else {
-						if (x + xadj >= 0 && x + xadj < maxGridSize) {
-							pixel = offGrid;
-						} else {
-							pixel = offMaxGrid;
-						}
-					}
-					data32[idx] = pixel;
-					idx += 1;
-					x += dyx;
-				}
-			} else {
-				// draw off grid row
-				if (y + yadj >= 0 && y + yadj < maxGridSize) {
-					x = sx;
-
-					// offset if hex rule
-					if (this.isHex) {
-						x += 0.5 * (y | 0);
-					}
-
-					// process the row
-					for (w = 0; w < this.displayWidth; w += 1) {
-						if (x + xadj >= 0 && x + xadj < maxGridSize) {
-							data32[idx] = offGrid;
-						} else {
-							data32[idx] = offMaxGrid;
-						}
-						idx += 1;
-						x += dyx;
-					}
-				} else {
-					data32.fill(offMaxGrid, idx, idx + this.displayWidth + 1);
-					idx += this.displayWidth;
-				}
-			}
-
-			// update column position
-			sy += dyy;
-			y = sy;
-		}
+		// draw the first layer
+		this.projectGrid(colourGrid, overlayGrid, mask, sx, sy, dyx, dyy);
 
 		// draw grid lines and snow
 		this.drawGridLinesAndSnow(drawingSnow);
@@ -58148,131 +57960,12 @@ This file is part of LifeViewer
 			colourGrid = prepResult[1];
 			firstLayer = false;
 
-			// create the width and height masks
-			wm = this.widthMask & ~mask;
-			hm = this.heightMask & ~mask;
-
-			// create the comparison masks for clipping
-			wt = ~mask;
-			ht = ~mask;
-
 			// compute starting position
 			sy = -((this.displayHeight / 2) * dyy) + this.camYOff;
 			sx = -((this.displayWidth / 2) * dyx) + this.camXOff;
 
-			// draw each pixel
-			idx = 0;
-			y = sy;
-			for (h = 0; h < this.displayHeight; h += 1) {
-				// clip rows to the grid
-				if (y >= 0 && ((y & ht) === (y & hm))) {
-					// get the colour grid row
-					colourGridRow = colourGrid[y & hm];
-					x = sx;
-
-					// offset if hex rule
-					if (this.isHex) {
-						x += 0.5 * (y | 0);
-					}
-
-					// process the row
-					for (w = 0; w < w8; w += 1) {
-						// clip to the grid
-						if (x >= 0 && ((x & wt) === (x & wm))) {
-							// lookup the colour
-							col = colourGridRow[x & wm] | 0;
-
-							// draw pixel if above the transparent target
-							if (col >= transparentTarget) {
-								data32[idx] = pixelColours[col];
-							}
-						}
-
-						// next pixel
-						idx += 1;
-
-						// update row position
-						x += dyx;
-
-						// loop unroll
-						if (x >= 0 && ((x & wt) === (x & wm))) {
-							col = colourGridRow[x & wm] | 0;
-							if (col >= transparentTarget) {
-								data32[idx] = pixelColours[col];
-							}
-						}
-						idx += 1;
-						x += dyx;
-
-						// loop unroll
-						if (x >= 0 && ((x & wt) === (x & wm))) {
-							col = colourGridRow[x & wm] | 0;
-							if (col >= transparentTarget) {
-								data32[idx] = pixelColours[col];
-							}
-						}
-						idx += 1;
-						x += dyx;
-
-						// loop unroll
-						if (x >= 0 && ((x & wt) === (x & wm))) {
-							col = colourGridRow[x & wm] | 0;
-							if (col >= transparentTarget) {
-								data32[idx] = pixelColours[col];
-							}
-						}
-						idx += 1;
-						x += dyx;
-
-						// loop unroll
-						if (x >= 0 && ((x & wt) === (x & wm))) {
-							col = colourGridRow[x & wm] | 0;
-							if (col >= transparentTarget) {
-								data32[idx] = pixelColours[col];
-							}
-						}
-						idx += 1;
-						x += dyx;
-
-						// loop unroll
-						if (x >= 0 && ((x & wt) === (x & wm))) {
-							col = colourGridRow[x & wm] | 0;
-							if (col >= transparentTarget) {
-								data32[idx] = pixelColours[col];
-							}
-						}
-						idx += 1;
-						x += dyx;
-
-						// loop unroll
-						if (x >= 0 && ((x & wt) === (x & wm))) {
-							col = colourGridRow[x & wm] | 0;
-							if (col >= transparentTarget) {
-								data32[idx] = pixelColours[col];
-							}
-						}
-						idx += 1;
-						x += dyx;
-
-						// loop unroll
-						if (x >= 0 && ((x & wt) === (x & wm))) {
-							col = colourGridRow[x & wm] | 0;
-							if (col >= transparentTarget) {
-								data32[idx] = pixelColours[col];
-							}
-						}
-						idx += 1;
-						x += dyx;
-					}
-				} else {
-					// skip blank row
-					idx += (w8 << 3);
-				}
-
-				// update column position
-				sy += dyy;
-				y = sy;
-			}
+			// draw the layer
+			this.projectLayer(colourGrid, mask, sx, sy, dyx, dyy, transparentTarget);
 		}
 	};
 

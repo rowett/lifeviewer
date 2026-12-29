@@ -342,6 +342,9 @@ This file is part of LifeViewer
 		/** @const {number} */ customThemeFullScreenFG : 36,
 		/** @const {number} */ customThemeFullScreenBG : 37,
 		/** @const {number} */ customThemeSnow : 38,
+		/** @const {number} */ customThemeLabelShadow : 39,
+		/** @const {number} */ customThemeArrowShadow : 40,
+		/** @const {number} */ customThemePolyShadow : 41,
 
 		// state numbers
 		/** @const {number} */ offState : 0,
@@ -372,7 +375,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1407,
+		/** @const {number} */ versionBuild : 1408,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -657,7 +660,6 @@ This file is part of LifeViewer
 
 		/** @type {ImageData} */ iconCache: null,
 
-		/** @type {number} */ pageScanTime: 0,
 		/** @type {string} */ wasmError: "",
 
 		// whether WASM is still being instantiated
@@ -1890,7 +1892,7 @@ This file is part of LifeViewer
 		/** @type {boolean} */ this.customGridMajor = false;
 
 		// custom theme value
-		/** @type {Array<number>} */ this.customThemeValue = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1];
+		/** @type {Array<number>} */ this.customThemeValue = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1];
 
 		// custom grid colour
 		/** @type {number} */ this.customGridColour = -1;
@@ -1901,11 +1903,20 @@ This file is part of LifeViewer
 		// custom label colour
 		/** @type {string} */ this.customLabelColour = ViewConstants.labelFontColour;
 
+		// custom label shadow colour
+		/** @type {string} */ this.customLabelShadowColour = ViewConstants.labelShadowColour;
+
 		// custom arrow colour
 		/** @type {string} */ this.customArrowColour = ViewConstants.arrowColour;
 
+		// custom arrow shadow colour
+		/** @type {string} */ this.customArrowShadowColour = ViewConstants.arrowShadowColour;
+
 		// custom polygon colour
 		/** @type {string} */ this.customPolygonColour = ViewConstants.polyColour;
+
+		// custom polygon shadow colour
+		/** @type {string} */ this.customPolygonShadowColour = ViewConstants.polyShadowColour;
 
 		// colour set used
 		/** @type {string} */ this.colourSetName = "";
@@ -22868,8 +22879,11 @@ This file is part of LifeViewer
 		// reset custom theme
 		me.customThemeValue.fill(-1);
 		me.customLabelColour = ViewConstants.labelFontColour;
+		me.customLabelShadowColour = ViewConstants.labelShadowColour;
 		me.customArrowColour = ViewConstants.arrowColour;
+		me.customArrowShadowColour = ViewConstants.arrowShadowColour;
 		me.customPolygonColour = ViewConstants.polyColour;
+		me.customPolygonShadowColour = ViewConstants.polyShadowColour;
 
 		// switch off thumbnail mode if on
 		if (me.thumbnail) {
@@ -25146,7 +25160,6 @@ This file is part of LifeViewer
 			/** @type {number} */ embeddedReads = 0,
 			/** @type {number} */ popupReads = 0,
 			/** @type {number} */ unsafe = 0,
-			/** @type {number} */ scanTime = performance.now(),
 			/** @type {boolean} */ safeMode = Controller.loadBooleanSetting(ViewConstants.safeModeSettingName),
 
 			// temporary allocator and pattern manager
@@ -25337,9 +25350,6 @@ This file is part of LifeViewer
 				targetElement.scrollIntoView();
 			}
 		}
-
-		// save page scan time
-		Controller.pageScanTime = performance.now() - scanTime;
 	};
 
 	// start all of the viewers once WebAssembly is ready (or failed)

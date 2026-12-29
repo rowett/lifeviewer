@@ -3623,24 +3623,6 @@ This file is part of LifeViewer
 				me.drawCustomTiming();
 			}
 
-			if (me.showExtendedTiming && me.eventWasTouch) {
-				oc.save();
-				oc.fillStyle = "black";
-				oc.font = "18px Arial";
-
-				i = 0;
-				while (i < 3) {
-					oc.fillText(String(me.currentTouchId1), 4 - i, 50 - i);
-					oc.fillText(me.caller.pinchCurrentX1 + ", " + me.caller.pinchCurrentY1, 4 - i, 80 - i);
-					oc.fillText(String(me.currentTouchId2), 4 - i, 110 - i);
-					oc.fillText(me.caller.pinchCurrentX2 + ", " + me.caller.pinchCurrentY2, 4 - i, 140 - i);
-					i += 2;
-					oc.fillStyle = "white";
-				}
-
-				oc.restore();
-			}
-
 			// draw extended timing if enabled
 			if (me.showExtendedTiming) {
 				// draw labels
@@ -3735,7 +3717,6 @@ This file is part of LifeViewer
 		if (Controller.useWASM) {
 			var beta1 = "LifeViewer Pro";
 			var beta2 = "Beta release";
-			var beta3 = Controller.pageScanTime.toFixed(1) + "ms";
 
 			oc.font = ((16 * xScale) | 0) + "px Arial";
 
@@ -3745,12 +3726,6 @@ This file is part of LifeViewer
 			oc.fillStyle = "white";
 			oc.fillText(beta1, 2 * xScale, 120 * yScale);
 			oc.fillText(beta2, 2 * xScale, 140 * yScale);
-
-			oc.font = ((12 * xScale) | 0) + "px Arial";
-			oc.fillStyle = "black";
-			oc.fillText(beta3, 3 * xScale, (160 + 1) * yScale);
-			oc.fillStyle = "white";
-			oc.fillText(beta3, 2 * xScale, 160 * yScale);
 		} else {
 			if (Controller.wasmError !== "") {
 				oc.font = ((16 * xScale) | 0) + "px Arial";

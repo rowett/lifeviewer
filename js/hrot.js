@@ -73,8 +73,8 @@ This file is part of LifeViewer
 		/** @type {number} */ this.edgeRange = -1;
 		/** @type {number} */ this.cornerRange = -1;
 
-		// range threshold to use fast von Neumann algorithm
-		/** @type {number} */ this.rangeVN = 6;
+		// range threshold to use fast von Neumann algorithm (up to range 10 neighbours can be counted 4 cells at a time instead)
+		/** @type {number} */ this.rangeVN = 10;
 
 		// fast von Neumann algorithm parameters
 		/** @type {number} */ this.nrows = 0;
@@ -120,14 +120,39 @@ This file is part of LifeViewer
 		// random chance immunity (or -1 if not used)
 		/** @type {number} */ this.useRandomImmunities = -1;
 
+		// neighbour counts for one row of cells (will be resized)
+		/** @type {Int32Array} */ this.rowCounts = new Int32Array(0);
+
+		// lookups for updating rows of cells with more than 2 states
+		/** @type {Uint8Array} */ this.rowShift = new Uint8Array(256);
+		/** @type {Uint8Array} */ this.rowNext = new Uint8Array(512);
+
+		// statistics for updating rows of cells
+		/** @type {number} */ this.rowPopulation = 0;
+		/** @type {number} */ this.rowBirths = 0;
+		/** @type {number} */ this.rowDeaths = 0;
+
+		// bounding box of alive and history cells
+		/** @type {number} */ this.rowMinX = 0;
+		/** @type {number} */ this.rowMaxX = 0;
+		/** @type {number} */ this.rowMinY = 0;
+		/** @type {number} */ this.rowMaxY = 0;
+
+		// bounding box of alive cells
+		/** @type {number} */ this.rowMinX1 = 0;
+		/** @type {number} */ this.rowMaxX1 = 0;
+		/** @type {number} */ this.rowMinY1 = 0;
+		/** @type {number} */ this.rowMaxY1 = 0;
+
 		// plan for counting neighbours 4 cells at a time: which different row of cells to use for each row of the neighbourhood,
 		// and how to create each different row (from another one, or -1 for none, by adding and subtracting cells)
 		/** @type {string} */ this.countPlanKey = "";
 		/** @type {boolean} */ this.countPlanValid = false;
 		/** @type {Array<number>} */ this.countPlanRows = [];
 		/** @type {Array<number>} */ this.countPlanBase = [];
-		/** @type {Array<Array<number>>} */ this.countPlanAdd = [];
-		/** @type {Array<Array<number>>} */ this.countPlanSubtract = [];
+		/** @type {Array<Array<number>>} */ this.countPlanCells = [];
+		/** @type {Array<Array<number>>} */ this.countPlanWeights = [];
+		/** @type {number} */ this.countPlanBias = 0;
 
 		// rows used when counting neighbours 4 cells at a time
 		/** @type {number} */ this.countPad = 0;
@@ -201,6 +226,7 @@ This file is part of LifeViewer
 
 		// resize counts array
 		this.counts = Array.matrix(Type.Int32, height, width, 0, this.allocator, "HROT.counts", Controller.useWASM);
+		this.rowCounts = new Int32Array(width);
 		this.colUsed = /** @type {!Uint8Array} */ (this.allocator.allocate(Type.Uint8, width, "HROT.colUsed", Controller.useWASM));
 	};
 
@@ -827,44 +853,228 @@ This file is part of LifeViewer
 		}
 	};
 
-	// update the life grid region using computed counts (deterministic version)
-	HROT.prototype.updateGridFromCountsHROTNormal = function(/** @type {number} */ leftX, /** @type {number} */ bottomY, /** @type {number} */ rightX, /** @type {number} */ topY, /** @type {boolean} */ useAlternate) {
-		var	/** @type {number} */ x = 0,
-			/** @type {number} */ y = 0,
+	// find the bounding box of the row just updated
+	// only cells outside the current bounding box need checking
+	HROT.prototype.updateRowBounds = function(/** @type {Uint8Array} */ colourRow, /** @type {number} */ y, /** @type {number} */ from, /** @type {number} */ to, /** @type {number} */ anyMin, /** @type {number} */ liveMin, /** @type {boolean} */ rowAlive) {
+		var	/** @type {number} */ x = from,
+			/** @type {number} */ limit = 0;
+
+		if (rowAlive) {
+			// check for alive or history cells
+			if (y < this.rowMinY) {
+				this.rowMinY = y;
+			}
+			if (y > this.rowMaxY) {
+				this.rowMaxY = y;
+			}
+			limit = Math.min(this.rowMinX, to + 1);
+			while (x < limit && colourRow[x] < anyMin) {
+				x += 1;
+			}
+			if (x < limit) {
+				this.rowMinX = x;
+			}
+			x = to;
+			limit = Math.max(this.rowMaxX, from - 1);
+			while (x > limit && colourRow[x] < anyMin) {
+				x -= 1;
+			}
+			if (x > limit) {
+				this.rowMaxX = x;
+			}
+
+			// check for alive cells
+			x = from;
+			if (y < this.rowMinY1 || y > this.rowMaxY1) {
+				// check the whole row since it is not known to have any alive cells
+				while (x <= to && colourRow[x] < liveMin) {
+					x += 1;
+				}
+				if (x <= to) {
+					if (y < this.rowMinY1) {
+						this.rowMinY1 = y;
+					}
+					if (y > this.rowMaxY1) {
+						this.rowMaxY1 = y;
+					}
+				}
+			}
+			limit = Math.min(this.rowMinX1, to + 1);
+			while (x < limit && colourRow[x] < liveMin) {
+				x += 1;
+			}
+			if (x < limit) {
+				this.rowMinX1 = x;
+			}
+			x = to;
+			limit = Math.max(this.rowMaxX1, from - 1);
+			while (x > limit && colourRow[x] < liveMin) {
+				x -= 1;
+			}
+			if (x > limit) {
+				this.rowMaxX1 = x;
+			}
+		}
+	};
+
+	// check whether a tile row (16 cells starting at the given cell) has no cells and no neighbours
+	/** @returns {boolean} */
+	HROT.prototype.isTileRowEmpty = function(/** @type {Uint32Array} */ colourRow32, /** @type {Int32Array} */ countRow, /** @type {number} */ x, /** @type {number} */ offset, /** @type {number} */ mask) {
+		var	/** @const {number} */ i = x >> 2,
+			/** @const {number} */ n = x + offset;
+
+		return ((colourRow32[i] | colourRow32[i + 1] | colourRow32[i + 2] | colourRow32[i + 3]) & mask) === 0 &&
+			(countRow[n] | countRow[n + 1] | countRow[n + 2] | countRow[n + 3] | countRow[n + 4] | countRow[n + 5] | countRow[n + 6] | countRow[n + 7] |
+			countRow[n + 8] | countRow[n + 9] | countRow[n + 10] | countRow[n + 11] | countRow[n + 12] | countRow[n + 13] | countRow[n + 14] | countRow[n + 15]) === 0;
+	};
+
+	// update a row of 2-state cells from the neighbour count of each cell
+	// there are no branches that depend on the cells since they are too random for the processor to predict
+	HROT.prototype.updateRow2 = function(/** @type {number} */ y, /** @type {Int32Array} */ countRow, /** @type {number} */ offset, /** @type {number} */ from, /** @type {number} */ to, /** @type {Uint8Array} */ comboList) {
+		var	/** @type {Uint8Array} */ colourRow = this.engine.colourGrid[y],
+			/** @type {Uint32Array} */ colourRow32 = this.engine.colourGrid32[y],
+			/** @type {Uint16Array} */ colourTileRow = this.engine.colourTileHistoryGrid[y >> 4],
+			/** @type {Uint16Array} */ colourLookup = this.engine.colourLookup16,
+			/** @const {number} */ deadMax = 127 - LifeConstants.deadMin,
+
+			// tile rows with no cells and no neighbours can be skipped if they do not change (the oldest history cells do not)
+			/** @const {boolean} */ canSkip = (comboList[0] & 2) === 0 && colourLookup[0] === 0 && colourLookup[1] === 1,
+			/** @type {number} */ x = from,
+			/** @type {number} */ end = 0,
+			/** @type {number} */ state = 0,
+			/** @type {number} */ wasAlive = 0,
+			/** @type {number} */ alive = 0,
+			/** @type {number} */ used = 0,
+			/** @type {number} */ population = 0,
+			/** @type {number} */ previous = 0,
+			/** @type {number} */ births = 0,
+			/** @type {boolean} */ rowAlive = false;
+
+		while (x <= to) {
+			// process the part of the row in the next tile
+			end = Math.min(x | 15, to);
+			used = 0;
+			if (canSkip && end - x === 15 && this.isTileRowEmpty(colourRow32, countRow, x, offset, 0xfefefefe)) {
+				x = end + 1;
+			}
+			while (x <= end) {
+				state = colourRow[x];
+
+				// alive cells have bit 6 set
+				wasAlive = state >> 6;
+
+				// bit 0 is survival and bit 1 is birth
+				alive = (comboList[countRow[x + offset]] >> (1 - wasAlive)) & 1;
+				population += alive;
+				previous += wasAlive;
+				births += alive & (1 - wasAlive);
+				state = colourLookup[state + (alive << 7)];
+				colourRow[x] = state;
+				used |= state + deadMax;
+				x += 1;
+			}
+			if ((used & 128) !== 0) {
+				rowAlive = true;
+				colourTileRow[end >> 8] |= (1 << (~(end >> 4) & 15));
+			}
+		}
+		this.rowPopulation += population;
+		this.rowBirths += births;
+		this.rowDeaths += previous + births - population;
+		this.updateRowBounds(colourRow, y, from, to, LifeConstants.deadMin + 1, LifeConstants.aliveStart, rowAlive);
+	};
+
+	// create the lookups used to update rows of cells with more than 2 states
+	HROT.prototype.createRowLookups = function(/** @type {number} */ maxGenState, /** @type {number} */ deadState, /** @type {number} */ minDeadState) {
+		var	/** @type {number} */ i = 0;
+
+		for (i = 0; i < 256; i += 1) {
+			// how far to shift the birth and survival bits: 0 for alive cells (survival), 1 for dead cells (birth), 2 for dying cells (neither)
+			this.rowShift[i] = (i <= deadState) ? 1 : (i === maxGenState ? 0 : 2);
+
+			// next state when cell is not born and does not survive, then when it is or does
+			this.rowNext[i] = (i > minDeadState) ? i - 1 : i;
+			this.rowNext[i + 256] = maxGenState;
+		}
+	};
+
+	// update a row of cells with more than 2 states from the neighbour count of each cell
+	HROT.prototype.updateRowN = function(/** @type {number} */ y, /** @type {Int32Array} */ countRow, /** @type {number} */ offset, /** @type {number} */ from, /** @type {number} */ to, /** @type {Uint8Array} */ comboList, /** @type {number} */ deadState, /** @type {number} */ minDeadState) {
+		var	/** @type {Uint8Array} */ colourRow = this.engine.colourGrid[y],
+			/** @type {Uint32Array} */ colourRow32 = this.engine.colourGrid32[y],
+			/** @type {Uint16Array} */ colourTileRow = this.engine.colourTileHistoryGrid[y >> 4],
+			/** @type {Uint8Array} */ rowShift = this.rowShift,
+			/** @type {Uint8Array} */ rowNext = this.rowNext,
+			/** @const {number} */ deadMax = 255 - minDeadState,
+
+			// tile rows with no cells and no neighbours can be skipped if they do not change (the oldest history cells do not)
+			/** @const {boolean} */ canSkip = (comboList[0] & 2) === 0,
+			/** @const {number} */ mask = (minDeadState === 0 ? 0xffffffff : 0xfefefefe) | 0,
+			/** @type {number} */ x = from,
+			/** @type {number} */ end = 0,
+			/** @type {number} */ state = 0,
+			/** @type {number} */ shift = 0,
+			/** @type {number} */ alive = 0,
+			/** @type {number} */ used = 0,
 			/** @type {number} */ population = 0,
 			/** @type {number} */ births = 0,
-			/** @type {number} */ deaths = 0,
-			/** @type {number} */ state = 0,
-			/** @type {number} */ count = 0,
-			/** @type {boolean} */ rowAlive = false,
-			/** @type {boolean} */ liveRowAlive = false,
-			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid,
-			/** @type {Array<Uint16Array>} */ colourTileHistoryGrid = this.engine.colourTileHistoryGrid,
-			/** @type {Uint8Array} */ colourRow = null,
-			/** @type {Int32Array} */ countRow = null,
-			/** @type {Uint16Array} */ colourTileRow = null,
-			// bounding box for any cell
-			/** @type {number} */ minX = this.engine.width,
-			/** @type {number} */ maxX = 0,
-			/** @type {number} */ minY = this.engine.height,
-			/** @type {number} */ maxY = 0,
-			// bounding box for alive cells (used for fit zoom)
-			/** @type {number} */ minX1 = minX,
-			/** @type {number} */ maxX1 = maxX,
-			/** @type {number} */ minY1 = minY,
-			/** @type {number} */ maxY1 = maxY,
+			/** @type {number} */ previous = 0,
+			/** @type {boolean} */ rowAlive = false;
+
+		while (x <= to) {
+			// process the part of the row in the next tile
+			end = Math.min(x | 15, to);
+			used = 0;
+			if (canSkip && end - x === 15 && this.isTileRowEmpty(colourRow32, countRow, x, offset, mask)) {
+				x = end + 1;
+			}
+			while (x <= end) {
+				state = colourRow[x];
+				shift = rowShift[state];
+				alive = (comboList[countRow[x + offset]] >> shift) & 1;
+				population += alive;
+				births += alive & shift;
+				previous += (2 - shift) >> 1;
+				state = rowNext[state + (alive << 8)];
+				colourRow[x] = state;
+				used |= state + deadMax;
+				x += 1;
+			}
+			if ((used & 256) !== 0) {
+				rowAlive = true;
+				colourTileRow[end >> 8] |= (1 << (~(end >> 4) & 15));
+			}
+		}
+		this.rowPopulation += population;
+		this.rowBirths += births;
+		this.rowDeaths += previous + births - population;
+		this.updateRowBounds(colourRow, y, from, to, minDeadState + 1, deadState + 1, rowAlive);
+	};
+
+	// reset the statistics for updating rows of cells
+	HROT.prototype.resetRowStats = function() {
+		this.rowPopulation = 0;
+		this.rowBirths = 0;
+		this.rowDeaths = 0;
+		this.rowMinX = this.engine.width;
+		this.rowMaxX = 0;
+		this.rowMinY = this.engine.height;
+		this.rowMaxY = 0;
+		this.rowMinX1 = this.engine.width;
+		this.rowMaxX1 = 0;
+		this.rowMinY1 = this.engine.height;
+		this.rowMaxY1 = 0;
+	};
+
+	// update the life grid region using computed counts for deterministic rules
+	HROT.prototype.updateGridFromCountsHROTNormal = function(/** @type {number} */ leftX, /** @type {number} */ bottomY, /** @type {number} */ rightX, /** @type {number} */ topY, /** @type {boolean} */ useAlternate) {
+		var	/** @type {number} */ y = 0,
 			/** @type {BoundingBox} */ zoomBox = this.engine.zoomBox,
 			/** @type {BoundingBox} */ HROTBox = this.engine.HROTBox,
-			/** @const {number} */ xrange = this.xrange,
-			/** @const {number} */ yrange = this.yrange,
-			/** @type {Uint8Array} */ birthList = useAlternate ? this.altBirths : this.births,
-			/** @type {Uint8Array} */ survivalList = useAlternate ? this.altSurvivals : this.survivals,
+			/** @const {number} */ from = leftX - this.xrange,
+			/** @const {number} */ to = rightX + this.xrange,
+			/** @type {Uint8Array} */ comboList = useAlternate ? this.altComboList : this.comboList,
 			/** @type {Array<Int32Array>} */ counts = this.counts,
-			/** @const {number} */ maxGeneration = this.scount - 1,
-			/** @const {number} */ aliveStart = LifeConstants.aliveStart,
-			/** @const {number} */ deadMin = LifeConstants.deadMin,
-			/** @type {number} */ aliveIndex = 0,
-			/** @type {Uint16Array} */ colourLookup = this.engine.colourLookup16,
 
 			// maximum generations state
 			/** @const {number} */ maxGenState = this.engine.multiNumStates + this.engine.historyStates - 1,
@@ -876,181 +1086,35 @@ This file is part of LifeViewer
 			/** @const {number} */ minDeadState = (this.engine.historyStates > 0 ? 1 : 0);
 
 		// compute next generation
-		population = 0;
-		births = 0;
-		deaths = 0;
-		if (maxGeneration === 1) {
+		this.resetRowStats();
+		if (this.scount === 2) {
 			// 2 state version
-			for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
-				colourRow = colourGrid[y];
-				countRow = counts[y];
-				colourTileRow = colourTileHistoryGrid[y >> 4];
-				rowAlive = false;
-				liveRowAlive = false;
-				for (x = leftX - xrange; x <= rightX + xrange; x += 1) {
-					state = colourRow[x];
-					count = countRow[x];
-					aliveIndex = 0;
-					if (state < aliveStart) {
-						// this cell is dead
-						if (count >= 0 && birthList[count] === 255) {
-							// new cell is born
-							births += 1;
-							aliveIndex = 128;
-						}
-					} else {
-						// this cell is alive
-						if (count < 0 || survivalList[count] === 0) {
-							// cell does not survive
-							deaths += 1;
-						} else {
-							// cell survives
-							aliveIndex = 128;
-						}
-					}
-
-					state = colourLookup[state + aliveIndex];
-					colourRow[x] = state;
-
-					// update bounding box columns
-					if (state > deadMin) {
-						rowAlive = true;
-						colourTileRow[x >> 8] |= (1 << (~(x >> 4) & 15));
-						if (x < minX) {
-							minX = x;
-						}
-						if (x > maxX) {
-							maxX = x;
-						}
-						if (state >= aliveStart) {
-							population += 1;
-							if (x < minX1) {
-								minX1 = x;
-							}
-							if (x > maxX1) {
-								maxX1 = x;
-							}
-							liveRowAlive = true;
-						}
-					}
-				}
-				if (rowAlive) {
-					// if there was an alive or history cell in the row then update bounding box rows
-					if (y < minY) {
-						minY = y;
-					}
-					if (y > maxY) {
-						maxY = y;
-					}
-				}
-				if (liveRowAlive) {
-					// if something was alive in the row then update bounding box rows
-					if (y < minY1) {
-						minY1 = y;
-					}
-					if (y > maxY1) {
-						maxY1 = y;
-					}
-				}
+			for (y = bottomY - this.yrange; y <= topY + this.yrange; y += 1) {
+				this.updateRow2(y, counts[y], 0, from, to, comboList);
 			}
 		} else {
 			// >2 state version
-			for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
-				colourRow = colourGrid[y];
-				countRow = counts[y];
-				colourTileRow = colourTileHistoryGrid[y >> 4];
-				rowAlive = false;
-				liveRowAlive = false;
-				for (x = leftX - xrange; x <= rightX + xrange; x += 1) {
-					state = colourRow[x];
-					count = countRow[x];
-					if (state <= deadState) {
-						// this cell is dead
-						if (count >= 0 && birthList[count] === 255) {
-							// new cell is born
-							state = maxGenState;
-							births += 1;
-						} else {
-							if (state > minDeadState) {
-								state -= 1;
-							}
-						}
-					} else if (state === maxGenState) {
-						// this cell is alive
-						if (count < 0 || survivalList[count] === 0) {
-							// cell decays by one state
-							state -= 1;
-							deaths += 1;
-						}
-					} else {
-						// this cell will eventually die
-						if (state > minDeadState) {
-							state -= 1;
-						}
-					}
-
-					colourRow[x] = state;
-
-					// update bounding box columns
-					if (state > minDeadState) {
-						rowAlive = true;
-						colourTileRow[x >> 8] |= (1 << (~(x >> 4) & 15));
-						if (x < minX) {
-							minX = x;
-						}
-						if (x > maxX) {
-							maxX = x;
-						}
-						if (state === maxGenState) {
-							population += 1;
-						}
-						if (state > deadState) {
-							if (x < minX1) {
-								minX1 = x;
-							}
-							if (x > maxX1) {
-								maxX1 = x;
-							}
-							liveRowAlive = true;
-						}
-					}
-				}
-				if (rowAlive) {
-					// if there was an alive or history cell in the row then update bounding box rows
-					if (y < minY) {
-						minY = y;
-					}
-					if (y > maxY) {
-						maxY = y;
-					}
-				}
-				// if something was alive in the row then update bounding box rows
-				if (liveRowAlive) {
-					if (y < minY1) {
-						minY1 = y;
-					}
-					if (y > maxY1) {
-						maxY1 = y;
-					}
-				}
+			this.createRowLookups(maxGenState, deadState, minDeadState);
+			for (y = bottomY - this.yrange; y <= topY + this.yrange; y += 1) {
+				this.updateRowN(y, counts[y], 0, from, to, comboList, deadState, minDeadState);
 			}
 		}
 
 		// save population and bounding box
-		this.engine.population = population;
-		this.engine.births = births;
-		this.engine.deaths = deaths;
+		this.engine.population = this.rowPopulation;
+		this.engine.births = this.rowBirths;
+		this.engine.deaths = this.rowDeaths;
 
 		// don't update bounding box if zero population
-		if (population > 0) {
-			zoomBox.leftX = minX;
-			zoomBox.rightX = maxX;
-			zoomBox.bottomY = minY;
-			zoomBox.topY = maxY;
-			HROTBox.leftX = minX1;
-			HROTBox.rightX = maxX1;
-			HROTBox.bottomY = minY1;
-			HROTBox.topY = maxY1;
+		if (this.rowPopulation > 0) {
+			zoomBox.leftX = this.rowMinX;
+			zoomBox.rightX = this.rowMaxX;
+			zoomBox.bottomY = this.rowMinY;
+			zoomBox.topY = this.rowMaxY;
+			HROTBox.leftX = this.rowMinX1;
+			HROTBox.rightX = this.rowMaxX1;
+			HROTBox.bottomY = this.rowMinY1;
+			HROTBox.topY = this.rowMaxY1;
 		}
 	};
 
@@ -1175,73 +1239,50 @@ This file is part of LifeViewer
 
 	// weighted neighbourhood optimized range 1 version
 	HROT.prototype.nextGenerationWeighted2R1 = function(/** @type {number} */ bottomY, /** @type {number} */ topY, /** @type {number} */ leftX, /** @type {number} */ rightX, /** @type {number} */ range) {
-		var	/** @type {number} */ y,
-			/** @type {number} */ x,
-			/** @type {number} */ xm1,
-			/** @type {number} */ xp1,
-			/** @type {number} */ count,
-			/** @const {number} */ aliveStart = LifeConstants.aliveStart,
+		var	/** @type {number} */ y = 0,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ i = 0,
+			/** @type {number} */ j = 0,
+			/** @type {number} */ cells = 0,
 			/** @type {Int8Array} */ weightedNeighbourhood = this.weightedNeighbourhood,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid,
-			/** @type {Uint8Array} */ colourRow = null,
-			/** @type {Array<Int32Array>} */ counts = this.counts,
+			/** @type {Uint8Array} */ colourRow0 = null,
+			/** @type {Uint8Array} */ colourRow1 = null,
+			/** @type {Uint8Array} */ colourRow2 = null,
 			/** @type {Int32Array} */ countRow = null,
-			/** @const {number} */ w0 = weightedNeighbourhood[0],
-			/** @const {number} */ w1 = weightedNeighbourhood[1],
-			/** @const {number} */ w2 = weightedNeighbourhood[2],
-			/** @const {number} */ w3 = weightedNeighbourhood[3],
-			/** @const {number} */ w4 = weightedNeighbourhood[4],
-			/** @const {number} */ w5 = weightedNeighbourhood[5],
-			/** @const {number} */ w6 = weightedNeighbourhood[6],
-			/** @const {number} */ w7 = weightedNeighbourhood[7],
-			/** @const {number} */ w8 = weightedNeighbourhood[8];
+			/** @const {number} */ to = rightX + range,
+
+			// total weight for each combination of alive cells
+			/** @type {Int32Array} */ weights = new Int32Array(512);
+
+		for (i = 0; i < 512; i += 1) {
+			for (j = 0; j < 9; j += 1) {
+				if ((i & (256 >> j)) !== 0) {
+					weights[i] += weightedNeighbourhood[j];
+				}
+			}
+		}
 
 		for (y = bottomY - range; y <= topY + range; y += 1) {
-			countRow = counts[y];
+			countRow = this.counts[y];
+			colourRow0 = colourGrid[y - 1];
+			colourRow1 = colourGrid[y];
+			colourRow2 = colourGrid[y + 1];
+
+			// get the first two columns of cells (alive cells have bit 6 set)
 			x = leftX - range;
-			xm1 = x - 1;
-			xp1 = x + 1;
-			while (x <= rightX + range) {
-				count = 0;
-				colourRow = colourGrid[y - 1];
-				if (colourRow[xm1] >= aliveStart) {
-					count += w0;
-				}
-				if (colourRow[x] >= aliveStart) {
-					count += w1;
-				}
-				if (colourRow[xp1] >= aliveStart) {
-					count += w2;
-				}
-				colourRow = colourGrid[y];
-				if (colourRow[xm1] >= aliveStart) {
-					count += w3;
-				}
-				if (colourRow[x] >= aliveStart) {
-					count += w4;
-				}
-				if (colourRow[xp1] >= aliveStart) {
-					count += w5;
-				}
-				colourRow = colourGrid[y + 1];
-				if (colourRow[xm1] >= aliveStart) {
-					count += w6;
-				}
-				if (colourRow[x] >= aliveStart) {
-					count += w7;
-				}
-				if (colourRow[xp1] >= aliveStart) {
-					count += w8;
-				}
-				countRow[x] = count;
+			cells = (colourRow0[x - 1] & 64) << 1 | (colourRow1[x - 1] & 64) >> 2 | (colourRow2[x - 1] & 64) >> 5 |
+				(colourRow0[x] & 64) | (colourRow1[x] & 64) >> 3 | (colourRow2[x] & 64) >> 6;
+			while (x <= to) {
+				// move the cells left and add the next column
+				cells = ((cells << 1) & 0x1b6) | (colourRow0[x + 1] & 64) | (colourRow1[x + 1] & 64) >> 3 | (colourRow2[x + 1] & 64) >> 6;
+				countRow[x] = weights[cells];
 				x += 1;
-				xm1 += 1;
-				xp1 += 1;
 			}
 		}
 	};
 
-	// get the cells in each row of an unweighted neighbourhood (as offsets from the middle)
+	// get the cells in each row of a neighbourhood (as offsets from the middle)
 	/** @returns {Array<Array<number>>} */
 	HROT.prototype.getNeighbourhoodRows = function(/** @type {number} */ type, /** @type {number} */ xrange, /** @type {number} */ yrange) {
 		var	/** @type {Array<Array<number>>} */ rows = [],
@@ -1283,6 +1324,11 @@ This file is part of LifeViewer
 					} else {
 						row = [-j, 0, j];
 					}
+					break;
+
+				case this.manager.weightedHROT:
+					from = -xrange;
+					to = xrange;
 					break;
 
 				case this.manager.crossHROT:
@@ -1369,73 +1415,106 @@ This file is part of LifeViewer
 	// (each different row of cells is created from another one if that needs fewer additions)
 	HROT.prototype.createCountPlan = function(/** @type {number} */ type, /** @type {number} */ xrange, /** @type {number} */ yrange) {
 		var	/** @type {Array<Array<number>>} */ rows = this.getNeighbourhoodRows(type, xrange, yrange),
+			/** @const {number} */ middle = xrange,
+			/** @const {number} */ width = xrange + xrange + 1,
 			/** @type {Array<string>} */ keys = [],
 			/** @type {Array<Array<number>>} */ windows = [],
 			/** @type {Array<number>} */ row = null,
-			/** @type {Array<number>} */ other = null,
-			/** @type {Array<number>} */ add = null,
-			/** @type {Array<number>} */ subtract = null,
+			/** @type {Array<number>} */ weights = null,
+			/** @type {Array<number>} */ changes = null,
+			/** @type {Array<number>} */ best = null,
+			/** @type {number} */ bestCount = 0,
+			/** @type {number} */ count = 0,
 			/** @type {number} */ total = 0,
+			/** @type {number} */ negative = 0,
 			/** @type {number} */ base = 0,
 			/** @type {number} */ i = 0,
 			/** @type {number} */ j = 0,
+			/** @type {number} */ k = 0,
 			/** @type {string} */ key = "";
 
 		this.countPlanRows = [];
 		this.countPlanBase = [];
-		this.countPlanAdd = [];
-		this.countPlanSubtract = [];
+		this.countPlanCells = [];
+		this.countPlanWeights = [];
 
 		for (j = 0; j < rows.length; j += 1) {
+			// get the weight of each cell in the row
 			row = rows[j];
-			total += row.length;
-			key = row.slice().sort(/** @returns {number} */ function(/** @type {number} */ a, /** @type {number} */ b) { return a - b; }).join();
-			if (row.length === 0) {
+			weights = new Array(width).fill(0);
+			for (i = 0; i < row.length; i += 1) {
+				k = (type === this.manager.weightedHROT ? this.weightedNeighbourhood[j * width + i] : 1);
+				weights[row[i] + middle] += k;
+				total += Math.abs(k);
+				if (k < 0) {
+					negative -= k;
+				}
+			}
+			key = weights.join();
+			best = weights;
+			bestCount = weights.filter(x => x !== 0).length;
+			if (bestCount === 0) {
 				this.countPlanRows[j] = -1;
 			} else {
 				i = keys.indexOf(key);
 				if (i === -1) {
 					// find whether to start from another row
 					base = -1;
-					add = row;
-					subtract = [];
 					for (i = 0; i < windows.length; i += 1) {
-						other = windows[i];
-						if (row.filter(x => other.indexOf(x) === -1).length + other.filter(x => row.indexOf(x) === -1).length < add.length + subtract.length) {
+						changes = weights.slice();
+						count = 0;
+						for (k = 0; k < width; k += 1) {
+							changes[k] -= windows[i][k];
+							if (changes[k] !== 0) {
+								count += 1;
+							}
+						}
+						if (count < bestCount) {
 							base = i;
-							add = row.filter(x => other.indexOf(x) === -1);
-							subtract = other.filter(x => row.indexOf(x) === -1);
+							best = changes;
+							bestCount = count;
 						}
 					}
 					i = keys.length;
 					keys[i] = key;
-					windows[i] = row;
+					windows[i] = weights;
 					this.countPlanBase[i] = base;
-					this.countPlanAdd[i] = add;
-					this.countPlanSubtract[i] = subtract;
+					this.countPlanCells[i] = [];
+					this.countPlanWeights[i] = [];
+					for (k = 0; k < width; k += 1) {
+						if (best[k] !== 0) {
+							this.countPlanCells[i].push(k - middle);
+							this.countPlanWeights[i].push(best[k]);
+						}
+					}
 				}
 				this.countPlanRows[j] = i;
 			}
 		}
 
-		// each count must fit in 8 bits
+		// each count must fit in 8 bits after adding enough to make it positive
+		this.countPlanBias = negative;
 		this.countPlanValid = (total <= 255);
 	};
 
-	// add (or subtract) cells a number of columns away to a row, 4 cells at a time
-	HROT.prototype.addCells4 = function(/** @type {Uint32Array} */ target, /** @type {Uint32Array} */ cells, /** @type {number} */ offset, /** @type {number} */ first, /** @type {number} */ last, /** @type {boolean} */ subtract) {
+	// add (or subtract) cells a number of columns away to a row multiplied by a weight, 4 cells at a time
+	HROT.prototype.addCells4 = function(/** @type {Uint32Array} */ target, /** @type {Uint32Array} */ cells, /** @type {number} */ offset, /** @type {number} */ first, /** @type {number} */ last, /** @type {number} */ weight) {
 		var	/** @const {number} */ group = this.countPad + (offset >> 2),
 			/** @const {number} */ right = (offset & 3) << 3,
 			/** @const {number} */ left = 31 - right,
 			/** @type {number} */ i = 0;
 
-		if (subtract) {
+		if (weight === -1) {
 			for (i = first; i <= last; i += 1) {
 				target[i] = target[i] - ((cells[i + group] >>> right) | ((cells[i + group + 1] << 1) << left)) | 0;
 			}
-		} else {
+		} else if (weight === 1) {
 			for (i = first; i <= last; i += 1) {
 				target[i] = target[i] + ((cells[i + group] >>> right) | ((cells[i + group + 1] << 1) << left)) | 0;
+			}
+		} else {
+			for (i = first; i <= last; i += 1) {
+				target[i] = target[i] + Math.imul((cells[i + group] >>> right) | ((cells[i + group + 1] << 1) << left), weight) | 0;
 			}
 		}
 	};
@@ -1487,19 +1566,15 @@ This file is part of LifeViewer
 				} else {
 					target.set(this.countWindows[this.countPlanBase[j] * slots + slot].subarray(first, last + 1), first);
 				}
-				list = this.countPlanAdd[j];
+				list = this.countPlanCells[j];
 				for (i = 0; i < list.length; i += 1) {
-					this.addCells4(target, cells, list[i], first, last, false);
-				}
-				list = this.countPlanSubtract[j];
-				for (i = 0; i < list.length; i += 1) {
-					this.addCells4(target, cells, list[i], first, last, true);
+					this.addCells4(target, cells, list[i], first, last, this.countPlanWeights[j][i]);
 				}
 			}
 		}
 	};
 
-	// count neighbours 4 cells at a time for unweighted neighbourhoods with up to 255 cells
+	// count neighbours 4 cells at a time for neighbourhoods with a total weight of up to 255
 	// (maxGenState is the colour of alive cells or 0 for 2-state patterns)
 	// returns false if the neighbourhood isn't supported
 	/** @returns {boolean} */
@@ -1520,11 +1595,14 @@ This file is part of LifeViewer
 			/** @type {number} */ i = 0,
 			/** @type {number} */ j = 0,
 			/** @type {number} */ slot = 0,
+			/** @type {number} */ bias = 0,
 			/** @type {number} */ value = 0;
 
 		// create the plan if the neighbourhood changed
 		if (type === this.manager.customHROT) {
 			key += "," + this.neighbourList.join();
+		} else if (type === this.manager.weightedHROT) {
+			key += "," + this.weightedNeighbourhood.join();
 		} else {
 			if (type === this.manager.l2HROT || type === this.manager.circularHROT) {
 				key += "," + this.widths.join();
@@ -1537,6 +1615,8 @@ This file is part of LifeViewer
 		if (!this.countPlanValid || this.isTriangular || x1 < 0 || x2 >= this.engine.width) {
 			return false;
 		}
+
+		bias = this.countPlanBias;
 
 		// allocate the rows if needed
 		this.countPad = (xrange >> 2) + 2;
@@ -1604,6 +1684,13 @@ This file is part of LifeViewer
 			if (value === 0) {
 				countRow.fill(0, x1, x2 + 1);
 			} else {
+				if (bias !== 0) {
+					// make every count positive
+					value = Math.imul(bias, 0x01010101);
+					for (i = first; i <= last; i += 1) {
+						sums[i] = sums[i] + value | 0;
+					}
+				}
 				x = x1;
 				while (x <= x2 && (x & 3) !== 0) {
 					countRow[x] = (sums[x >> 2] >>> ((x & 3) << 3)) & 255;
@@ -1620,6 +1707,11 @@ This file is part of LifeViewer
 				while (x <= x2) {
 					countRow[x] = (sums[x >> 2] >>> ((x & 3) << 3)) & 255;
 					x += 1;
+				}
+				if (bias !== 0) {
+					for (x = x1; x <= x2; x += 1) {
+						countRow[x] -= bias;
+					}
 				}
 			}
 		}
@@ -1934,7 +2026,7 @@ This file is part of LifeViewer
 			// no weighted states
 			if (xrange === 1 && yrange === 1 && !this.isTriangular) {
 				this.nextGenerationWeighted2R1(bottomY, topY, leftX, rightX, xrange);
-			} else {
+			} else if (!this.countNeighbours4(this.manager.weightedHROT, leftX, bottomY, rightX, topY, xrange, yrange, 0)) {
 				for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
 					countRow = counts[y];
 					x = leftX - xrange;
@@ -3225,6 +3317,8 @@ This file is part of LifeViewer
 			/** @const {number} */ ryp1 = yrange + 1,
 			/** @const {number} */ scount = this.scount,
 			/** @type {Array<Int32Array>} */ counts = this.counts,
+			/** @type {Int32Array} */ rowCounts = this.rowCounts,
+			/** @type {Uint8Array} */ comboList = useAlternate ? this.altComboList : this.comboList,
 			/** @const {number} */ type = this.type,
 			/** @const {number} */ maxGeneration = scount - 1,
 			/** @type {number} */ count = 0,
@@ -3438,52 +3532,34 @@ This file is part of LifeViewer
 					count = 0;
 					x = leftX + rx2;
 					while (x + chunk <= rightX) {
-						// unrolled loop must match chunk value
-						if (colourRow[x] >= aliveStart) {
-							count += 1;
-						}
+						// unrolled loop must match chunk value (alive cells have bit 6 set)
+						count += colourRow[x] >> 6;
 						countRow[x] = prevCountRow[x] + count;
 						x += 1;
-						if (colourRow[x] >= aliveStart) {
-							count += 1;
-						}
+						count += colourRow[x] >> 6;
 						countRow[x] = prevCountRow[x] + count;
 						x += 1;
-						if (colourRow[x] >= aliveStart) {
-							count += 1;
-						}
+						count += colourRow[x] >> 6;
 						countRow[x] = prevCountRow[x] + count;
 						x += 1;
-						if (colourRow[x] >= aliveStart) {
-							count += 1;
-						}
+						count += colourRow[x] >> 6;
 						countRow[x] = prevCountRow[x] + count;
 						x += 1;
-						if (colourRow[x] >= aliveStart) {
-							count += 1;
-						}
+						count += colourRow[x] >> 6;
 						countRow[x] = prevCountRow[x] + count;
 						x += 1;
-						if (colourRow[x] >= aliveStart) {
-							count += 1;
-						}
+						count += colourRow[x] >> 6;
 						countRow[x] = prevCountRow[x] + count;
 						x += 1;
-						if (colourRow[x] >= aliveStart) {
-							count += 1;
-						}
+						count += colourRow[x] >> 6;
 						countRow[x] = prevCountRow[x] + count;
 						x += 1;
-						if (colourRow[x] >= aliveStart) {
-							count += 1;
-						}
+						count += colourRow[x] >> 6;
 						countRow[x] = prevCountRow[x] + count;
 						x += 1;
 					}
 					while (x <= rightX) {
-						if (colourRow[x] >= aliveStart) {
-							count += 1;
-						}
+						count += colourRow[x] >> 6;
 						countRow[x] = prevCountRow[x] + count;
 						x += 1;
 					}
@@ -3800,6 +3876,7 @@ This file is part of LifeViewer
 				births = this.sharedBuffer[5];
 				deaths = this.sharedBuffer[6];
 			} else {
+				this.resetRowStats();
 				for (y = bottomY + 1; y <= topY; y += 1) {
 					colourRow = colourGrid[y];
 					colourTileRow = colourTileHistoryGrid[y >> 4];
@@ -3871,45 +3948,12 @@ This file is part of LifeViewer
 					} else {
 						// deterministic version
 						for (x = leftX + 1; x <= rightX; x += 1) {
-							state = colourRow[x];
-							count = countRowYpr[xpr] +
-								countRowYmrp1[xmrp1] -
-								countRowYpr[xmrp1] -
-								countRowYmrp1[xpr];
-							aliveIndex = 0;
-							if (state < aliveStart) {
-								// this cell is dead
-								if (birthList[count] === 255) {
-									// new cell is born
-									aliveIndex = 128;
-									births += 1;
-								}
-							} else {
-								// this cell is alive
-								if (survivalList[count] === 0) {
-									// cell dies
-									deaths += 1;
-								} else {
-									aliveIndex = 128;
-								}
-							}
-
-							// update the cell
-							state = colourLookup[state + aliveIndex];
-							colourRow[x] = state;
-							if (state > deadMin) {
-								rowAlive = true;
-								colourTileRow[x >> 8] |= (1 << (~(x >> 4) & 15));
-								colUsed[x] |= 1;
-								if (state >= aliveStart) {
-									population += 1;
-									liveRowAlive = true;
-									colUsed[x] |= 2;
-								}
-							}
-							xpr += 1;
-							xmrp1 += 1;
+							rowCounts[x] = countRowYpr[x + xrange] +
+								countRowYmrp1[x - rxp1] -
+								countRowYpr[x - rxp1] -
+								countRowYmrp1[x + xrange];
 						}
+						this.updateRow2(y, rowCounts, 0, leftX + 1, rightX, comboList);
 					}
 
 					if (rowAlive) {
@@ -3928,6 +3972,21 @@ This file is part of LifeViewer
 							maxY1 = y;
 						}
 					}
+				}
+
+				if (!useRandom) {
+					// add the statistics from updating rows of cells
+					population += this.rowPopulation;
+					births += this.rowBirths;
+					deaths += this.rowDeaths;
+					minX = Math.min(minX, this.rowMinX);
+					maxX = Math.max(maxX, this.rowMaxX);
+					minY = Math.min(minY, this.rowMinY);
+					maxY = Math.max(maxY, this.rowMaxY);
+					minX1 = Math.min(minX1, this.rowMinX1);
+					maxX1 = Math.max(maxX1, this.rowMaxX1);
+					minY1 = Math.min(minY1, this.rowMinY1);
+					maxY1 = Math.max(maxY1, this.rowMaxY1);
 				}
 			}
 
@@ -4070,6 +4129,7 @@ This file is part of LifeViewer
 					births = this.sharedBuffer[9];
 					deaths = this.sharedBuffer[10];
 				} else {
+					this.resetRowStats();
 					for (i = yrange; i < this.nrows - yrange; i += 1) {
 						im1 = i - 1;
 						countRowIm1 = counts[im1];
@@ -4158,51 +4218,10 @@ This file is part of LifeViewer
 							for (j = xrange; j < this.ncols - xrange; j += 1) {
 								jpr = j + xrange;
 								jmr = j - xrange;
-								count = this.getCount2(ipr , j, countRowIpr)   - this.getCount2(im1 , jpr + 1, countRowIm1) - this.getCount2(im1 , jmr - 1, countRowIm1) + this.getCount2(imrm2 , j, countRowImrm2) +
+								rowCounts[j] = this.getCount2(ipr , j, countRowIpr)   - this.getCount2(im1 , jpr + 1, countRowIm1) - this.getCount2(im1 , jmr - 1, countRowIm1) + this.getCount2(imrm2 , j, countRowImrm2) +
 										this.getCount2(iprm1 , j, countRowIprm1) - this.getCount2(im1 , jpr, countRowIm1)     - this.getCount2(im1 , jmr, countRowIm1)     + this.getCount2(imrm1 , j, countRowImrm1);
-								jpmincol = j + leftX;
-								state = colourRow[jpmincol];
-								aliveIndex = 0;
-								if (state < aliveStart) {
-									if (birthList[count] === 255) {
-										// new cell is born
-										aliveIndex = 128;
-										births += 1;
-									}
-								} else {
-									// this cell is alive
-									if (survivalList[count] === 0) {
-										// cell dies
-										deaths += 1;
-									} else {
-										aliveIndex = 128;
-									}
-								}
-
-								// update the cell
-								state = colourLookup[state + aliveIndex];
-								colourRow[jpmincol] = state;
-								if (state > deadMin) {
-									if (jpmincol < minX) {
-										minX = jpmincol;
-									}
-									if (jpmincol > maxX) {
-										maxX = jpmincol;
-									}
-									rowAlive = true;
-									colourTileRow[jpmincol >> 8] |= (1 << (~(jpmincol >> 4) & 15));
-									if (state >= aliveStart) {
-										population += 1;
-										liveRowAlive = true;
-										if (jpmincol < minX1) {
-											minX1 = jpmincol;
-										}
-										if (jpmincol > maxX1) {
-											maxX1 = jpmincol;
-										}
-									}
-								}
 							}
+							this.updateRow2(ipminrow, rowCounts, -leftX, xrange + leftX, this.ncols - xrange - 1 + leftX, comboList);
 						}
 
 						if (rowAlive) {
@@ -4221,6 +4240,21 @@ This file is part of LifeViewer
 								maxY1 = ipminrow;
 							}
 						}
+					}
+
+					if (!useRandom) {
+						// add the statistics from updating rows of cells
+						population += this.rowPopulation;
+						births += this.rowBirths;
+						deaths += this.rowDeaths;
+						minX = Math.min(minX, this.rowMinX);
+						maxX = Math.max(maxX, this.rowMaxX);
+						minY = Math.min(minY, this.rowMinY);
+						maxY = Math.max(maxY, this.rowMaxY);
+						minX1 = Math.min(minX1, this.rowMinX1);
+						maxX1 = Math.max(maxX1, this.rowMaxX1);
+						minY1 = Math.min(minY1, this.rowMinY1);
+						maxY1 = Math.max(maxY1, this.rowMaxY1);
 					}
 				}
 
@@ -4709,31 +4743,33 @@ This file is part of LifeViewer
 		// weighted
 		if (this.weightedStates === null) {
 			// no weighted states
-			for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
-				countRow = counts[y];
-				x = leftX - xrange;
-				while (x <= rightX + xrange) {
-					if (this.isTriangular && (((x + y) & 1) !== 0)) {
-						l = -(xrange + xrange + 1);
-						k = this.weightedNeighbourhood.length + l;
-						l += l;
-					} else {
-						k = 0;
-						l = 0;
-					}
-					count = 0;
-					for (j = -yrange; j <= yrange; j += 1) {
-						colourRow = colourGrid[y + j];
-						for (i = -xrange; i <= xrange; i += 1) {
-							if (colourRow[x + i] === maxGenState) {
-								count += this.weightedNeighbourhood[k];
-							}
-							k += 1;
+			if (!this.countNeighbours4(this.manager.weightedHROT, leftX, bottomY, rightX, topY, xrange, yrange, maxGenState)) {
+				for (y = bottomY - yrange; y <= topY + yrange; y += 1) {
+					countRow = counts[y];
+					x = leftX - xrange;
+					while (x <= rightX + xrange) {
+						if (this.isTriangular && (((x + y) & 1) !== 0)) {
+							l = -(xrange + xrange + 1);
+							k = this.weightedNeighbourhood.length + l;
+							l += l;
+						} else {
+							k = 0;
+							l = 0;
 						}
-						k += l;
+						count = 0;
+						for (j = -yrange; j <= yrange; j += 1) {
+							colourRow = colourGrid[y + j];
+							for (i = -xrange; i <= xrange; i += 1) {
+								if (colourRow[x + i] === maxGenState) {
+									count += this.weightedNeighbourhood[k];
+								}
+								k += 1;
+							}
+							k += l;
+						}
+						countRow[x] = count;
+						x += 1;
 					}
-					countRow[x] = count;
-					x += 1;
 				}
 			}
 		} else {
@@ -5996,6 +6032,8 @@ This file is part of LifeViewer
 			/** @const {number} */ rxp1 = xrange + 1,
 			/** @const {number} */ ryp1 = yrange + 1,
 			/** @type {Array<Int32Array>} */ counts = this.counts,
+			/** @type {Int32Array} */ rowCounts = this.rowCounts,
+			/** @type {Uint8Array} */ comboList = useAlternate ? this.altComboList : this.comboList,
 			/** @const {number} */ type = this.type,
 			/** @type {number} */ count = 0,
 			/** @type {number} */ minX = this.engine.width,
@@ -6605,6 +6643,8 @@ This file is part of LifeViewer
 				births = this.sharedBuffer[9];
 				deaths = this.sharedBuffer[10];
 			} else {
+				this.resetRowStats();
+				this.createRowLookups(maxGenState, deadState, minDeadState);
 				for (y = bottomY + 1; y <= topY; y += 1) {
 					colourRow = colourGrid[y];
 					colourTileRow = colourTileHistoryGrid[y >> 4];
@@ -6697,63 +6737,12 @@ This file is part of LifeViewer
 					} else {
 						// deterministic version
 						for (x = leftX + 1; x <= rightX; x += 1) {
-							state = colourRow[x];
-							count = countRowYpr[xpr] +
-								countRowYmrp1[xmrp1] -
-								countRowYpr[xmrp1] -
-								countRowYmrp1[xpr];
-							if (state <= deadState) {
-								// this cell is dead
-								if (birthList[count] === 255) {
-									// new cell is born
-									state = maxGenState;
-									births += 1;
-								} else {
-									if (state > minDeadState) {
-										state -= 1;
-									}
-								}
-							} else if (state === maxGenState) {
-								// this cell is alive
-								if (survivalList[count] === 0) {
-									// cell decays by one state
-									state -= 1;
-									deaths += 1;
-								}
-							} else {
-								// this cell will eventually die
-								if (state > minDeadState) {
-									state -= 1;
-								}
-							}
-
-							// update the cell
-							colourRow[x] = state;
-							if (state > minDeadState) {
-								colourTileRow[x >> 8] |= (1 << (~(x >> 4) & 15));
-								if (x < minX) {
-									minX = x;
-								}
-								if (x > maxX) {
-									maxX = x;
-								}
-								rowAlive = true;
-								if (state === maxGenState) {
-									population += 1;
-								}
-								if (state > deadState) {
-									liveRowAlive = true;
-									if (x < minX1) {
-										minX1 = x;
-									}
-									if (x > maxX1) {
-										maxX1 = x;
-									}
-								}
-							}
-							xpr += 1;
-							xmrp1 += 1;
+							rowCounts[x] = countRowYpr[x + xrange] +
+								countRowYmrp1[x - rxp1] -
+								countRowYpr[x - rxp1] -
+								countRowYmrp1[x + xrange];
 						}
+						this.updateRowN(y, rowCounts, 0, leftX + 1, rightX, comboList, deadState, minDeadState);
 					}
 
 					if (rowAlive) {
@@ -6772,6 +6761,21 @@ This file is part of LifeViewer
 							maxY1 = y;
 						}
 					}
+				}
+
+				if (!useRandom) {
+					// add the statistics from updating rows of cells
+					population += this.rowPopulation;
+					births += this.rowBirths;
+					deaths += this.rowDeaths;
+					minX = Math.min(minX, this.rowMinX);
+					maxX = Math.max(maxX, this.rowMaxX);
+					minY = Math.min(minY, this.rowMinY);
+					maxY = Math.max(maxY, this.rowMaxY);
+					minX1 = Math.min(minX1, this.rowMinX1);
+					maxX1 = Math.max(maxX1, this.rowMaxX1);
+					minY1 = Math.min(minY1, this.rowMinY1);
+					maxY1 = Math.max(maxY1, this.rowMaxY1);
 				}
 			}
 
@@ -6890,6 +6894,8 @@ This file is part of LifeViewer
 					births = this.sharedBuffer[9];
 					deaths = this.sharedBuffer[10];
 				} else {
+					this.resetRowStats();
+					this.createRowLookups(maxGenState, deadState, minDeadState);
 					for (i = yrange; i < this.nrows - yrange; i += 1) {
 						im1 = i - 1;
 						countRowIm1 = counts[im1];
@@ -6989,59 +6995,10 @@ This file is part of LifeViewer
 							for (j = xrange; j < this.ncols - xrange; j += 1) {
 								jpr = j + xrange;
 								jmr = j - xrange;
-								count = this.getCount2(ipr , j, countRowIpr)   - this.getCount2(im1 , jpr + 1, countRowIm1) - this.getCount2(im1 , jmr - 1, countRowIm1) + this.getCount2(imrm2 , j, countRowImrm2) +
+								rowCounts[j] = this.getCount2(ipr , j, countRowIpr)   - this.getCount2(im1 , jpr + 1, countRowIm1) - this.getCount2(im1 , jmr - 1, countRowIm1) + this.getCount2(imrm2 , j, countRowImrm2) +
 										this.getCount2(iprm1 , j, countRowIprm1) - this.getCount2(im1 , jpr, countRowIm1)     - this.getCount2(im1 , jmr, countRowIm1)     + this.getCount2(imrm1 , j, countRowImrm1);
-								jpmincol = j + leftX;
-								state = colourRow[jpmincol];
-								if (state <= deadState) {
-									if (birthList[count] === 255) {
-										// new cell is born
-										state = maxGenState;
-										births += 1;
-									} else {
-										if (state > minDeadState) {
-											state -= 1;
-										}
-									}
-								} else if (state === maxGenState) {
-									// this cell is alive
-									if (survivalList[count] === 0) {
-										// cell decays by one state
-										state -= 1;
-										deaths += 1;
-									}
-								} else {
-									// this cell will eventually die
-									if (state > minDeadState) {
-										state -= 1;
-									}
-								}
-
-								// update the cell
-								colourRow[jpmincol] = state;
-								if (state > minDeadState) {
-									colourTileRow[jpmincol >> 8] |= (1 << (~(jpmincol >> 4) & 15));
-									if (jpmincol < minX) {
-										minX = jpmincol;
-									}
-									if (jpmincol > maxX) {
-										maxX = jpmincol;
-									}
-									rowAlive = true;
-									if (state === maxGenState) {
-										population += 1;
-									}
-									if (state > deadState) {
-										liveRowAlive = true;
-										if (jpmincol < minX1) {
-											minX1 = jpmincol;
-										}
-										if (jpmincol > maxX1) {
-											maxX1 = jpmincol;
-										}
-									}
-								}
 							}
+							this.updateRowN(ipminrow, rowCounts, -leftX, xrange + leftX, this.ncols - xrange - 1 + leftX, comboList, deadState, minDeadState);
 						}
 
 						if (rowAlive) {
@@ -7060,6 +7017,21 @@ This file is part of LifeViewer
 								maxY1 = ipminrow;
 							}
 						}
+					}
+
+					if (!useRandom) {
+						// add the statistics from updating rows of cells
+						population += this.rowPopulation;
+						births += this.rowBirths;
+						deaths += this.rowDeaths;
+						minX = Math.min(minX, this.rowMinX);
+						maxX = Math.max(maxX, this.rowMaxX);
+						minY = Math.min(minY, this.rowMinY);
+						maxY = Math.max(maxY, this.rowMaxY);
+						minX1 = Math.min(minX1, this.rowMinX1);
+						maxX1 = Math.max(maxX1, this.rowMaxX1);
+						minY1 = Math.min(minY1, this.rowMinY1);
+						maxY1 = Math.max(maxY1, this.rowMaxY1);
 					}
 				}
 
@@ -7213,7 +7185,7 @@ This file is part of LifeViewer
 		if (Controller.useWASM && this.engine.view.wasmEnabled) {
 			this.rangeVN = 0;
 		} else {
-			this.rangeVN = 6;
+			this.rangeVN = 10;
 		}
 
 		if (this.scount === 2) {

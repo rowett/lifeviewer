@@ -387,7 +387,8 @@ This file is part of LifeViewer
 		// save the colour if it is valid
 		if (!badColour) {
 			// see if the slot is available
-			if ((view.customThemeValue[customThemeElement] !== -1) && (customThemeElement !== ViewConstants.customThemeLabel) && (customThemeElement !== ViewConstants.customThemeArrow) && (customThemeElement !== ViewConstants.customThemePoly)) {
+			if ((view.customThemeValue[customThemeElement] !== -1) && (customThemeElement !== ViewConstants.customThemeLabel) && (customThemeElement !== ViewConstants.customThemeArrow) && (customThemeElement !== ViewConstants.customThemePoly) &&
+				(customThemeElement !== ViewConstants.customThemeLabelShadow) && (customThemeElement !== ViewConstants.customThemeArrowShadow) && (customThemeElement !== ViewConstants.customThemePolyShadow)) {
 				scriptErrors[scriptErrors.length] = [whichColour + " " + elementName + " " + redValue + " " + greenValue + " " + blueValue, "overwrites " + (view.customThemeValue[customThemeElement] >> 16) + " " + ((view.customThemeValue[customThemeElement] >> 8) & 255) + " " + (view.customThemeValue[customThemeElement] & 255)];
 			}
 
@@ -443,14 +444,29 @@ This file is part of LifeViewer
 				view.customLabelColour = "rgb(" + redValue + "," + greenValue + "," + blueValue + ")";
 				break;
 
+			case ViewConstants.customThemeLabelShadow:
+				// save for label shadow
+				view.customLabelShadowColour = "rgb(" + redValue + "," + greenValue + "," + blueValue + ")";
+				break;
+
 			case ViewConstants.customThemeArrow:
 				// save for arrow
 				view.customArrowColour = "rgb(" + redValue + "," + greenValue + "," + blueValue + ")";
 				break;
 
+			case ViewConstants.customThemeArrowShadow:
+				// save for arrow shadow
+				view.customArrowShadowColour = "rgb(" + redValue + "," + greenValue + "," + blueValue + ")";
+				break;
+
 			case ViewConstants.customThemePoly:
 				// save for polygon
 				view.customPolygonColour = "rgb(" + redValue + "," + greenValue + "," + blueValue + ")";
+				break;
+
+			case ViewConstants.customThemePolyShadow:
+				// save for polygon shadow
+				view.customPolygonShadowColour = "rgb(" + redValue + "," + greenValue + "," + blueValue + ")";
 				break;
 
 			case ViewConstants.customThemeBoundary:
@@ -2140,6 +2156,7 @@ This file is part of LifeViewer
 								currentPolygon = view.waypointManager.createPolygon(coords, (nextToken === Keywords.polyFillWord), z, currentPolygonMinZ, currentPolygonMaxZ, view.customPolygonColour, currentPolygonAlpha,
 									currentPolygonSize, currentPolygonT1, currentPolygonT2, currentPolygonTFade, currentPolygonAngle, currentPolygonAngleFixed,
 									currentPolygonPositionFixed, currentPolygonVDistance, currentPolygonDX, currentPolygonDY, currentPolygonShadow);
+								currentPolygon.shadowColour = view.customPolygonShadowColour;
 								view.waypointManager.addPolygon(currentPolygon);
 							}
 
@@ -2449,6 +2466,7 @@ This file is part of LifeViewer
 																	currentArrow = view.waypointManager.createArrow(x, y, x2, y2, z, currentArrowMinZ, currentArrowMaxZ, view.customArrowColour, currentArrowAlpha, currentArrowSize,
 																	currentArrowHeadMultiple, currentArrowT1, currentArrowT2, currentArrowTFade, currentArrowAngle, currentArrowAngleFixed,
 																	currentArrowPositionFixed, currentArrowVDistance, currentArrowDX, currentArrowDY, currentArrowShadow);
+																	currentArrow.shadowColour = view.customArrowShadowColour;
 																	view.waypointManager.addArrow(currentArrow);
 																	itemValid = true;
 																}
@@ -3009,6 +3027,7 @@ This file is part of LifeViewer
 														currentLabel = view.waypointManager.createLabel(x, y, z, currentLabelMinZ, currentLabelMaxZ, view.customLabelColour, currentLabelAlpha, currentLabelSize, currentLabelSizeFixed,
 															currentLabelT1, currentLabelT2, currentLabelTFade, currentLabelAngle, currentLabelAngleFixed, currentLabelPositionFixed,
 															currentLabelVDistance, currentLabelDX, currentLabelDY, currentLabelShadow, currentLabelJustification);
+														currentLabel.shadowColour = view.customLabelShadowColour;
 														readingLabel = true;
 														itemValid = true;
 													} else {
@@ -3964,14 +3983,29 @@ This file is part of LifeViewer
 									this.readCustomThemeElement(view, scriptReader, scriptErrors, ViewConstants.customThemeLabel, whichColour);
 									break;
 
+								// label shadow
+								case Keywords.labelShadowWord:
+									this.readCustomThemeElement(view, scriptReader, scriptErrors, ViewConstants.customThemeLabelShadow, whichColour);
+									break;
+
 								// arrow
 								case Keywords.arrowWord:
 									this.readCustomThemeElement(view, scriptReader, scriptErrors, ViewConstants.customThemeArrow, whichColour);
 									break;
 
+								// arrow shadow
+								case Keywords.arrowShadowWord:
+									this.readCustomThemeElement(view, scriptReader, scriptErrors, ViewConstants.customThemeArrowShadow, whichColour);
+									break;
+
 								// polygon
 								case Keywords.polyWord:
 									this.readCustomThemeElement(view, scriptReader, scriptErrors, ViewConstants.customThemePoly, whichColour);
+									break;
+
+								// polygon shadow
+								case Keywords.polyShadowWord:
+									this.readCustomThemeElement(view, scriptReader, scriptErrors, ViewConstants.customThemePolyShadow, whichColour);
 									break;
 
 								// boundary

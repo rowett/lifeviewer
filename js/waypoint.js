@@ -410,6 +410,9 @@ This file is part of LifeViewer
 		// shadow on/off
 		/** @type {boolean} */ this.shadow = shadow;
 
+		// shadow colour
+		/** @type {string} */ this.shadowColour = ViewConstants.polyShadowColour;
+
 		// coordinates
 		/** @type {Array<number>} */ this.coords = coords;
 
@@ -474,6 +477,9 @@ This file is part of LifeViewer
 			/** @type {number} */ alpha, /** @type {number} */ size, /** @type {number} */ headMultiple, /** @type {number} */ t1, /** @type {number} */ t2, /** @type {number} */ tFade, /** @type {number} */ angle, /** @type {boolean} */ angleLocked, /** @type {boolean} */ positionLocked, /** @type {number} */ tDistance, /** @type {number} */ dx, /** @type {number} */ dy, /** @type {boolean} */ shadow) {
 		// shadow on/off
 		/** @type {boolean} */ this.shadow = shadow;
+
+		// shadow colour
+		/** @type {string} */ this.shadowColour = ViewConstants.arrowShadowColour;
 
 		// x1 position
 		/** @type {number} */ this.x1 = x1;
@@ -548,6 +554,9 @@ This file is part of LifeViewer
 			/** @type {number} */ size, /** @type {boolean} */ sizeLocked, /** @type {number} */ t1, /** @type {number} */ t2, /** @type {number} */ tFade, /** @type {number} */ angle, /** @type {boolean} */ angleLocked, /** @type {boolean} */ positionLocked, /** @type {number} */ tDistance, /** @type {number} */ dx, /** @type {number} */ dy, /** @type {boolean} */ shadow, /** @type {number} */ justification) {
 		// shadow on/off
 		/** @type {boolean} */ this.shadow = shadow;
+
+		// shadow colour
+		/** @type {string} */ this.shadowColour = ViewConstants.labelShadowColour;
 
 		// message
 		/** @type {string} */ this.message = "";
@@ -1584,11 +1593,6 @@ This file is part of LifeViewer
 			xOff += yOff / 2;
 		}
 
-		// use the shadow colour if drawing shadows
-		if (drawingShadows) {
-			context.strokeStyle = ViewConstants.arrowShadowColour;
-		}
-
 		// draw each arrow
 		for (i = 0; i < this.arrowList.length; i += 1) {
 			// get the next arrow
@@ -1607,7 +1611,13 @@ This file is part of LifeViewer
 			}
 
 			// skip if drawing shadows layer and this arrow has no shadow
-			if (drawingShadows && !current.shadow) continue;
+			if (drawingShadows) {
+				if (!current.shadow) continue;
+
+				// use the shadow colour
+				context.strokeStyle = current.shadowColour;
+				context.fillStyle = current.shadowColour;
+			}
 
 			// check if the arrow has a defined generation range
 			inrange = true;
@@ -1758,7 +1768,7 @@ This file is part of LifeViewer
 						// check for tilt
 						if (tilt !== 0) {
 							this.startTilt(context);
-							context.fillStyle = drawingShadows ? ViewConstants.arrowShadowColour : current.colour;
+							context.fillStyle = drawingShadows ? current.shadowColour : current.colour;
 							this.tiltLines(context, this.placeCoords([0, 0, cx2, cy2], x, y, theta, shadowOffset), currentSize);
 							if (headSize > 0) {
 								this.tiltLines(context, this.placeCoords([cx2 + headSize * xLeft, cy2 + headSize * yLeft, cx2, cy2,
@@ -1859,12 +1869,6 @@ This file is part of LifeViewer
 			/** @type {number} */ coord = 0,
 			/** @type {number} */ floatCounter = view.fixedPointCounter / view.refreshRate;
 
-		// use the shadow colour if drawing shadows
-		if (drawingShadows) {
-			context.strokeStyle = ViewConstants.polyShadowColour;
-			context.fillStyle = ViewConstants.polyShadowColour;
-		}
-
 		// adjust for hex
 		if (engine.isHex) {
 			xOff += yOff / 2;
@@ -1884,7 +1888,13 @@ This file is part of LifeViewer
 			length = coords.length;
 
 			// skip if drawing shadows layer and this arrow has no shadow
-			if (drawingShadows && !current.shadow) continue;
+			if (drawingShadows) {
+				if (!current.shadow) continue;
+
+				// use the shadow colour
+				context.strokeStyle = current.shadowColour;
+				context.fillStyle = current.shadowColour;
+			}
 
 			// check if the polygon has a defined generation range
 			inrange = true;
@@ -2029,7 +2039,7 @@ This file is part of LifeViewer
 
 							// draw the polygon
 							this.startTilt(context);
-							context.fillStyle = drawingShadows ? ViewConstants.polyShadowColour : current.colour;
+							context.fillStyle = drawingShadows ? current.shadowColour : current.colour;
 							if (current.isFilled) {
 								this.tiltPath(context, points);
 							} else {
@@ -2129,7 +2139,6 @@ This file is part of LifeViewer
 			/** @type {number} */ cx = 0,
 			/** @type {number} */ cy = 0,
 			/** @type {number} */ currentSize = 0,
-			/** @type {string} */ shadowColour = ViewConstants.labelShadowColour,
 			/** @type {string} */ fontEnd = "px " + ViewConstants.labelFontFamily,
 			/** @type {number} */ linearZoom = 1,
 			/** @type {number} */ alphaValue = 1,
@@ -2448,7 +2457,7 @@ This file is part of LifeViewer
 
 								// draw shadow
 								if (current.shadow) {
-									context.fillStyle = shadowColour;
+									context.fillStyle = current.shadowColour;
 									this.drawLabelText(context, line, -xPos + shadowOffset, lineY + shadowOffset, x, y, theta);
 								}
 
@@ -2468,7 +2477,7 @@ This file is part of LifeViewer
 
 							// draw shadow
 							if (current.shadow) {
-								context.fillStyle = shadowColour;
+								context.fillStyle = current.shadowColour;
 								this.drawLabelText(context, message, -xPos + shadowOffset, lineY + shadowOffset, x, y, theta);
 							}
 
@@ -2513,7 +2522,7 @@ This file is part of LifeViewer
 
 								// draw shadow
 								if (current.shadow) {
-									context.fillStyle = shadowColour;
+									context.fillStyle = current.shadowColour;
 									if (currentAlign === ViewConstants.labelLeft) {
 										this.drawLabelText(context, line, -maxXPos + shadowOffset, lineY + shadowOffset, x, y, theta);
 									} else {
@@ -2542,7 +2551,7 @@ This file is part of LifeViewer
 
 							// draw shadow
 							if (current.shadow) {
-								context.fillStyle = shadowColour;
+								context.fillStyle = current.shadowColour;
 								if (currentAlign === ViewConstants.labelLeft) {
 									this.drawLabelText(context, message, -maxXPos + shadowOffset, lineY + shadowOffset, x, y, theta);
 								} else {

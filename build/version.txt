@@ -1,3 +1,15 @@
+Build 1408
+- added [[ COLOR ARROWSHADOW ]], [[ COLOR LABELSHADOW ]] and [[ COLOR POLYSHADOW ]] script commands
+- improved performance of drawing the grid, particularly when zoomed out, when zoomed in and for [R]History patterns
+- improved performance of drawing grid lines and layers
+- improved performance of HROT rules, particularly Moore, weighted and von Neumann range 7 to 10
+- improved performance of [R]Super, [R]Investigator and RuleLoader rules for patterns with empty space
+- fixed the edge of the maximum size grid being half a cell out above the grid on hexagonal grids
+- hexagonal and triangular cells are now the same shape whether they are alive or dead
+- fixed horizontal lines moving up the display on hexagonal grids with many cells
+- fixed the shape of hexagonal cells being different on some rows
+- removed touch information from Extended Timing
+
 Build 1407
 - Identify now displays Direction for hexagonal and triangular spaceships
 - improved performance of drawing hexagonal and triangular cells, selections and pastes
