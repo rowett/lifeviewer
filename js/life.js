@@ -55,11 +55,8 @@ This file is part of LifeViewer
 		/** @const {number} */ mode2History : 2,
 		/** @const {number} */ modeAny : 3,
 
-		// cell period table State 6 label for [R]History and [R]Super
-		/** @const {string} */ state6Label : "Off DF",
-
-		// cell period table State 3 label for [R]Extended
-		/** @const {string} */ state3Label : "Off DF",
+		// cell map label for [R]History and [R]Super state 6 cells and [R]Investigator cells other than on or off
+		/** @const {string} */ specialLabel : "Special",
 
 		// number of snowflakes
 		/** @const {number} */ flakes : 50000,
@@ -154,6 +151,9 @@ This file is part of LifeViewer
 										"p2 killer on", "p2 killer off", "egg on", "egg off", "p2 on",
 										"p2 off", "p2 egg on", "p2 egg off", "inverter", "catalyst",
 										"catalyst killer", "on births", "off births", "on p2 births", "off p2 births"],
+
+		// [R]Investigator states that turn on or off every generation
+		/** @const {Array<number>} */ p2Extended : [0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1],
 
 		// [R]Super state colours
 		/** @const {Array<Array<number>>} */ coloursSuper : [[0, 0, 0], [0, 255, 0], [0, 0, 160], [255, 216, 255], [255, 0, 0], [255, 255, 0],
@@ -256,6 +256,9 @@ This file is part of LifeViewer
 
 		// triangle line width (and how much wider to draw filled triangles to hide any gaps between them)
 		/** @const {number} */ triangleLineWidth : 1.6,
+
+		// vertical distance (in rows) from the middle of a hexagon to the ends of its sides
+		/** @const {number} */ hexShoulder : 1 / 3,
 
 		// adjustment (in cells) so rounding does not move the edge of a cell to the next pixel
 		/** @const {number} */ cellEdgeAdjust : 1e-7,
@@ -566,6 +569,9 @@ This file is part of LifeViewer
 		/** @type {number} */ this.cellPeriodCellSize = 8;
 		/** @type {number} */ this.cellBorderSize = 1;
 		/** @type {number} */ this.cellPeriodState6 = 0;
+
+		// number of special cells that turn on or off every generation
+		/** @type {number} */ this.numSpecialP2 = 0;
 
 		// canvas for cell frequency map
 		/** @type {HTMLCanvasElement} */ this.cellFrequencyCanvas = /** @type {!HTMLCanvasElement} */ (document.createElement("canvas"));
@@ -916,6 +922,14 @@ This file is part of LifeViewer
 
 		// whether the palette has a fixed colour for each state (for none rules and patterns with errors)
 		/** @type {boolean} */ this.fixedStateColours = false;
+
+		// states of the cells in the visible area used to draw runs of hexagons, and the size and position of the area
+		/** @type {Uint16Array} */ this.hexRunStates = new Uint16Array(0);
+		/** @type {number} */ this.hexRunRows = 0;
+		/** @type {number} */ this.hexRunCols = 0;
+		/** @type {number} */ this.hexRunFirstRow = 0;
+		/** @type {number} */ this.hexRunX = 0;
+		/** @type {number} */ this.hexRunY = 0;
 
 		// whether rule is Margolus
 		/** @type {boolean} */ this.isMargolus = false;
@@ -4591,7 +4605,7 @@ This file is part of LifeViewer
 			/** @type {number} */ hue = 0,
 			/** @type {Array} */ periodCols = [],
 			/** @type {Object} */ index = {},
-			/** @type {Uint32Array} */ sortedCounts = new Uint32Array(cellCounts),
+			/** @type {Uint32Array} */ sortedCounts = cellCounts.filter((/** @type {number} */ value, /** @type {number} */ item) => this.cellPeriod[item] !== -1),
 			/** @type {Array<number>} */ uniqueCounts = [],
 			/** @type {number} */ zeroCount = 0,
 			/** @type {Int32Array} */ rows = null,
@@ -4616,7 +4630,10 @@ This file is part of LifeViewer
 			y = x;
 		}
 
-		uniqueCounts[uniqueCounts.length] = y;
+		// (there are no counts if every cell is special)
+		if (sortedCounts.length > 0) {
+			uniqueCounts[uniqueCounts.length] = y;
+		}
 
 		// hex maps are a different shape to the box so count the cells in the map that were never alive
 		if (this.isHex) {
@@ -4624,7 +4641,7 @@ This file is part of LifeViewer
 				zeroCount += rows[(y << 1) + 1] - rows[y << 1] - 1;
 			}
 			for (i = 0; i < cellCounts.length; i += 1) {
-				if (cellCounts[i] !== 0) {
+				if (cellCounts[i] !== 0 || this.cellPeriod[i] === -1) {
 					zeroCount -= 1;
 				}
 			}
@@ -4674,7 +4691,9 @@ This file is part of LifeViewer
 
 		// create the cell counts counts data
 		for (i = 0; i < cellCounts.length; i += 1) {
-			this.uniqueCellCountsCounts[index[cellCounts[i]]] += 1;
+			if (this.cellPeriod[i] !== -1) {
+				this.uniqueCellCountsCounts[index[cellCounts[i]]] += 1;
+			}
 		}
 		if (zeroCount > 0) {
 			this.uniqueCellCountsCounts[0] = zeroCount;
@@ -5181,13 +5200,11 @@ This file is part of LifeViewer
 		ctx.font = ((11 * displayScale) | 0) + "px Arial";
 
 		// set the box width to the highest value or the State 6 label
-		maxLabelWidth = ctx.measureText(this.cellTableRows[0][0] + " ").width;
+		if (this.cellTableRows.length > 0) {
+			maxLabelWidth = ctx.measureText(this.cellTableRows[0][0] + " ").width;
+		}
 		if (this.cellPeriodState6) {
-			if (this.isExtended) {
-				y = ctx.measureText(LifeConstants.state3Label + " ").width;
-			} else {
-				y = ctx.measureText(LifeConstants.state6Label + " ").width;
-			}
+			y = ctx.measureText(LifeConstants.specialLabel + " ").width;
 			if (y > maxLabelWidth) {
 				maxLabelWidth = y;
 			}
@@ -5243,17 +5260,10 @@ This file is part of LifeViewer
 			ctx.fillRect(leftX - legendWidth, bottomY + y, boxSize, boxSize);
 
 			// draw period
-			if (this.isExtended) {
-				ctx.fillStyle = bgCol;
-				ctx.fillText(LifeConstants.state3Label, leftX - legendWidth + colSize + 2, bottomY + y + 2 + (7 * displayScale));
-				ctx.fillStyle = fgCol;
-				ctx.fillText(LifeConstants.state3Label, leftX - legendWidth + colSize, bottomY + y + (7 * displayScale));
-			} else {
-				ctx.fillStyle = bgCol;
-				ctx.fillText(LifeConstants.state6Label, leftX - legendWidth + colSize + 2, bottomY + y + 2 + (7 * displayScale));
-				ctx.fillStyle = fgCol;
-				ctx.fillText(LifeConstants.state6Label, leftX - legendWidth + colSize, bottomY + y + (7 * displayScale));
-			}
+			ctx.fillStyle = bgCol;
+			ctx.fillText(LifeConstants.specialLabel, leftX - legendWidth + colSize + 2, bottomY + y + 2 + (7 * displayScale));
+			ctx.fillStyle = fgCol;
+			ctx.fillText(LifeConstants.specialLabel, leftX - legendWidth + colSize, bottomY + y + (7 * displayScale));
 
 			y += rowSize;
 			itemNum += 1;
@@ -6471,8 +6481,8 @@ This file is part of LifeViewer
 		}
 	};
 
-	// add Extended state 3 cells to cell map
-	Life.prototype.addExtendedState3ToCellMap = function(/** @type {BoundingBox} */ box, /** @type {Int32Array} */ cellPeriod, /** @type {Array<Uint8Array>} */ grid) {
+	// add special Investigator cells (any state other than on or off) to cell map
+	Life.prototype.addExtendedStatesToCellMap = function(/** @type {BoundingBox} */ box, /** @type {Int32Array} */ cellPeriod, /** @type {Array<Uint8Array>} */ grid) {
 		var	/** @type {number} */ leftX = box.leftX,
 			/** @type {number} */ bottomY = box.bottomY,
 			/** @type {number} */ rightX = box.rightX,
@@ -6487,9 +6497,12 @@ This file is part of LifeViewer
 			gridRow = grid[y];
 			row = (y - bottomY) * (rightX - leftX + 1);
 			for (x = leftX; x <= rightX; x += 1) {
-				if (gridRow[x] === 3) {
+				if (gridRow[x] > 1) {
 					cellPeriod[row + x - leftX] = -1;
 					this.cellPeriodState6 += 1;
+					if (LifeConstants.p2Extended[gridRow[x]] === 1) {
+						this.numSpecialP2 += 1;
+					}
 				}
 			}
 		}
@@ -7091,7 +7104,6 @@ This file is part of LifeViewer
 					// skip empty blocks of cells
 					if (cellCounts[row + cx]) {
 						cellPeriod[row + cx] = period;
-						popTotal += 1;
 					}
 				}
 			}
@@ -7107,22 +7119,10 @@ This file is part of LifeViewer
 			//console.log("calculated cell factors in " + (t / 1000).toFixed(1) + " seconds");
 			t = performance.now();
 
-			// count up the subperiod populations
-			for (cy = 0; cy < boxHeight; cy += 1) {
-				row = cy * boxWidth;
-				for (cx = 0; cx < boxWidth; cx += 1) {
-					p = cellPeriod[row + cx];
-					if (p) {
-						popSubPeriod[p] += 1;
-					}
-				}
-			}
-			t = performance.now() - t;
-			//console.log("subperiod count", t.toFixed(2) + "ms");
-
-			// for [R]History and [R]Super add state 6 cells to map and for [R]Extended add state 3 cells
+			// mark special cells so they are not counted: for [R]History and [R]Super state 6 and for [R]Investigator any state other than on or off
 			if (isOscillator) {
 				this.cellPeriodState6 = 0;
+				this.numSpecialP2 = 0;
 
 				if (this.isLifeHistory) {
 					this.addHistoryState6ToCellMap(extent, cellPeriod, this.overlayGrid);
@@ -7133,12 +7133,26 @@ This file is part of LifeViewer
 				}
 
 				if (this.isExtended) {
-					this.addExtendedState3ToCellMap(extent, cellPeriod, colourGrid);
+					this.addExtendedStatesToCellMap(extent, cellPeriod, colourGrid);
 				}
 			}
 
+			// count up the subperiod populations
+			for (cy = 0; cy < boxHeight; cy += 1) {
+				row = cy * boxWidth;
+				for (cx = 0; cx < boxWidth; cx += 1) {
+					p = cellPeriod[row + cx];
+					if (p > 0) {
+						popSubPeriod[p] += 1;
+						popTotal += 1;
+					}
+				}
+			}
+			t = performance.now() - t;
+			//console.log("subperiod count", t.toFixed(2) + "ms");
+
 			// display integer strict volatility without decimal places
-			p = popSubPeriod[period] / popTotal;
+			p = (popTotal > 0) ? popSubPeriod[period] / popTotal : 0;
 			this.strictVol = this.toPlaces(p, 2);
 			this.popSubPeriod = popSubPeriod;
 			this.popTotal = popTotal;
@@ -7617,17 +7631,20 @@ This file is part of LifeViewer
 				}
 			}
 
-			volatility = this.toPlaces(rotor / (rotor + stator), 2);
+			volatility = this.toPlaces(rotor / Math.max(1, rotor + stator), 2);
 			strict = this.strictVol;
 			this.popRotor = rotor;
 		}
 
-		// temperature
+		// temperature (special cells are not included in the rotor or stator)
 		if (type === "Oscillator") {
+			if (this.popSubPeriod) {
+				avgHeat -= this.numSpecialP2;
+			}
 			if (rotor === 0) {
-				tempResult = this.toPlaces(avgHeat / (rotor + stator), 2) + " | " + this.toPlaces(0, 2);
+				tempResult = this.toPlaces(avgHeat / Math.max(1, rotor + stator), 2) + " | " + this.toPlaces(0, 2);
 			} else {
-				tempResult = this.toPlaces(avgHeat / (rotor + stator), 2) + " | " + this.toPlaces(avgHeat / rotor, 2);
+				tempResult = this.toPlaces(avgHeat / Math.max(1, rotor + stator), 2) + " | " + this.toPlaces(avgHeat / rotor, 2);
 			}
 		}
 
@@ -7928,6 +7945,7 @@ This file is part of LifeViewer
 
 	// add a run of triangles on the same row to the current path
 	// aligned is whether cells are being drawn without borders or grid lines
+	// (the path is only filled so do not close it since that is many times slower)
 	Life.prototype.addTriangleRun = function(/** @type {number} */ firstX, /** @type {number} */ lastX, /** @type {number} */ cellY, /** @type {boolean} */ aligned) {
 		var	/** @type {CanvasRenderingContext2D} */ context = this.context,
 			/** @const {number} */ xZoom = this.zoom * this.originZ,
@@ -7980,7 +7998,6 @@ This file is part of LifeViewer
 			context.lineTo(rightBottom | 0, bottomY);
 			context.lineTo(leftBottom | 0, bottomY);
 		}
-		context.closePath();
 	};
 
 	// draw triangle selection
@@ -8572,6 +8589,242 @@ This file is part of LifeViewer
 		}
 	};
 
+	// setup the visible area used to draw runs of hexagons
+	Life.prototype.startHexRuns = function() {
+		var	/** @const {number} */ xZoom = this.zoom * this.originZ,
+			/** @const {number} */ yZoom = this.getYZoom(this.zoom) * this.originZ,
+			/** @const {number} */ yOff = 0.5 - this.yOff - this.originY,
+			/** @type {number} */ size = 0;
+
+		// position of the middle of cell 0,0 (the rows slope so each starts half a cell to the left of the one above)
+		this.hexRunY = yOff * yZoom + this.displayHeight / 2;
+		this.hexRunX = (ViewConstants.hexOffsetX - this.xOff - this.originX - (this.height >> 2) + 0.5 + (this.height / 2 - this.yOff - this.originY) / 2 - (yOff + LifeConstants.hexShoulder) / 2) * xZoom + this.displayWidth / 2;
+
+		// find the visible rows and columns with a border so there are always neighbours to check
+		this.hexRunFirstRow = Math.floor(-this.hexRunY / yZoom) - 2;
+		this.hexRunRows = Math.ceil(this.displayHeight / yZoom) + 5;
+		this.hexRunCols = Math.ceil(this.displayWidth / xZoom) + 5;
+		size = this.hexRunRows * this.hexRunCols;
+		if (this.hexRunStates.length < size) {
+			this.hexRunStates = /** @type {!Uint16Array} */ (this.allocator.allocate(Type.Uint16, size, "Life.hexRunStates", false));
+		}
+		this.hexRunStates.fill(0);
+	};
+
+	// get the first visible column on a row
+	/** @returns {number} */
+	Life.prototype.hexRunFirstCol = function(/** @type {number} */ y) {
+		return Math.floor(y / 2 - this.hexRunX / (this.zoom * this.originZ)) - 2;
+	};
+
+	// add a run of hexagons in the same state to the current path
+	// (row, first and last are positions in the visible area)
+	// (the path is only filled so do not close it since that is many times slower)
+	Life.prototype.addHexRun = function(/** @type {number} */ row, /** @type {number} */ first, /** @type {number} */ last) {
+		var	/** @type {CanvasRenderingContext2D} */ context = this.context,
+			/** @const {Uint16Array} */ states = this.hexRunStates,
+			/** @const {number} */ cols = this.hexRunCols,
+			/** @const {number} */ xZoom = this.zoom * this.originZ,
+			/** @const {number} */ yZoom = this.getYZoom(this.zoom) * this.originZ,
+			/** @const {number} */ y = row + this.hexRunFirstRow,
+			/** @const {number} */ firstCol = this.hexRunFirstCol(y),
+			/** @const {number} */ state = states[row * cols + first],
+
+			// position of the left neighbour of the first column on the rows above and below
+			/** @const {number} */ above = (row - 1) * cols + firstCol - 1 - this.hexRunFirstCol(y - 1),
+			/** @const {number} */ below = (row + 1) * cols + firstCol - this.hexRunFirstCol(y + 1),
+
+			// half the vertical size of a one pixel wide sloping line (make hexagons slightly taller to hide any gaps)
+			/** @const {number} */ overlap = 1 / ViewConstants.sqrt3,
+
+			// the top and bottom points are level with the sides of the cells on the rows above and below (allowing for rounding in the coordinates)
+			/** @const {number} */ middleY = y * yZoom + this.hexRunY + 0.02,
+			/** @const {number} */ topY = ((middleY - (1 - LifeConstants.hexShoulder) * yZoom) | 0) + 0.5 - overlap,
+			/** @const {number} */ upperY = ((middleY - LifeConstants.hexShoulder * yZoom) | 0) + 0.5 - overlap,
+			/** @const {number} */ lowerY = ((middleY + LifeConstants.hexShoulder * yZoom) | 0) + 0.5 + overlap,
+			/** @const {number} */ bottomY = ((middleY + (1 - LifeConstants.hexShoulder) * yZoom) | 0) + 0.5 + overlap,
+
+			// left of the first column (starting on the same pixels as rectangular cells, allowing for rounding in the coordinates)
+			/** @const {number} */ leftX = (firstCol - 0.5 - y / 2) * xZoom + this.hexRunX - 0.02,
+			/** @type {boolean} */ flat = false,
+			/** @type {number} */ x = 0;
+
+		// draw the top from left to right
+		context.moveTo(Math.ceil(first * xZoom + leftX), upperY);
+		for (x = first; x <= last; x += 1) {
+			if (states[above + x] === state && states[above + x + 1] === state) {
+				// the cells above are the same so there is no need to draw the point
+				if (!flat) {
+					context.lineTo(Math.ceil(x * xZoom + leftX), topY);
+					flat = true;
+				}
+			} else {
+				if (flat) {
+					context.lineTo(Math.ceil(x * xZoom + leftX), topY);
+					context.lineTo(Math.ceil(x * xZoom + leftX), upperY);
+					flat = false;
+				}
+				context.lineTo(Math.ceil((x + 0.5) * xZoom + leftX), topY);
+				context.lineTo(Math.ceil((x + 1) * xZoom + leftX), upperY);
+			}
+		}
+		if (flat) {
+			context.lineTo(Math.ceil((last + 1) * xZoom + leftX), topY);
+			flat = false;
+		}
+
+		// draw the bottom from right to left
+		context.lineTo(Math.ceil((last + 1) * xZoom + leftX), lowerY);
+		for (x = last; x >= first; x -= 1) {
+			if (states[below + x] === state && states[below + x + 1] === state) {
+				if (!flat) {
+					context.lineTo(Math.ceil((x + 1) * xZoom + leftX), bottomY);
+					flat = true;
+				}
+			} else {
+				if (flat) {
+					context.lineTo(Math.ceil((x + 1) * xZoom + leftX), bottomY);
+					context.lineTo(Math.ceil((x + 1) * xZoom + leftX), lowerY);
+					flat = false;
+				}
+				context.lineTo(Math.ceil((x + 0.5) * xZoom + leftX), bottomY);
+				context.lineTo(Math.ceil(x * xZoom + leftX), lowerY);
+			}
+		}
+		if (flat) {
+			context.lineTo(Math.ceil(first * xZoom + leftX), bottomY);
+		}
+	};
+
+	// draw a batch of runs of hexagons
+	Life.prototype.drawHexRunBatch = function(/** @type {number} */ numRuns) {
+		var	/** @type {CanvasRenderingContext2D} */ context = this.context,
+			/** @type {Float32Array} */ coords = this.coords,
+			/** @type {Uint32Array} */ colours = this.cellColours,
+			/** @const {number} */ mask = (1 << LifeConstants.coordBufferBits) - 1,
+
+			// when stars are on cells in the background colour are not filled so the stars show, as for square cells
+			/** @const {boolean} */ seeThrough = this.view.starsOn,
+			/** @type {boolean} */ visible = false,
+			/** @type {number} */ lastState = -1,
+			/** @type {number} */ state = 0,
+			/** @type {number} */ coord = 0,
+			/** @type {number} */ i = 0;
+
+		// sort by colour (check for sort function since IE doesn't have it)
+		if (colours.sort) {
+			// ensure unused buffer is at end
+			colours.fill((LifeConstants.coordBufferSize << LifeConstants.coordBufferBits) + 256, numRuns);
+			colours.sort();
+		}
+
+		for (i = 0; i < numRuns; i += 1) {
+			coord = colours[i] & mask;
+			state = colours[i] >> LifeConstants.coordBufferBits;
+			if (state !== lastState) {
+				if (visible) {
+					context.fill();
+				}
+				context.beginPath();
+				lastState = state;
+				context.fillStyle = this.cellColourStrings[state];
+				visible = !(seeThrough && this.isBackgroundString(this.cellColourStrings[state]));
+			}
+			if (visible) {
+				this.addHexRun(coords[coord], coords[coord + 1], coords[coord + 2]);
+			}
+		}
+		if (visible) {
+			context.fill();
+		}
+	};
+
+	// draw every run of hexagons in the visible area
+	Life.prototype.drawHexRuns = function(/** @type {boolean} */ drawingSelection) {
+		var	/** @const {Uint16Array} */ states = this.hexRunStates,
+			/** @const {number} */ cols = this.hexRunCols,
+			/** @type {Float32Array} */ coords = this.coords,
+			/** @type {Uint32Array} */ colours = this.cellColours,
+			/** @type {number} */ row = 0,
+			/** @type {number} */ base = 0,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ first = 0,
+			/** @type {number} */ state = 0,
+			/** @type {number} */ j = 0;
+
+		// selections are one path so there are no gaps since the colour is translucent
+		if (drawingSelection) {
+			this.context.beginPath();
+		}
+		for (row = 1; row < this.hexRunRows - 1; row += 1) {
+			base = row * cols;
+			x = 1;
+			while (x < cols - 1) {
+				// find the next run
+				first = x;
+				state = states[base + x];
+				x += 1;
+				while (x < cols - 1 && states[base + x] === state) {
+					x += 1;
+				}
+				if (state > 0) {
+					if (drawingSelection) {
+						this.addHexRun(row, first, x - 1);
+					} else {
+						// encode the run index into the colour state so it can be sorted later
+						colours[j] = (state << LifeConstants.coordBufferBits) + j * 3;
+						coords[j * 3] = row;
+						coords[j * 3 + 1] = first;
+						coords[j * 3 + 2] = x - 1;
+						j += 1;
+						if (j === LifeConstants.coordBufferSize) {
+							this.drawHexRunBatch(j);
+							j = 0;
+						}
+					}
+				}
+			}
+		}
+		if (drawingSelection) {
+			this.context.fill();
+		} else if (j > 0) {
+			this.drawHexRunBatch(j);
+		}
+	};
+
+	// draw a hexagonal selection as runs of cells
+	// if cells is not null then only draw the set cells
+	Life.prototype.drawHexSelectionRuns = function(/** @type {number} */ leftX, /** @type {number} */ bottomY, /** @type {number} */ rightX, /** @type {number} */ topY, /** @type {number} */ xOff, /** @type {number} */ yOff, /** @type {Uint8Array} */ cells) {
+		var	/** @const {number} */ originX = Math.min(leftX, rightX) + xOff,
+			/** @const {number} */ originY = Math.min(bottomY, topY) + yOff,
+			/** @const {number} */ width = Math.abs(rightX - leftX) + 1,
+			/** @const {number} */ height = Math.abs(topY - bottomY) + 1,
+			/** @type {number} */ row = 0,
+			/** @type {number} */ base = 0,
+			/** @type {number} */ first = 0,
+			/** @type {number} */ last = 0,
+			/** @type {number} */ firstCol = 0,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0;
+
+		this.startHexRuns();
+		for (row = 0; row < this.hexRunRows; row += 1) {
+			y = row + this.hexRunFirstRow - originY;
+			if (y >= 0 && y < height) {
+				firstCol = this.hexRunFirstCol(row + this.hexRunFirstRow);
+				base = row * this.hexRunCols;
+				first = Math.max(0, originX - firstCol);
+				last = Math.min(this.hexRunCols - 1, originX + width - 1 - firstCol);
+				for (x = first; x <= last; x += 1) {
+					if (cells === null || cells[y * width + x + firstCol - originX] > 0) {
+						this.hexRunStates[base + x] = 1;
+					}
+				}
+			}
+		}
+		this.drawHexRuns(true);
+	};
+
 	// draw hex cells in selection
 	Life.prototype.drawHexCellsInSelection = function(/** @type {number} */ leftX, /** @type {number} */ bottomY, /** @type {number} */ rightX, /** @type {number} */ topY, /** @type {number} */ xOff, /** @type {number} */ yOff, /** @type {Uint8Array} */ cells) {
 		var	/** @type {number} */ x = 0,
@@ -8588,9 +8841,6 @@ This file is part of LifeViewer
 			/** @const {Array<number>} */ xa = [],
 			/** @const {Array<number>} */ ya = [],
 			/** @type {number} */ state = 0,
-
-			// whether cells are drawn without grid lines or borders
-			/** @const {boolean} */ aligned = !this.displayGrid && !this.cellBorders,
 			/** @type {number} */ xa0 = 0,
 			/** @type {number} */ ya0 = 0,
 			/** @type {number} */ xa1 = 0,
@@ -8615,6 +8865,12 @@ This file is part of LifeViewer
 			/** @type {number} */ xzoom = this.zoom * this.originZ,
 			/** @type {number} */ yzoom = this.getYZoom(this.zoom) * this.originZ,
 			/** @type {number} */ swap = 0;
+
+		// draw runs of cells if there are no borders or grid lines
+		if (!this.displayGrid && !this.cellBorders) {
+			this.drawHexSelectionRuns(leftX, bottomY, rightX, topY, xOff, yOff, cells);
+			return;
+		}
 
 		// adjust for hex
 		xOff1 += yOff1 / 2;
@@ -8701,7 +8957,7 @@ This file is part of LifeViewer
 							if (j === LifeConstants.coordBufferSize) {
 								// draw buffer
 								this.numCells = j;
-								this.drawHexCells(true, aligned, false, true);
+								this.drawHexCells(true, false, true);
 
 								// clear buffer
 								j = 0;
@@ -8722,7 +8978,7 @@ This file is part of LifeViewer
 		this.numCells = j;
 		if (j > 0) {
 			// draw buffer
-			this.drawHexCells(true, aligned, false, true);
+			this.drawHexCells(true, false, true);
 
 			// clear buffer
 			j = 0;
@@ -8748,9 +9004,6 @@ This file is part of LifeViewer
 			/** @const {Array<number>} */ xa = [],
 			/** @const {Array<number>} */ ya = [],
 			/** @type {number} */ state = 0,
-
-			// whether cells are drawn without grid lines or borders
-			/** @const {boolean} */ aligned = !this.displayGrid && !this.cellBorders,
 			/** @type {number} */ xa0 = 0,
 			/** @type {number} */ ya0 = 0,
 			/** @type {number} */ xa1 = 0,
@@ -8775,6 +9028,12 @@ This file is part of LifeViewer
 			/** @type {number} */ xzoom = this.zoom * this.originZ,
 			/** @type {number} */ yzoom = this.getYZoom(this.zoom) * this.originZ,
 			/** @type {number} */ swap = 0;
+
+		// draw runs of cells if there are no borders or grid lines
+		if (!this.displayGrid && !this.cellBorders) {
+			this.drawHexSelectionRuns(leftX, bottomY, rightX, topY, xOff, yOff, null);
+			return;
+		}
 
 		// adjust for hex
 		xOff1 += yOff1 / 2;
@@ -8878,7 +9137,7 @@ This file is part of LifeViewer
 						if (j === LifeConstants.coordBufferSize) {
 							// draw buffer
 							this.numCells = j;
-							this.drawHexCells(true, aligned, false, true);
+							this.drawHexCells(true, false, true);
 
 							// clear buffer
 							j = 0;
@@ -8893,7 +9152,7 @@ This file is part of LifeViewer
 		this.numCells = j;
 		if (j > 0) {
 			// draw buffer
-			this.drawHexCells(true, aligned, false, true);
+			this.drawHexCells(true, false, true);
 
 			// clear buffer
 			j = 0;
@@ -8957,7 +9216,12 @@ This file is part of LifeViewer
 			/** @type {number} */ displayY = 0,
 			/** @type {number} */ displayX = 0,
 			/** @type {number} */ xOffset = 0,
-			/** @type {boolean} */ drawFilledCellBorders = !this.displayGrid && !this.cellBorders,
+			/** @type {boolean} */ useRuns = !this.displayGrid && !this.cellBorders,
+			/** @type {number} */ runBase = 0,
+			/** @type {number} */ runFirstRow = 0,
+			/** @type {number} */ runFirstCol = 0,
+			/** @type {number} */ runCols = 0,
+			/** @type {Uint16Array} */ runStates = null,
 			/** @type {number} */ xg = this.width,
 			/** @type {number} */ yg = this.height,
 			/** @type {number} */ xadj = 0,
@@ -9035,19 +9299,33 @@ This file is part of LifeViewer
 			topY += 1;
 		}
 
+		// if there are no borders or grid lines then save the visible cells so they can be drawn as runs
+		if (useRuns) {
+			this.startHexRuns();
+			runStates = this.hexRunStates;
+			runCols = this.hexRunCols;
+			runFirstRow = this.hexRunFirstRow;
+			bottomY = Math.max(bottomY, runFirstRow);
+			topY = Math.min(topY, runFirstRow + this.hexRunRows - 1);
+		}
+
 		for (y = bottomY; y <= topY; y += 1) {
 			// clip y to window
 			displayY = ((y + yOff - h2) * yzoom) + halfDisplayHeight;
-			if (displayY >= -yzoom && displayY < this.displayHeight + yzoom) {
+			if (useRuns || (displayY >= -yzoom && displayY < this.displayHeight + yzoom)) {
+				if (useRuns) {
+					runFirstCol = this.hexRunFirstCol(y);
+					runBase = (y - runFirstRow) * runCols - runFirstCol;
+				}
 				colourRow = colourGrid[y];
 				if (overlayGrid) {
 					overlayRow = overlayGrid[y];
 				}
 				cy = y - h2;
 				xOffset = xOff - w2 - ((cy + yOff) / 2);
-				for (x = leftX; x <= rightX; x += 1) {
+				for (x = (useRuns ? Math.max(leftX, runFirstCol) : leftX); x <= (useRuns ? Math.min(rightX, runFirstCol + runCols - 1) : rightX); x += 1) {
 					displayX = ((x + xOffset) * xzoom) + halfDisplayWidth;
-					if (displayX >= -xzoom && displayX < this.displayWidth + xzoom) {
+					if (useRuns || (displayX >= -xzoom && displayX < this.displayWidth + xzoom)) {
 						state = colourRow[x];
 						if (overlayRow) {
 							overState = overlayRow[x];
@@ -9067,7 +9345,9 @@ This file is part of LifeViewer
 								}
 							}
 						}
-						if (state > 0) {
+						if (useRuns) {
+							runStates[runBase + x] = state;
+						} else if (state > 0) {
 							// encode coordinate index into the colour state so it can be sorted later
 							colours[j] = (state << LifeConstants.coordBufferBits) + k;
 							cx = x - w2;
@@ -9090,12 +9370,12 @@ This file is part of LifeViewer
 						if (j === LifeConstants.coordBufferSize) {
 							// draw buffer
 							this.numCells = j;
-							this.drawHexCells(true, drawFilledCellBorders, false, false);
+							this.drawHexCells(true, false, false);
 
 							// draw cell borders if enabled and grid lines disabled
 							if (this.cellBorders && !this.displayGrid) {
 								this.context.strokeStyle = "rgb(" + this.redChannel[0] + "," + this.greenChannel[0] + "," + this.blueChannel[0] + ")";
-								this.drawHexCells(false, false, false, false);
+								this.drawHexCells(false, false, false);
 							}
 
 							// clear buffer
@@ -9111,12 +9391,12 @@ This file is part of LifeViewer
 		this.numCells = j;
 		if (j > 0) {
 			// draw buffer
-			this.drawHexCells(true, drawFilledCellBorders, false, false);
+			this.drawHexCells(true, false, false);
 
 			// draw cell borders if enabled and grid lines disabled
 			if (this.cellBorders && !this.displayGrid) {
 				this.context.strokeStyle = "rgb(" + this.redChannel[0] + "," + this.greenChannel[0] + "," + this.blueChannel[0] + ")";
-				this.drawHexCells(false, false, false, false);
+				this.drawHexCells(false, false, false);
 			}
 
 			// clear buffer
@@ -9142,19 +9422,33 @@ This file is part of LifeViewer
 		bottomY = (((-halfDisplayHeight / yzoom) - yOff + h2) | 0) - 1;
 		topY = (((halfDisplayHeight / yzoom) - yOff + h2) | 0) + 1;
 
+		if (useRuns) {
+			bottomY = runFirstRow;
+			topY = runFirstRow + this.hexRunRows - 1;
+		}
+
 		for (y = bottomY; y <= topY; y += 1) {
 			// clip y to window
 			displayY = ((y + yOff - h2) * yzoom) + halfDisplayHeight;
-			if (displayY >= -yzoom && displayY < this.displayHeight + yzoom) {
+			if (useRuns || (displayY >= -yzoom && displayY < this.displayHeight + yzoom)) {
 				cy = y - h2;
 				xOffset = xOff - w2 - ((cy + yOff) / 2);
 				leftX = ((-halfDisplayWidth / xzoom) - xOffset - xzoom) | 0;
 				rightX = ((halfDisplayWidth / xzoom) - xOffset + xzoom) | 0;
+				if (useRuns) {
+					leftX = this.hexRunFirstCol(y);
+					rightX = leftX + runCols - 1;
+					runBase = (y - runFirstRow) * runCols - leftX;
+				}
 				for (x = leftX; x <= rightX; x += 1) {
 					displayX = ((x + xOffset) * xzoom) + halfDisplayWidth;
-					if (displayX >= -xzoom && displayX < this.displayWidth + xzoom) {
+					if (useRuns || (displayX >= -xzoom && displayX < this.displayWidth + xzoom)) {
 						// check if the cell is on the grid
-						if (x + xadj < 0 || x + xadj >= maxGridSize || y + yadj < 0 || y + yadj >= maxGridSize) {
+						if (x + xadj >= 0 && x + xadj < maxGridSize && y + yadj >= 0 && y + yadj < maxGridSize) {
+							state = 0;
+						} else if (useRuns) {
+							runStates[runBase + x] = 256;
+						} else {
 							// encode coordinate index into the colour state so it can be sorted later
 							colours[j] = (256 << LifeConstants.coordBufferBits) + k;
 							cx = x - w2;
@@ -9177,12 +9471,12 @@ This file is part of LifeViewer
 						if (j === LifeConstants.coordBufferSize) {
 							// draw buffer
 							this.numCells = j;
-							this.drawHexCells(true, drawFilledCellBorders, false, false);
+							this.drawHexCells(true, false, false);
 
 							// draw cell borders if enabled and grid lines disabled
 							if (this.cellBorders && !this.displayGrid) {
 								this.context.strokeStyle = "rgb(" + this.redChannel[0] + "," + this.greenChannel[0] + "," + this.blueChannel[0] + ")";
-								this.drawHexCells(false, false, false, false);
+								this.drawHexCells(false, false, false);
 							}
 
 							// clear buffer
@@ -9194,16 +9488,21 @@ This file is part of LifeViewer
 			}
 		}
 
+		// draw the saved cells
+		if (useRuns) {
+			this.drawHexRuns(false);
+		}
+
 		// draw any remaining cells
 		this.numCells = j;
 		if (j > 0) {
 			// draw buffer
-			this.drawHexCells(true, drawFilledCellBorders, false, false);
+			this.drawHexCells(true, false, false);
 
 			// draw cell borders if enabled and grid lines disabled
 			if (this.cellBorders && !this.displayGrid) {
 				this.context.strokeStyle = "rgb(" + this.redChannel[0] + "," + this.greenChannel[0] + "," + this.blueChannel[0] + ")";
-				this.drawHexCells(false, false, false, false);
+				this.drawHexCells(false, false, false);
 			}
 
 			// clear buffer
@@ -9249,7 +9548,7 @@ This file is part of LifeViewer
 						if (j === LifeConstants.coordBufferSize) {
 							// draw and clear buffer
 							this.numCells = j;
-							this.drawHexCells(false, false, true, false);
+							this.drawHexCells(false, true, false);
 							j = 0;
 							k = 0;
 						}
@@ -9260,13 +9559,13 @@ This file is part of LifeViewer
 			// draw any remaining cells
 			this.numCells = j;
 			if (j > 0) {
-				this.drawHexCells(false, false, true, false);
+				this.drawHexCells(false, true, false);
 			}
 		}
 	};
 
 	// draw hex cells
-	Life.prototype.drawHexCells = function(/** @type {boolean} */ filled, /** @type {boolean} */ borderWhenFilled, /** @type {boolean} */ gridLines, /** @type {boolean} */ drawingSelection) {
+	Life.prototype.drawHexCells = function(/** @type {boolean} */ filled, /** @type {boolean} */ gridLines, /** @type {boolean} */ drawingSelection) {
 		var	/** @type {number} */ i = 0,
 			/** @type {CanvasRenderingContext2D} */ context = this.context,
 			/** @type {number} */ xOff = this.width / 2 - this.xOff - this.originX,
@@ -9288,12 +9587,6 @@ This file is part of LifeViewer
 			/** @type {number} */ target = 0,
 			/** @type {number} */ batch = 12,
 			/** @type {number} */ state = 0,
-			/** @type {number} */ left = 0,
-			/** @type {number} */ right = 0,
-			/** @type {number} */ middle = 0,
-
-			// half the vertical size of a one pixel wide sloping line
-			/** @const {number} */ overlap = 1 / ViewConstants.sqrt3,
 			/** @type {number} */ lastState = -1,
 
 			// when stars are on cells in the background colour are not filled so the stars show, as for square cells
@@ -9382,22 +9675,6 @@ This file is part of LifeViewer
 						visible = !(seeThrough && this.isBackgroundString(this.cellColourStrings[state]));
 					}
 				}
-			}
-
-			// when there are no borders or grid lines start and end each hexagon on the same pixels as rectangular cells (allowing for
-			// rounding in the coordinates), sharing corners with the cells next to it, and make it slightly taller to hide any gaps
-			if (borderWhenFilled) {
-				right = Math.ceil(x - 0.02);
-				middle = Math.ceil(cx2 + x - 0.02);
-				left = Math.ceil((coords[target - 8] - cx0) * xzoom + x - 0.02);
-				context.moveTo(right, (y | 0) + 0.5 + overlap);
-				context.lineTo(middle, ((cy2 + y) | 0) + 0.5 + overlap);
-				context.lineTo(left, (((coords[target - 7] - cy0) * yzoom + y) | 0) + 0.5 + overlap);
-				context.lineTo(left, (((coords[target - 5] - cy0) * yzoom + y) | 0) + 0.5 - overlap);
-				context.lineTo(middle, (((coords[target - 3] - cy0) * yzoom + y) | 0) + 0.5 - overlap);
-				context.lineTo(right, (((coords[target - 1] - cy0) * yzoom + y) | 0) + 0.5 - overlap);
-				target += batch;
-				continue;
 			}
 
 			// draw hexagon
@@ -51783,7 +52060,6 @@ This file is part of LifeViewer
 			/** @type {number} */ yZoom = this.getYZoom(this.zoom) * this.originZ,
 			/** @type {number} */ engineY = -this.yOff - this.originY,
 			/** @type {number} */ engineX = -this.xOff - this.originX - (this.isHex ? this.yOff / 2 : 0),
-			/** @type {number} */ angleOff = (this.angle !== 0 ? 1 : 0),
 			/** @type {Array<number>} */ coords = [0, 0],
 			/** @type {number} */ dx1 = 0,
 			/** @type {number} */ dx2 = 0,
@@ -51841,7 +52117,7 @@ This file is part of LifeViewer
 		ctx.fillStyle = colour;
 		ctx.globalAlpha = 0.5;
 		if (!this.isHex) {
-			if (!this.forceRectangles && this.isTriangular && this.zoom >= 4) {
+			if (!this.forceRectangles && this.isTriangular && yZoom >= 4) {
 				if (view.pasteMask !== null) {
 					this.drawTriangleSelection(mouseCellX, mouseCellY, mouseCellX + width - 1, mouseCellY + height - 1, 0, 0, view.pasteMask);
 				} else {
@@ -51852,17 +52128,8 @@ This file is part of LifeViewer
 				this.drawMaskRows(ctx, view.pasteMask, width, height, x1, y1, xZoom, yZoom);
 				ctx.fill();
 			} else {
-				if (this.angle !== 0) {
-					ctx.beginPath();
-					this.rotateCoords(x1, y1, coords);
-					ctx.moveTo(coords[0], coords[1]);
-					this.rotateCoords(x2 + angleOff, y1, coords);
-					ctx.lineTo(coords[0], coords[1]);
-					this.rotateCoords(x2 + angleOff, y2 + angleOff, coords);
-					ctx.lineTo(coords[0], coords[1]);
-					this.rotateCoords(x1, y2 + angleOff, coords);
-					ctx.lineTo(coords[0], coords[1]);
-					ctx.fill();
+				if (this.camAngle !== 0) {
+					this.fillRotatedBox(ctx, mouseCellX, mouseCellY, width, height);
 				} else {
 					// fill exactly the pixels the renderer uses for the cells
 					x1 = this.cellEdgePixel(x1);
@@ -51927,7 +52194,7 @@ This file is part of LifeViewer
 			if (this.isHex && !this.forceRectangles && yZoom >= 4) {
 				this.drawHexCellsInSelection(mouseCellX, mouseCellY, mouseCellX + width - 1, mouseCellY + height - 1, 0, 0, view.pasteBuffer);
 			} else {
-				if (!this.forceRectangles && this.isTriangular && this.zoom >= 4) {
+				if (!this.forceRectangles && this.isTriangular && yZoom >= 4) {
 					this.drawTriangleSelection(mouseCellX, mouseCellY, mouseCellX + width - 1, mouseCellY + height - 1, 0, 0, view.pasteBuffer);
 				} else {
 					ctx.beginPath();
@@ -51985,26 +52252,53 @@ This file is part of LifeViewer
 
 	// get rotated coordinates
 	Life.prototype.rotateCoords = function(/** @type {number} */ x, /** @type {number} */ y, /** @type {Array<number>} */ result) {
-		var	/** @type {number} */ radius = 0,
-			/** @type {number} */ theta = 0,
-			/** @type {number} */ halfDisplayWidth = this.displayWidth / 2,
-			/** @type {number} */ halfDisplayHeight = this.displayHeight / 2;
+		var	/** @const {number} */ sin = Math.sin(this.camAngle / 180 * Math.PI),
+			/** @const {number} */ cos = Math.cos(this.camAngle / 180 * Math.PI);
 
-		// check for rotation
-		if (this.camAngle !== 0) {
-			x -= halfDisplayWidth;
-			y -= halfDisplayHeight;
-			radius = Math.sqrt((x * x) + (y * y));
-			theta = Math.atan2(y, x) * (180 / Math.PI);
-			theta += this.camAngle;
-			// grow radius
-			x = Math.round(radius * Math.cos(theta * (Math.PI / 180)) + halfDisplayWidth);
-			y = Math.round(radius * Math.sin(theta * (Math.PI / 180)) + halfDisplayHeight);
+		x -= this.displayWidth / 2;
+		y -= this.displayHeight / 2;
+
+		// the renderer uses the top left of each pixel so add half a pixel to match when drawing shapes
+		result[0] = x * cos - y * sin + this.displayWidth / 2 + 0.5;
+		result[1] = x * sin + y * cos + this.displayHeight / 2 + 0.5;
+	};
+
+	// fill a box of cells when the camera is rotated using exactly the pixels the renderer uses for the cells
+	// (a pixel at x, y shows the cell at floor(ux), floor(uy) where ux = x * dx + y * dy + sx and uy = y * dx - x * dy + sy)
+	Life.prototype.fillRotatedBox = function(/** @type {CanvasRenderingContext2D} */ ctx, /** @type {number} */ leftX, /** @type {number} */ bottomY, /** @type {number} */ width, /** @type {number} */ height) {
+		var	/** @const {number} */ dy = Math.sin(this.camAngle / 180 * Math.PI) / this.camZoom,
+			/** @const {number} */ dx = Math.cos(this.camAngle / 180 * Math.PI) / this.camZoom,
+			/** @const {number} */ sx = this.camXOff - (this.displayWidth / 2) * dx - (this.displayHeight / 2) * dy - leftX,
+			/** @const {number} */ sy = this.camYOff + (this.displayWidth / 2) * dy - (this.displayHeight / 2) * dx - bottomY,
+			/** @type {Array<number>} */ range = [0, 0],
+			/** @type {number} */ y = 0;
+
+		for (y = 0; y < this.displayHeight; y += 1) {
+			// find the pixels in this row that are inside all four sides
+			range[0] = 0;
+			range[1] = this.displayWidth;
+			this.clipRotatedRow(range, dx, y * dy + sx, width);
+			this.clipRotatedRow(range, -dy, y * dx + sy, height);
+			if (range[1] > range[0]) {
+				ctx.fillRect(range[0], y, range[1] - range[0], 1);
+			}
 		}
+	};
 
-		// save result
-		result[0] = x;
-		result[1] = y;
+	// reduce the range of pixels (first to last + 1) to those where position + step * x is at least zero and less than size
+	Life.prototype.clipRotatedRow = function(/** @type {Array<number>} */ range, /** @type {number} */ step, /** @type {number} */ position, /** @type {number} */ size) {
+		if (Math.abs(step) < 1e-12) {
+			// every pixel in the row is at the same position
+			if (position < 0 || position >= size) {
+				range[1] = range[0];
+			}
+		} else if (step > 0) {
+			range[0] = Math.max(range[0], Math.ceil(-position / step));
+			range[1] = Math.min(range[1], Math.ceil((size - position) / step));
+		} else {
+			range[0] = Math.max(range[0], Math.floor((size - position) / step) + 1);
+			range[1] = Math.min(range[1], Math.floor(-position / step) + 1);
+		}
 	};
 
 	// draw selection
@@ -52084,9 +52378,7 @@ This file is part of LifeViewer
 			/** @type {number} */ swap = 0,
 			/** @type {number} */ engineY = yOff - this.yOff - this.originY,
 			/** @type {number} */ engineX = xOff - this.xOff - this.originX - (this.isHex ? this.yOff / 2 : 0),
-			/** @type {Array<number>} */ coords = [0, 0],
 			/** @type {number} */ i = 0,
-			/** @type {number} */ angleOff = (this.angle !== 0 ? 1 : 0),
 			/** @type {BoundingBox} */ selBox = view.selectionBox,
 			/** @type {SelectionMask} */ mask = (box === view.selectionBox) ? view.getSelectionMask() : null;
 
@@ -52116,7 +52408,7 @@ This file is part of LifeViewer
 		ctx.fillStyle = colour;
 		ctx.globalAlpha = 0.5;
 		if (!this.isHex) {
-			if (this.isTriangular && !this.forceRectangles && this.zoom >= 4) {
+			if (this.isTriangular && !this.forceRectangles && yZoom >= 4) {
 				if (mask !== null) {
 					// draw just the cells in a triangular selection
 					this.drawTriangleSelection(selBox.leftX, selBox.bottomY, selBox.rightX, selBox.topY, xOff, yOff, mask.cells);
@@ -52128,17 +52420,8 @@ This file is part of LifeViewer
 				this.drawMaskRows(ctx, mask.cells, width, height, x1, y1, xZoom, yZoom);
 				ctx.fill();
 			} else {
-				if (this.angle !== 0) {
-					ctx.beginPath();
-					this.rotateCoords(x1, y1, coords);
-					ctx.moveTo(coords[0], coords[1]);
-					this.rotateCoords(x2 + angleOff, y1, coords);
-					ctx.lineTo(coords[0], coords[1]);
-					this.rotateCoords(x2 + angleOff, y2 + angleOff, coords);
-					ctx.lineTo(coords[0], coords[1]);
-					this.rotateCoords(x1, y2 + angleOff, coords);
-					ctx.lineTo(coords[0], coords[1]);
-					ctx.fill();
+				if (this.camAngle !== 0) {
+					this.fillRotatedBox(ctx, Math.min(box.leftX, box.rightX) + xOff, Math.min(box.bottomY, box.topY) + yOff, width, height);
 				} else {
 					// fill exactly the pixels the renderer uses for the cells (cell edges map to the next whole pixel)
 					x1 = this.cellEdgePixel(x1);

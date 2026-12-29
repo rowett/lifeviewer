@@ -1,3 +1,14 @@
+Build 1407
+- Identify now displays Direction for hexagonal and triangular spaceships
+- improved performance of drawing hexagonal and triangular cells, selections and pastes
+- cell maps now group all [R]Investigator cells other than on or off as "Special" (previously "Off DF"), and do not count them as active cells
+- cells outside a bounded grid are now named [background], and [boundary] is only used beyond the edge of the maximum size grid
+- fixed gaps around selections and pastes when the camera is rotated
+- fixed selections and pastes on triangular grids using rectangles at some zoom levels
+- fixed cell names being one cell out for some sizes of bounded grid with Margolus rules
+- fixed cell under the mouse for triangular grids when zoomed out
+- fixed frequency table counting Special cells twice
+
 Build 1406
 - Identify now displays hexagonal and triangular spaceship speeds using three axes, and the correct Direction and Slope
 - improved performance of drawing triangular cells, and of drawing hexagonal and triangular selections and pastes

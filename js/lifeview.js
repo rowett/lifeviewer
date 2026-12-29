@@ -372,7 +372,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1406,
+		/** @const {number} */ versionBuild : 1407,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -6355,7 +6355,7 @@ This file is part of LifeViewer
 
 		// compute the x cell coordinate as an integer
 		xPos = (displayX / xZoom) + (this.engine.isHex ? (engineY / 2) + (yPos / 2) : 0) - engineX + originX;
-		if (this.engine.isTriangular && !this.engine.forceRectangles) {
+		if (this.engine.isTriangular && !this.engine.forceRectangles && yZoom >= 4) {
 			xPos -= 0.5;
 		}
 		xFrac = xPos - Math.floor(xPos);
@@ -6383,7 +6383,7 @@ This file is part of LifeViewer
 		}
 
 		// adjust for triangular grid
-		if (this.engine.isTriangular && !this.engine.forceRectangles) {
+		if (this.engine.isTriangular && !this.engine.forceRectangles && yZoom >= 4) {
 			if (((xPos + this.panX + yPos + this.panY) & 1) === 0) {
 				// triangle pointing down
 				if (xFrac + yFrac > 1) {
@@ -6698,7 +6698,7 @@ This file is part of LifeViewer
 			y += h;
 		}
 
-		if (this.lastIdentifyType === "Spaceship" && !(this.engine.isHex || this.engine.isTriangular)) {
+		if (this.lastIdentifyType === "Spaceship") {
 			// direction
 			this.identifyDirectionLabel.setPosition(Menu.north, x, y);
 			this.identifyDirectionValueLabel.setPosition(Menu.north, xv, y);
@@ -6834,16 +6834,16 @@ This file is part of LifeViewer
 
 		// compute the x and y cell coordinate
 		yPos = displayY / yZoom - engineY + originY;
-		if ((this.engine.isTriangular && !this.engine.forceRectangles) || this.engine.isHex) {
+		if ((this.engine.isTriangular && !this.engine.forceRectangles && yZoom >= 4) || this.engine.isHex) {
 			yFrac = yPos - Math.floor(yPos);
 			yPos -= yFrac;
 		}
 
 		xPos = (displayX / xZoom) + (this.engine.isHex ? (engineY / 2) + (yPos / 2) : 0) - engineX + originX;
-		if (this.engine.isTriangular && !this.engine.forceRectangles) {
+		if (this.engine.isTriangular && !this.engine.forceRectangles && yZoom >= 4) {
 			xPos -= (0.2 * (this.engine.zoom / 32));
 		}
-		if ((this.engine.isTriangular && !this.engine.forceRectangles) || this.engine.isHex) {
+		if ((this.engine.isTriangular && !this.engine.forceRectangles && yZoom >= 4) || this.engine.isHex) {
 			xFrac = xPos - Math.floor(xPos);
 			xPos -= xFrac;
 		}
@@ -6875,7 +6875,7 @@ This file is part of LifeViewer
 		}
 
 		// adjust for triangular grid
-		if (this.engine.isTriangular && !this.engine.forceRectangles) {
+		if (this.engine.isTriangular && !this.engine.forceRectangles && yZoom >= 4) {
 			if (((xPos + this.panX + yPos + this.panY) & 1) === 0) {
 				// triangle pointing down
 				if (xFrac + yFrac > 1) {
@@ -6903,6 +6903,11 @@ This file is part of LifeViewer
 			/** @type {string} */ yDisplay = "",
 			/** @type {number} */ stateDisplay = 0,
 			/** @type {number} */ rawState = 0,
+			/** @type {string} */ cellName = "",
+
+			// distance from the edge of the current grid to the edge of the maximum size grid
+			/** @type {number} */ gridOffX = 0,
+			/** @type {number} */ gridOffY = 0,
 
 			// display limit
 			/** @type {number} */ displayLimit = this.engine.maxGridSize > 9999 ? 99999 : 9999,
@@ -6910,8 +6915,8 @@ This file is part of LifeViewer
 			// bounded grid top left
 			/** @type {number} */ boxOffset = this.engine.margolusOffsetX(),
 			/** @type {number} */ boxOffsetY = this.engine.margolusOffsetY(),
-			/** @type {number} */ leftX = Math.round((-this.engine.boundedGridWidth) / 2) + boxOffset,
-			/** @type {number} */ bottomY = Math.round((-this.engine.boundedGridHeight) / 2) + boxOffsetY,
+			/** @type {number} */ leftX = Math.round((this.engine.width - this.engine.boundedGridWidth) / 2) + boxOffset,
+			/** @type {number} */ bottomY = Math.round((this.engine.height - this.engine.boundedGridHeight) / 2) + boxOffsetY,
 
 			// bounded grid bottom right
 			/** @type {number} */ rightX = leftX + this.engine.boundedGridWidth - 1,
@@ -6956,54 +6961,40 @@ This file is part of LifeViewer
 				}
 			}
 
-			// set the caption
-			if (this.engine.boundedGridType !== -1) {
-				if (this.engine.boundedGridWidth === 0) {
-					leftX = -this.engine.maxGridSize;
-					rightX = this.engine.maxGridSize;
-				}
-				if (this.engine.boundedGridHeight === 0) {
-					bottomY = -this.engine.maxGridSize;
-					topY = this.engine.maxGridSize;
-				}
-				if (xPos < leftX || xPos > rightX || yPos < bottomY || yPos > topY) {
-					if ((((xPos === leftX - 1 || xPos === rightX + 1) && (yPos >= bottomY - 1 && yPos <= topY + 1)) ||
-						((yPos === bottomY - 1 || yPos === topY + 1) && (xPos >= leftX - 1 && xPos <= rightX + 1)) ||
-						(this.engine.isTriangular && ((xPos === leftX - 2 || xPos === rightX + 2) && (yPos > bottomY - 1 && yPos < topY + 1))) ||
-						(this.engine.isTriangular && (yPos === bottomY - 1 || yPos === topY + 1) && (xPos === leftX - 2))) &&
-						!(this.engine.isHex && ((xPos === rightX + 1 && yPos === bottomY - 1) || (xPos === leftX - 1 && yPos === topY + 1)))) {
-						this.xyLabel.preText = xDisplay + "," + yDisplay + "=" + "[bounded]";
-						if (this.stateNumberDisplayed) {
-							this.xyLabel.preText += " " + String(rawState);
-						}
-					} else {
-						this.xyLabel.preText = xDisplay + "," + yDisplay + "=" + "[boundary]";
-					}
-				} else {
-					this.xyLabel.preText = xDisplay + "," + yDisplay + "=" + stateDisplay + " (" + this.getStateName(stateDisplay) + ")";
-					if (this.stateNumberDisplayed) {
-						this.xyLabel.preText += " " + String(rawState);
-					}
-				}
+			// check whether the cell is in the grid
+			gridOffX = (this.engine.maxGridSize - this.engine.width) / 2;
+			gridOffY = (this.engine.maxGridSize - this.engine.height) / 2;
+			if (this.cellX < -gridOffX || this.cellX >= this.engine.width + gridOffX || this.cellY < -gridOffY || this.cellY >= this.engine.height + gridOffY) {
+				cellName = "[boundary]";
 			} else {
-				// compute the grid extent
-				leftX = -(this.engine.maxGridSize - this.patternWidth) >> 1;
-				rightX = leftX + this.engine.maxGridSize - 1;
-				bottomY = -(this.engine.maxGridSize - this.patternHeight) >> 1;
-				topY = bottomY + this.engine.maxGridSize - 1;
-
-				// display the state
-				if (xPos < leftX || xPos > rightX || yPos < bottomY || yPos > topY) {
-					this.xyLabel.preText = xDisplay + "," + yDisplay + "=" + "[boundary]";
-					if (this.stateNumberDisplayed) {
-						this.xyLabel.preText += " " + String(rawState);
+				cellName = stateDisplay + " (" + this.getStateName(stateDisplay) + ")";
+				if (this.engine.boundedGridType !== -1) {
+					if (this.engine.boundedGridWidth === 0) {
+						leftX = -this.engine.maxGridSize;
+						rightX = this.engine.maxGridSize * 2;
 					}
-				} else {
-					this.xyLabel.preText = xDisplay + "," + yDisplay + "=" + stateDisplay + " (" + this.getStateName(stateDisplay) + ")";
-					if (this.stateNumberDisplayed) {
-						this.xyLabel.preText += " " + String(rawState);
+					if (this.engine.boundedGridHeight === 0) {
+						bottomY = -this.engine.maxGridSize;
+						topY = this.engine.maxGridSize * 2;
+					}
+					if (this.cellX < leftX || this.cellX > rightX || this.cellY < bottomY || this.cellY > topY) {
+						if ((((this.cellX === leftX - 1 || this.cellX === rightX + 1) && (this.cellY >= bottomY - 1 && this.cellY <= topY + 1)) ||
+							((this.cellY === bottomY - 1 || this.cellY === topY + 1) && (this.cellX >= leftX - 1 && this.cellX <= rightX + 1)) ||
+							(this.engine.isTriangular && ((this.cellX === leftX - 2 || this.cellX === rightX + 2) && (this.cellY > bottomY - 1 && this.cellY < topY + 1))) ||
+							(this.engine.isTriangular && (this.cellY === bottomY - 1 || this.cellY === topY + 1) && (this.cellX === leftX - 2))) &&
+							!(this.engine.isHex && ((this.cellX === rightX + 1 && this.cellY === bottomY - 1) || (this.cellX === leftX - 1 && this.cellY === topY + 1)))) {
+							cellName = "[bounded]";
+						} else {
+							cellName = "[background]";
+						}
 					}
 				}
+			}
+
+			// set the caption
+			this.xyLabel.preText = xDisplay + "," + yDisplay + "=" + cellName;
+			if (this.stateNumberDisplayed) {
+				this.xyLabel.preText += " " + String(rawState);
 			}
 			this.xyLabel.deleted = false;
 		}
@@ -8109,7 +8100,7 @@ This file is part of LifeViewer
 		shown = shown || (this.lastIdentifyType === "Oscillator" && this.identifyDisplayMode !== ViewConstants.identifyDisplayResults);
 		this.identifyCellsLabel.deleted = shown;
 		this.identifyBoxLabel.deleted = shown || this.engine.isTriangular;
-		this.identifyDirectionLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship") || (this.engine.isHex || this.engine.isTriangular);
+		this.identifyDirectionLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship");
 		this.identifyPeriodLabel.deleted = shown || (this.lastIdentifyType === "Still Life");
 		this.identifyModLabel.deleted = shown || (this.engine.isTriangular && this.lastIdentifyType === "Still Life");
 		this.identifyActiveLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator");
@@ -8120,7 +8111,7 @@ This file is part of LifeViewer
 		this.identifyVolatilityLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator");
 		this.identifyCellsValueLabel.deleted = shown;
 		this.identifyBoxValueLabel.deleted = shown || this.engine.isTriangular;
-		this.identifyDirectionValueLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship") || (this.engine.isHex || this.engine.isTriangular);
+		this.identifyDirectionValueLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship");
 		this.identifyPeriodValueLabel.deleted = shown || (this.lastIdentifyType === "Still Life");
 		this.identifyModValueLabel.deleted = shown || (this.engine.isTriangular && this.lastIdentifyType === "Still Life");
 		this.identifyActiveValueLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator");

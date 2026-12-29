@@ -1988,11 +1988,7 @@ This file is part of LifeViewer
 
 					if (view.engine.cellPeriodState6) {
 						this.renderColourBox(view, 0x60, 0x60, 0x60, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
-						if (view.engine.isExtended) {
-							y = this.renderHelpLine(view, "  Off DF", "    " + view.engine.cellPeriodState6 + "\t\t\t" + this.rgbString(0x60, 0x60, 0x60).trim(), ctx, x, y, height, helpLine);
-						} else {
-							y = this.renderHelpLine(view, "  Off DF", "    " + view.engine.cellPeriodState6 + "\t\t\t" + this.rgbString(0x60, 0x60, 0x60).trim(), ctx, x, y, height, helpLine);
-						}
+						y = this.renderHelpLine(view, "  " + LifeConstants.specialLabel, "    " + view.engine.cellPeriodState6 + "\t\t\t" + this.rgbString(0x60, 0x60, 0x60).trim(), ctx, x, y, height, helpLine);
 					}
 					if (view.engine.boundedGridType !== -1) {
 						this.renderColourBox(view, 0x80, 0x80, 0x80, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
