@@ -413,6 +413,9 @@ This file is part of LifeViewer
 		// shadow colour
 		/** @type {string} */ this.shadowColour = ViewConstants.polyShadowColour;
 
+		// whether the shadow colour was defined
+		/** @type {boolean} */ this.shadowDefined = false;
+
 		// coordinates
 		/** @type {Array<number>} */ this.coords = coords;
 
@@ -480,6 +483,9 @@ This file is part of LifeViewer
 
 		// shadow colour
 		/** @type {string} */ this.shadowColour = ViewConstants.arrowShadowColour;
+
+		// whether the shadow colour was defined
+		/** @type {boolean} */ this.shadowDefined = false;
 
 		// x1 position
 		/** @type {number} */ this.x1 = x1;
@@ -557,6 +563,9 @@ This file is part of LifeViewer
 
 		// shadow colour
 		/** @type {string} */ this.shadowColour = ViewConstants.labelShadowColour;
+
+		// whether the shadow colour was defined
+		/** @type {boolean} */ this.shadowDefined = false;
 
 		// message
 		/** @type {string} */ this.message = "";

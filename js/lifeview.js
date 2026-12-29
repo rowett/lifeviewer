@@ -76,6 +76,7 @@ This file is part of LifeViewer
 		/** @const {number} */ identifyDisplayResults : 0,
 		/** @const {number} */ identifyDisplayTable: 1,
 		/** @const {number} */ identifyDisplayMap : 2,
+		/** @const {number} */ identifyDisplayRules : 3,
 
 		// identify display type
 		/** @const {number} */ identifyDisplayPeriod : 0,
@@ -375,7 +376,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1408,
+		/** @const {number} */ versionBuild : 1409,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -6662,21 +6663,23 @@ This file is part of LifeViewer
 		// use smaller items in small windows so they all fit above the controls at the bottom
 		size = this.displayHeight / this.viewMenu.yScale - 45 - (y - 48 + 45) - 20;
 		if (size < 360) {
-			// leave room for the six toggle items
-			iconSize = Math.max(16, Math.min(32, Math.floor((size - 6 * 20) / 3)));
+			// leave room for the seven toggle items
+			iconSize = Math.max(16, Math.min(32, Math.floor((size - 7 * 20) / 3)));
 		}
-		size = Math.max(16, Math.min(40, Math.floor((size - 3 * iconSize) / 6)));
+		size = Math.max(14, Math.min(36, Math.floor((size - 3 * iconSize) / 7)));
 		itemY = y - 48 + 45;
 
 		// identify display mode toggle
 		this.identifyModeToggle.setY(itemY);
-		this.identifyModeToggle.setHeight(size * 3);
-		itemY += size * 3 + 5;
+		this.identifyModeToggle.setHeight(size * 4);
+		itemY += size * 4 + 5;
 
 		// identify display type toggle
 		this.identifyTypeToggle.setY(itemY);
 		this.identifyTypeToggle.setHeight(size * 3);
-		itemY += size * 3 + 5;
+		if (this.engine.cellPeriod !== null) {
+			itemY += size * 3 + 5;
+		}
 
 		// save cell map button
 		this.identifySaveCellMapButton.setY(itemY);
@@ -7068,7 +7071,7 @@ This file is part of LifeViewer
 						this.scrollErrorsDown(this, (-mouseZoom / 125) * 3);
 					}
 				} else {
-					if (this.resultsDisplayed && (this.identifyDisplayMode !== ViewConstants.identifyDisplayResults) && this.engine.tableMaxRow !== 0) {
+					if (this.resultsDisplayed && this.identifyTableOrMap() && this.engine.tableMaxRow !== 0) {
 						this.wheelTable(mouseZoom);
 					} else {
 						// update the zoom if controls not locked
@@ -7808,8 +7811,8 @@ This file is part of LifeViewer
 
 		// don't draw identify results if Hide GUI enabled with playback on
 		if (!(me.hideGUI && me.generationOn)) {
-			// draw identify table, cell period map or frequency period map
-			if (me.resultsDisplayed && me.identifyDisplayMode !== ViewConstants.identifyDisplayResults && me.engine.cellPeriod !== null) {
+			// draw identify table, cell period map or frequency period map, or the range of rules
+			if (me.resultsDisplayed && ((me.identifyTableOrMap() && me.engine.cellPeriod !== null) || (me.identifyDisplayMode === ViewConstants.identifyDisplayRules && me.engine.ruleRange.length > 0))) {
 				// don't display if Help, Errors or Settings open
 				if (me.displayHelp === 0 && me.displayErrors === 0 && me.navToggle.current[0] === false) {
 					switch (me.identifyDisplayMode) {
@@ -7820,6 +7823,11 @@ This file is part of LifeViewer
 
 						case ViewConstants.identifyDisplayMap:
 							me.engine.drawCellMap(me.identifyBannerLabel, me.identifyDisplayType);
+							break;
+
+						case ViewConstants.identifyDisplayRules:
+							// draw the rules below the main banner
+							me.engine.drawRuleRange(me.identifyBannerLabel);
 							break;
 					}
 				}
@@ -8100,15 +8108,28 @@ This file is part of LifeViewer
 		this.identifyCloseButton.deleted = hide || !this.resultsDisplayed || settingsMenuOpen;
 
 		// identify cell period display and save buttons
-		this.identifyModeToggle.deleted = hide || !this.resultsDisplayed || this.engine.cellPeriod === null || settingsMenuOpen;
+		this.identifyModeToggle.deleted = hide || !this.resultsDisplayed || (this.engine.cellPeriod === null && this.engine.ruleRange.length === 0) || settingsMenuOpen;
+		this.identifyModeToggle.itemLocked[ViewConstants.identifyDisplayTable] = (this.engine.cellPeriod === null);
+		this.identifyModeToggle.itemLocked[ViewConstants.identifyDisplayMap] = (this.engine.cellPeriod === null);
+		this.identifyModeToggle.itemLocked[ViewConstants.identifyDisplayRules] = (this.engine.ruleRange.length === 0);
 		this.identifyTypeToggle.deleted = hide || !this.resultsDisplayed || this.engine.cellPeriod === null || settingsMenuOpen;
-		this.identifySaveCellMapButton.deleted = hide || !this.resultsDisplayed || this.engine.cellPeriod === null || settingsMenuOpen;
-		this.identifySaveCellMapButton.locked = (this.identifyDisplayMode !== ViewConstants.identifyDisplayMap);
+		this.identifySaveCellMapButton.deleted = hide || !this.resultsDisplayed || (this.engine.cellPeriod === null && this.identifyDisplayMode !== ViewConstants.identifyDisplayRules) || settingsMenuOpen;
+
+		// this button copies the rules when they are displayed
+		if (this.identifyDisplayMode === ViewConstants.identifyDisplayRules) {
+			this.identifySaveCellMapButton.locked = !this.resultsDisplayed;
+			this.identifySaveCellMapButton.icon = this.iconManager.icon("copy");
+			this.identifySaveCellMapButton.toolTip = "copy rules [D]";
+		} else {
+			this.identifySaveCellMapButton.locked = (this.identifyDisplayMode !== ViewConstants.identifyDisplayMap);
+			this.identifySaveCellMapButton.icon = this.iconManager.icon("download");
+			this.identifySaveCellMapButton.toolTip = "download cell map [D]";
+		}
 
 		// identify results
 		shown = shown || this.identifyDisplayMode === ViewConstants.identifyDisplayMap; 
 		this.identifyBannerLabel.deleted = shown;
-		shown = shown || (this.lastIdentifyType === "Oscillator" && this.identifyDisplayMode !== ViewConstants.identifyDisplayResults);
+		shown = shown || (this.lastIdentifyType === "Oscillator" && this.identifyDisplayMode !== ViewConstants.identifyDisplayResults) || this.identifyDisplayMode === ViewConstants.identifyDisplayRules;
 		this.identifyCellsLabel.deleted = shown;
 		this.identifyBoxLabel.deleted = shown || this.engine.isTriangular;
 		this.identifyDirectionLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship");
@@ -8133,7 +8154,7 @@ This file is part of LifeViewer
 		this.identifyVolatilityValueLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator");
 
 		// identify page up and down buttons
-		shown = hide || !this.resultsDisplayed || (this.identifyDisplayMode === ViewConstants.identifyDisplayResults) || (this.engine.tableMaxRow === 0 ? true : this.engine.tableMaxRow <= this.engine.tablePageSize) || settingsMenuOpen;
+		shown = hide || !this.resultsDisplayed || !this.identifyTableOrMap() || (this.engine.tableMaxRow === 0 ? true : this.engine.tableMaxRow <= this.engine.tablePageSize) || settingsMenuOpen;
 		this.identifyPageUpButton.deleted = shown;
 		this.identifyPageDownButton.deleted = shown;
 
@@ -12443,7 +12464,7 @@ This file is part of LifeViewer
 							me.dragErrors(me, y);
 						} else {
 							// check if Cell Period Table or Cell Frequency Table are displayed
-							if (me.resultsDisplayed && (me.identifyDisplayMode !== ViewConstants.identifyDisplayResults) && me.engine.tableMaxRow !== 0) {
+							if (me.resultsDisplayed && me.identifyTableOrMap() && me.engine.tableMaxRow !== 0) {
 								me.dragTable(me, y);
 							} else {
 								// check if panning
@@ -15038,7 +15059,31 @@ This file is part of LifeViewer
 
 	// identify save cell map button
 	View.prototype.identifySavePressed = function(/** @type {View} */ me) {
-		me.downloadCellMap(me);
+		if (me.identifyDisplayMode === ViewConstants.identifyDisplayRules) {
+			me.copyToClipboard(me, me.ruleRangeAsText());
+			me.menuManager.notification.notify("Copied rules to clipboard", 15, 120, 15, true);
+		} else {
+			me.downloadCellMap(me);
+		}
+	};
+
+	// get the range of rules that support the identified pattern as text
+	/** @returns {string} */
+	View.prototype.ruleRangeAsText = function() {
+		var	/** @type {string} */ result = "",
+			/** @type {number} */ i = 0;
+
+		for (i = 0; i < this.engine.ruleRange.length; i += 1) {
+			result += (i < 2 ? "OT" : "INT") + ((i & 1) === 0 ? " min: " : " max: ") + (this.engine.ruleRange[i] === "" ? "none" : this.engine.ruleRange[i]) + "\n";
+		}
+
+		return result;
+	};
+
+	// check whether the identify table or map are displayed (rather than the results or rules)
+	/** @returns {boolean} */
+	View.prototype.identifyTableOrMap = function() {
+		return this.identifyDisplayMode === ViewConstants.identifyDisplayTable || this.identifyDisplayMode === ViewConstants.identifyDisplayMap;
 	};
 
 	// identify page up button
@@ -19093,7 +19138,7 @@ This file is part of LifeViewer
 
 	// update identify display
 	View.prototype.updateIdentifyDisplay = function() {
-		if (this.identifyDisplayMode !== ViewConstants.identifyDisplayResults) {
+		if (this.identifyTableOrMap()) {
 			if (this.identifyDisplayType === ViewConstants.identifyDisplayPeriod) {
 				this.engine.createPeriodTableRowNumbers(this.identifyBannerLabel);
 			} else {
@@ -19123,8 +19168,8 @@ This file is part of LifeViewer
 		if (change) {
 			me.identifyDisplayType = newValue;
 
-			// if the mode is Results then switch to Map
-			if (me.identifyDisplayMode === ViewConstants.identifyDisplayResults) {
+			// if the mode is Results or Rules then switch to Map
+			if (!me.identifyTableOrMap()) {
 				me.identifyModeToggle.current = me.toggleIdentifyDisplayMode(ViewConstants.identifyDisplayMap, true, me);
 			}
 			me.updateIdentifyDisplay();
@@ -20754,8 +20799,8 @@ This file is part of LifeViewer
 		this.identifyCloseButton.toolTip = "close results [Esc]";
 
 		// identify results display mode
-		this.identifyModeToggle = this.viewMenu.addListItem(this.toggleIdentifyDisplayMode, Menu.northEast, -40, 45, 40, 120, ["Res", "Tbl", "Map"], this.identifyDisplayMode, Menu.single);
-		this.identifyModeToggle.toolTip = ["show Identify results [Shift F6]", "table [E]", "map [E]"];
+		this.identifyModeToggle = this.viewMenu.addListItem(this.toggleIdentifyDisplayMode, Menu.northEast, -40, 45, 40, 160, ["Res", "Tbl", "Map", "Rule"], this.identifyDisplayMode, Menu.single);
+		this.identifyModeToggle.toolTip = ["show Identify results [Shift F6]", "table [E]", "map [E]", "minimum and maximum rules [E]"];
 		this.identifyModeToggle.setFont("15px Arial");
 		this.identifyModeToggle.textOrientation = Menu.horizontal;
 

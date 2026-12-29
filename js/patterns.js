@@ -3031,6 +3031,7 @@ This file is part of LifeViewer
 			/** @type {number} */ power2 = 1 << (this.mapNeighbours + 1),
 			/** @type {number} */ fullchars = (power2 / 6) | 0,
 			/** @type {Uint8Array} */ tempArray = new Uint8Array(512),
+			/** @type {Uint8Array} */ conditions = null,
 			/** @type {boolean} */ isMargolus = pattern.isMargolus,
 			/** @type {boolean} */ isPCA = pattern.isPCA,
 			/** @type {boolean} */ isHex = pattern.isHex,
@@ -3143,8 +3144,17 @@ This file is part of LifeViewer
 							ruleArray[swapArray[i]] = tempArray[k];
 						}
 
-						// check for generation states
-						if (generationsStates !== -1) {
+						// use the isotropic (or totalistic) name if the rule has one
+						conditions = this.getIsotropicConditions(ruleArray, isHex, isVonNeumann);
+						if (conditions !== null) {
+							birthName = this.getRulePart(conditions, false, isHex, isVonNeumann);
+							survivalName = this.getRulePart(conditions, true, isHex, isVonNeumann);
+							if (generationsStates !== -1) {
+								canonicalName = survivalName + "/" + birthName + "/" + generationsStates;
+							} else {
+								canonicalName = "B" + birthName + "/S" + survivalName;
+							}
+						} else if (generationsStates !== -1) {
 							canonicalName += "/" + generationsStates;
 						}
 					} else {
@@ -3184,6 +3194,183 @@ This file is part of LifeViewer
 
 		// return the canonical name
 		return canonicalName;
+	};
+
+	// get the condition that each of the 512 neighbourhoods belongs to: a birth or survival, a neighbour count and a letter
+	// (these are encoded together, and are the same for neighbourhoods that are rotations or reflections of each other)
+	/** @returns {Uint16Array} */
+	PatternManager.prototype.getRuleConditions = function(/** @type {boolean} */ isHex, /** @type {boolean} */ isVonNeumann) {
+		var	/** @type {Uint16Array} */ result = new Uint16Array(512),
+			/** @type {Uint8Array} */ cells = new Uint8Array(512),
+			/** @type {Array<string>} */ allLetters = isHex ? this.validHexLettersPerDigit : this.validLettersPerDigit,
+			/** @type {string} */ letters = "",
+			/** @type {number} */ mask = isHex ? 254 : (isVonNeumann ? 186 : 511),
+			/** @type {number} */ survival = 0,
+			/** @type {number} */ count = 0,
+			/** @type {number} */ letter = 0,
+			/** @type {number} */ i = 0;
+
+		// the centre cell is not a neighbour
+		mask &= ~16;
+
+		for (survival = 0; survival < 2; survival += 1) {
+			for (count = 0; count < 9; count += 1) {
+				letters = (isVonNeumann || count >= allLetters.length) ? "" : allLetters[count];
+				letter = 0;
+				do {
+					cells.fill(0);
+					if (letters === "") {
+						this.setTotalistic(cells, count, survival === 1, mask);
+					} else if (isHex) {
+						this.setHexSymmetrical(cells, count, survival === 1, letters[letter], 1, mask);
+					} else {
+						this.setSymmetrical(cells, count, survival === 1, letters[letter], 1, mask);
+					}
+					for (i = 0; i < 512; i += 1) {
+						if (cells[i] !== 0) {
+							result[i] = (survival << 8) | (count << 4) | letter;
+						}
+					}
+					letter += 1;
+				} while (letter < letters.length);
+			}
+		}
+
+		return result;
+	};
+
+	// get the birth or survival part of a rule name from the conditions that are on
+	/** @returns {string} */
+	PatternManager.prototype.getRulePart = function(/** @type {Uint8Array} */ conditions, /** @type {boolean} */ survival, /** @type {boolean} */ isHex, /** @type {boolean} */ isVonNeumann) {
+		var	/** @type {string} */ result = "",
+			/** @type {Array<string>} */ allLetters = isHex ? this.validHexLettersPerDigit : this.validLettersPerDigit,
+			/** @type {Array<number>} */ lettersArray = [],
+			/** @type {number} */ base = 0,
+			/** @type {number} */ count = 0,
+			/** @type {number} */ letter = 0,
+			/** @type {number} */ letters = 0;
+
+		for (count = 0; count < 9; count += 1) {
+			base = (survival ? 256 : 0) | (count << 4);
+			letters = (isVonNeumann || count >= allLetters.length) ? 0 : allLetters[count].length;
+			if (letters === 0) {
+				// no letters for this count
+				if (conditions[base] !== 0) {
+					result += count;
+				}
+			} else {
+				lettersArray[count] = 0;
+				for (letter = 0; letter < letters; letter += 1) {
+					if (conditions[base | letter] !== 0) {
+						lettersArray[count] |= 1 << letter;
+					}
+				}
+				if (lettersArray[count] !== 0) {
+					result += isHex ? this.addHexLetters(count, lettersArray) : this.addLetters(count, lettersArray);
+				}
+			}
+		}
+
+		return result;
+	};
+
+	// get the conditions that are on in a rule or null if the rule is not isotropic (or not totalistic for von Neumann)
+	/** @returns {Uint8Array} */
+	PatternManager.prototype.getIsotropicConditions = function(/** @type {Uint8Array} */ ruleArray, /** @type {boolean} */ isHex, /** @type {boolean} */ isVonNeumann) {
+		var	/** @type {Uint16Array} */ conditions = this.getRuleConditions(isHex, isVonNeumann),
+			/** @type {Uint8Array} */ result = new Uint8Array(512),
+			/** @type {number} */ i = 0;
+
+		for (i = 0; i < 512; i += 1) {
+			if (ruleArray[i] !== 0) {
+				result[conditions[i]] = 1;
+			}
+		}
+
+		// neighbourhoods with the same condition must all have the same result
+		for (i = 0; i < 512; i += 1) {
+			if ((ruleArray[i] !== 0) !== (result[conditions[i]] !== 0)) {
+				return null;
+			}
+		}
+
+		return result;
+	};
+
+	// get the smallest and largest rules in which a pattern evolves in the same way given which neighbourhoods it contains
+	// returns the outer-totalistic minimum and maximum (blank if there are none) then the isotropic non-totalistic minimum and maximum
+	/** @returns {Array<string>} */
+	PatternManager.prototype.getRuleRange = function(/** @type {Uint8Array} */ ruleArray, /** @type {Uint8Array} */ seen, /** @type {boolean} */ isHex) {
+		var	/** @type {Uint16Array} */ conditions = this.getRuleConditions(isHex, false),
+
+			// conditions that are needed and that must not happen, for each letter and for each count
+			/** @type {Uint8Array} */ required = new Uint8Array(512),
+			/** @type {Uint8Array} */ forbidden = new Uint8Array(512),
+			/** @type {Uint8Array} */ requiredCount = new Uint8Array(512),
+			/** @type {Uint8Array} */ forbiddenCount = new Uint8Array(512),
+
+			// conditions that are allowed (everything that is not forbidden)
+			/** @type {Uint8Array} */ allowed = new Uint8Array(512),
+			/** @type {Uint8Array} */ allowedCount = new Uint8Array(512),
+			/** @type {Array<string>} */ result = [],
+			/** @type {string} */ postfix = isHex ? "H" : "",
+			/** @type {boolean} */ hasTotalistic = true,
+			/** @type {number} */ condition = 0,
+			/** @type {number} */ i = 0;
+
+		for (i = 0; i < 512; i += 1) {
+			condition = conditions[i];
+			// (there are always empty neighbourhoods away from the pattern and they must stay empty)
+			if (seen[condition] !== 0 || condition === conditions[0]) {
+				if (ruleArray[i] !== 0) {
+					required[condition] = 1;
+					requiredCount[condition & ~15] = 1;
+				} else {
+					forbidden[condition] = 1;
+					forbiddenCount[condition & ~15] = 1;
+				}
+			}
+		}
+
+		for (i = 0; i < 512; i += 1) {
+			condition = conditions[i];
+			allowed[condition] = 1 - forbidden[condition];
+			allowedCount[condition & ~15] = 1 - forbiddenCount[condition & ~15];
+			if (requiredCount[i] !== 0 && forbiddenCount[i] !== 0) {
+				hasTotalistic = false;
+			}
+		}
+
+		if (hasTotalistic) {
+			result[0] = this.getTotalisticName(requiredCount, isHex) + postfix;
+			result[1] = this.getTotalisticName(allowedCount, isHex) + postfix;
+		} else {
+			result[0] = "";
+			result[1] = "";
+		}
+		result[2] = "B" + this.getRulePart(required, false, isHex, false) + "/S" + this.getRulePart(required, true, isHex, false) + postfix;
+		result[3] = "B" + this.getRulePart(allowed, false, isHex, false) + "/S" + this.getRulePart(allowed, true, isHex, false) + postfix;
+
+		return result;
+	};
+
+	// get the name of an outer-totalistic rule from the neighbour counts that are on
+	/** @returns {string} */
+	PatternManager.prototype.getTotalisticName = function(/** @type {Uint8Array} */ counts, /** @type {boolean} */ isHex) {
+		var	/** @type {string} */ birth = "",
+			/** @type {string} */ survival = "",
+			/** @type {number} */ i = 0;
+
+		for (i = 0; i <= (isHex ? 6 : 8); i += 1) {
+			if (counts[i << 4] !== 0) {
+				birth += i;
+			}
+			if (counts[256 | (i << 4)] !== 0) {
+				survival += i;
+			}
+		}
+
+		return "B" + birth + "/S" + survival;
 	};
 
 	// create n-neighbour counts
@@ -6596,6 +6783,11 @@ This file is part of LifeViewer
 			tempName = this.createRuleMap(pattern, String(birthPart), String(survivalPart), base64, ruleArray);
 			if (this.failureReason === "") {
 				pattern.ruleName = tempName;
+
+				// if a MAP rule has an isotropic name then it needs the postfixes for its neighbourhood
+				if (base64 !== "" && tempName.substring(0, 3) !== "MAP") {
+					base64 = "";
+				}
 			} else {
 				valid = false;
 			}

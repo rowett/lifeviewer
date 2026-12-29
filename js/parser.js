@@ -2157,6 +2157,7 @@ This file is part of LifeViewer
 									currentPolygonSize, currentPolygonT1, currentPolygonT2, currentPolygonTFade, currentPolygonAngle, currentPolygonAngleFixed,
 									currentPolygonPositionFixed, currentPolygonVDistance, currentPolygonDX, currentPolygonDY, currentPolygonShadow);
 								currentPolygon.shadowColour = view.customPolygonShadowColour;
+								currentPolygon.shadowDefined = (view.customThemeValue[ViewConstants.customThemePolyShadow] !== -1);
 								view.waypointManager.addPolygon(currentPolygon);
 							}
 
@@ -2467,6 +2468,7 @@ This file is part of LifeViewer
 																	currentArrowHeadMultiple, currentArrowT1, currentArrowT2, currentArrowTFade, currentArrowAngle, currentArrowAngleFixed,
 																	currentArrowPositionFixed, currentArrowVDistance, currentArrowDX, currentArrowDY, currentArrowShadow);
 																	currentArrow.shadowColour = view.customArrowShadowColour;
+																	currentArrow.shadowDefined = (view.customThemeValue[ViewConstants.customThemeArrowShadow] !== -1);
 																	view.waypointManager.addArrow(currentArrow);
 																	itemValid = true;
 																}
@@ -3028,6 +3030,7 @@ This file is part of LifeViewer
 															currentLabelT1, currentLabelT2, currentLabelTFade, currentLabelAngle, currentLabelAngleFixed, currentLabelPositionFixed,
 															currentLabelVDistance, currentLabelDX, currentLabelDY, currentLabelShadow, currentLabelJustification);
 														currentLabel.shadowColour = view.customLabelShadowColour;
+														currentLabel.shadowDefined = (view.customThemeValue[ViewConstants.customThemeLabelShadow] !== -1);
 														readingLabel = true;
 														itemValid = true;
 													} else {

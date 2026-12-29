@@ -667,6 +667,14 @@ This file is part of LifeViewer
 
 		// last period per cell for oscillator
 		/** @type {Int32Array} */ this.cellPeriod = null;
+
+		// minimum and maximum outer-totalistic then isotropic non-totalistic rules for the identified pattern (or empty if not available)
+		/** @type {Array<string>} */ this.ruleRange = [];
+
+		// rule condition for each neighbourhood, whether the pattern contains each condition, and how many conditions it does not contain yet
+		/** @type {Uint16Array} */ this.ruleConditions = null;
+		/** @type {Uint8Array} */ this.ruleConditionsSeen = new Uint8Array(512);
+		/** @type {number} */ this.ruleConditionsLeft = 0;
 		/** @type {number} */ this.cellPeriodWidth = 0;
 		/** @type {number} */ this.cellPeriodHeight = 0;
 		/** @type {number} */ this.origCellPeriodWidth = 0;
@@ -2242,6 +2250,7 @@ This file is part of LifeViewer
 				// clear last strict volatility
 				this.strictVol = "";
 				this.cellPeriod = null;
+				this.ruleRange = [];
 
 				// create the occupancy map
 				this.occMap = new Uint16Array(64 + 3);
@@ -6795,6 +6804,9 @@ This file is part of LifeViewer
 
 		var t = performance.now();
 
+		// start finding the range of rules that support the pattern
+		this.startRuleRange();
+
 		// reset heat
 		this.minHeat = 16384 * 16384;
 		this.maxHeat = 0;
@@ -7012,6 +7024,11 @@ This file is part of LifeViewer
 
 			// update heat, min/max population and bounding box statistics
 			if (p < period) {
+				// find which rule conditions the pattern contains
+				if (this.ruleConditionsLeft > 0) {
+					this.updateRuleRange(extent);
+				}
+
 				nextHeat = this.births + this.deaths;
 				if (nextHeat < this.minHeat) {
 					this.minHeat = nextHeat;
@@ -7206,6 +7223,9 @@ This file is part of LifeViewer
 			this.popSubPeriodHelp = [];
 		}
 
+		// create the range of rules that support the pattern
+		this.finishRuleRange();
+
 		// save statistics
 		this.identifyMinPop = minPop;
 		this.identifyMinPopT = minPopT;
@@ -7249,6 +7269,180 @@ This file is part of LifeViewer
 		// free the memory allocated
 		this.allocator.release(frames);
 		this.allocator.release(cellCounts);
+	};
+
+	// check whether the range of rules that support a pattern can be found (only for 2-state isotropic Moore and hexagonal rules)
+	/** @returns {boolean} */
+	Life.prototype.canFindRuleRange = function() {
+		return !(this.wolframRule !== -1 || this.isHROT || this.isMargolus || this.isPCA || this.isTriangular || this.isRuleTree || this.isSuper ||
+			this.isExtended || this.isVonNeumann || this.altSpecified || this.boundedGridType !== -1) &&
+			(this.multiNumStates === -1 || this.isLifeHistory) &&
+
+			// tripod rules do not have an isotropic format
+			!(this.isHex && this.hexNeighbourhood === this.manager.hexTripod) &&
+
+			// state 6 cells change which rules work
+			!(this.isLifeHistory && this.state6Box.leftX <= this.state6Box.rightX && this.state6Box.bottomY <= this.state6Box.topY) &&
+			this.manager.getIsotropicConditions(this.manager.ruleArray, this.isHex, false) !== null;
+	};
+
+	// start finding the range of rules that support a pattern
+	Life.prototype.startRuleRange = function() {
+		var	/** @type {Uint8Array} */ found = new Uint8Array(512),
+			/** @type {Uint16Array} */ conditions = null,
+			/** @type {number} */ i = 0;
+
+		this.ruleRange = [];
+		this.ruleConditions = null;
+		this.ruleConditionsLeft = 0;
+		if (this.canFindRuleRange()) {
+			conditions = this.manager.getRuleConditions(this.isHex, false);
+			this.ruleConditions = conditions;
+			this.ruleConditionsSeen.fill(0);
+			for (i = 0; i < 512; i += 1) {
+				found[conditions[i]] = 1;
+			}
+			for (i = 0; i < 512; i += 1) {
+				this.ruleConditionsLeft += found[i];
+			}
+		}
+	};
+
+	// find which rule conditions the pattern contains this generation
+	Life.prototype.updateRuleRange = function(/** @type {BoundingBox} */ box) {
+		var	/** @type {Array<Uint8Array>} */ colourGrid = this.colourGrid,
+			/** @type {Uint16Array} */ conditions = this.ruleConditions,
+			/** @type {Uint8Array} */ seen = this.ruleConditionsSeen,
+			/** @type {Uint8Array} */ row0 = null,
+			/** @type {Uint8Array} */ row1 = null,
+			/** @type {Uint8Array} */ row2 = null,
+			/** @type {Uint8Array} */ swap = null,
+
+			// include the dead cells around the pattern
+			/** @const {number} */ leftX = Math.max(box.leftX - 1, 0),
+			/** @const {number} */ rightX = Math.min(box.rightX + 1, this.width - 1),
+			/** @const {number} */ bottomY = Math.max(box.bottomY - 1, 0),
+			/** @const {number} */ topY = Math.min(box.topY + 1, this.height - 1),
+			/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0,
+			/** @type {number} */ index = 0,
+			/** @type {number} */ condition = 0;
+
+		for (y = bottomY; y <= topY && this.ruleConditionsLeft > 0; y += 1) {
+			row0 = (y === 0) ? this.blankColourRow : colourGrid[y - 1];
+			row1 = colourGrid[y];
+			row2 = (y === this.height - 1) ? this.blankColourRow : colourGrid[y + 1];
+
+			// hexagonal rules ignore the opposite corners to these
+			if (this.isHex) {
+				swap = row0;
+				row0 = row2;
+				row2 = swap;
+			}
+
+			// the cells to the left are dead (alive cells have bit 6 set)
+			index = (row0[leftX] & 64) | (row1[leftX] & 64) >> 3 | (row2[leftX] & 64) >> 6;
+			for (x = leftX; x < rightX; x += 1) {
+				// move the neighbourhood right one cell
+				index = ((index << 1) & 0x1b6) | (row0[x + 1] & 64) | (row1[x + 1] & 64) >> 3 | (row2[x + 1] & 64) >> 6;
+				condition = conditions[index];
+				if (seen[condition] === 0) {
+					seen[condition] = 1;
+					this.ruleConditionsLeft -= 1;
+				}
+			}
+
+			// the cells to the right are dead
+			condition = conditions[(index << 1) & 0x1b6];
+			if (seen[condition] === 0) {
+				seen[condition] = 1;
+				this.ruleConditionsLeft -= 1;
+			}
+		}
+	};
+
+	// create the names of the range of rules
+	Life.prototype.finishRuleRange = function() {
+		if (this.ruleConditions !== null) {
+			this.ruleRange = this.manager.getRuleRange(this.manager.ruleArray, this.ruleConditionsSeen, this.isHex);
+			this.ruleConditions = null;
+		}
+	};
+
+	// draw text split across as many lines as needed to fit the width
+	/** @returns {number} */
+	Life.prototype.drawWrappedText = function(/** @type {string} */ text, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ width, /** @type {number} */ rowHeight, /** @type {number} */ offset, /** @type {boolean} */ drawing) {
+		var	/** @type {CanvasRenderingContext2D} */ ctx = this.context,
+			/** @type {number} */ length = 0;
+
+		do {
+			length = text.length;
+			if (ctx.measureText(text).width > width) {
+				// split after the births if they fit, otherwise fit in as much as possible
+				length = text.indexOf("/") + 1;
+				if (length === 0 || ctx.measureText(text.substring(0, length)).width > width) {
+					length = 1;
+					while (length < text.length && ctx.measureText(text.substring(0, length + 1)).width <= width) {
+						length += 1;
+					}
+				}
+			}
+			if (drawing) {
+				ctx.fillText(text.substring(0, length), x + offset, y + offset);
+			}
+			text = text.substring(length);
+			y += rowHeight;
+		} while (text !== "");
+
+		return y;
+	};
+
+	// draw the range of rules that support the pattern below the banner
+	Life.prototype.drawRuleRange = function(/** @type {MenuItem} */ label) {
+		var	/** @type {CanvasRenderingContext2D} */ ctx = this.context,
+			/** @const {number} */ displayScale = this.view.viewMenu.xScale,
+			/** @const {number} */ rowHeight = 24 * displayScale,
+			/** @const {number} */ width = label.width,
+			/** @const {number} */ leftX = (this.displayWidth - width) >> 1,
+			/** @const {number} */ startY = label.y + label.height,
+			/** @const {number} */ nameX = leftX + 8 * displayScale,
+			/** @const {number} */ ruleX = leftX + 60 * displayScale,
+			/** @const {number} */ ruleWidth = width - 68 * displayScale,
+			/** @type {number} */ y = 0,
+			/** @type {number} */ i = 0,
+			/** @type {number} */ pass = 0,
+			/** @type {string} */ name = "";
+
+		ctx.font = ((20 * displayScale) | 0) + "px Arial";
+		ctx.textAlign = "left";
+		ctx.textBaseline = "middle";
+
+		// measure, then draw the background and shadow, then the text
+		for (pass = 0; pass < 3; pass += 1) {
+			if (pass === 1) {
+				ctx.fillStyle = label.bgCol;
+				ctx.globalAlpha = label.bgAlpha;
+				ctx.fillRect(leftX, startY, width, y - startY);
+				ctx.globalAlpha = 1;
+			} else if (pass === 2) {
+				ctx.fillStyle = label.fgCol;
+			}
+			y = startY + (rowHeight >> 1);
+			for (i = 0; i < 4; i += 1) {
+				if ((i & 1) === 0) {
+					y = this.drawWrappedText(i === 0 ? "Outer-totalistic" : "Isotropic non-totalistic", nameX, y, width, rowHeight, pass === 1 ? 2 : 0, pass > 0);
+				}
+				name = this.ruleRange[i];
+				if (name === "") {
+					name = "none";
+				}
+				this.drawWrappedText((i & 1) === 0 ? "Min" : "Max", nameX, y, width, rowHeight, pass === 1 ? 2 : 0, pass > 0);
+				y = this.drawWrappedText(name, ruleX, y, ruleWidth, rowHeight, pass === 1 ? 2 : 0, pass > 0);
+				if (i === 1) {
+					y += rowHeight / 2;
+				}
+			}
+		}
 	};
 
 	// return identify results
@@ -7476,6 +7670,13 @@ This file is part of LifeViewer
 		} else {
 			if (message === "Still Life") {
 				type = "Still Life";
+
+				// find the range of rules that support the pattern
+				this.startRuleRange();
+				if (this.ruleConditionsLeft > 0) {
+					this.updateRuleRange(this.updateIdentifyBox());
+				}
+				this.finishRuleRange();
 			} else {
 				// oscillator
 				type = "Oscillator";

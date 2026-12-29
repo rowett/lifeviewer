@@ -1,3 +1,9 @@
+Build 1409
+- added minimum and maximum outer-totalistic and isotropic non-totalistic rules to Identify for 2-state Moore and hexagonal rules
+- MAP rules now use the totalistic or isotropic non-totalistic name if there is one
+- added annotation shadow colours to Help>Annotations
+- fixed colour names sometimes overlapping hex colour values in Help>Annotations
+
 Build 1408
 - added [[ COLOR ARROWSHADOW ]], [[ COLOR LABELSHADOW ]] and [[ COLOR POLYSHADOW ]] script commands
 - improved performance of drawing the grid, particularly when zoomed out, when zoomed in and for [R]History patterns
@@ -29,7 +35,7 @@ Build 1406
 - fixed faint lines on large hexagonal selections
 - fixed small gaps around selections and pastes
 - fixed cells drawn one pixel too far right or down at some zoom levels
-- fixed Help>Info>Cells listing the wrong color for some patterns with errors
+- fixed Help>Info>Cells listing the wrong colour for some patterns with errors
 - fixed icons not fitting in the smaller Identify buttons in small windows and the page down button covering the settings button
 
 Build 1405

@@ -1340,7 +1340,7 @@ This file is part of LifeViewer
 	};
 
 	// draw shadow string
-	MenuList.prototype.drawShadowString = function(/** @type {string} */ string, /** @type {MenuItem} */ item) {
+	MenuList.prototype.drawShadowString = function(/** @type {string} */ string, /** @type {MenuItem} */ item, /** @type {boolean} */ itemLocked) {
 		var	/** @type {number} */ textWidth,
 			/** @type {number} */ target,
 			/** @type {number} */ i,
@@ -1421,7 +1421,7 @@ This file is part of LifeViewer
 			this.context.fillText(string, 2 - alignPos + 0.5, 2 + 0.5);
 
 			// draw the text
-			if ((item.locked || this.locked) && !item.overrideLocked) {
+			if (itemLocked || ((item.locked || this.locked) && !item.overrideLocked)) {
 				this.context.fillStyle = item.lockedCol;
 			} else {
 				this.context.fillStyle = item.fgCol;
@@ -1444,7 +1444,7 @@ This file is part of LifeViewer
 		itemString = item.preText;
 
 		// draw the string
-		this.drawShadowString(itemString, item);
+		this.drawShadowString(itemString, item, false);
 	};
 
 	// draw button item value
@@ -1458,7 +1458,7 @@ This file is part of LifeViewer
 		itemString = item.preText;
 
 		// draw the string
-		this.drawShadowString(itemString, item);
+		this.drawShadowString(itemString, item, false);
 	};
 
 	// draw progress bar item value
@@ -1509,7 +1509,7 @@ This file is part of LifeViewer
 		// draw the string if non-blank
 		if (itemString !== "") {
 			this.context.globalAlpha = item.fgAlpha;
-			this.drawShadowString(itemString, item);
+			this.drawShadowString(itemString, item, false);
 		}
 	};
 
@@ -1598,7 +1598,7 @@ This file is part of LifeViewer
 		if (itemString !== "") {
 			// draw the string
 			this.context.globalAlpha = this.fgAlpha;
-			this.drawShadowString(itemString, item);
+			this.drawShadowString(itemString, item, false);
 		}
 	};
 
@@ -1621,7 +1621,7 @@ This file is part of LifeViewer
 		itemString += item.postText;
 
 		// draw the string
-		this.drawShadowString(itemString, item);
+		this.drawShadowString(itemString, item, false);
 	};
 
 	// get grid cell value
@@ -1808,7 +1808,7 @@ This file is part of LifeViewer
 				if (text !== "") {
 					this.context.save();
 					this.context.translate((0.5 + (i - l / 2)) * itemSize, 0);
-					this.drawShadowString(text, item);
+					this.drawShadowString(text, item, item.itemLocked[i]);
 					this.context.restore();
 				}
 			}
@@ -1818,7 +1818,7 @@ This file is part of LifeViewer
 				if (text !== "") {
 					this.context.save();
 					this.context.translate(0, (0.5 + (i - l / 2)) * itemSize);
-					this.drawShadowString(text, item);
+					this.drawShadowString(text, item, item.itemLocked[i]);
 					this.context.restore();
 				}
 			}

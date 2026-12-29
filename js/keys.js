@@ -896,7 +896,7 @@ This file is part of LifeViewer
 						}
 					} else {
 						if (!me.identifySaveCellMapButton.locked) {
-							me.downloadCellMap(me);
+							me.identifySavePressed(me);
 						}
 					}
 				}
@@ -919,11 +919,14 @@ This file is part of LifeViewer
 							me.menuManager.notification.notify("Default speed saved as " + me.genSpeed * me.gensPerStep + "gps", 15, 120, 15, true);
 						} else {
 							// toggle identify display mode
-							if (me.lastIdentifyType === "Oscillator" && me.engine.cellPeriod !== null) {
-								me.identifyDisplayMode += 1;
-								if (me.identifyDisplayMode > ViewConstants.identifyDisplayMap) {
-									me.identifyDisplayMode = ViewConstants.identifyDisplayResults;
-								}
+							if ((me.lastIdentifyType === "Oscillator" && me.engine.cellPeriod !== null) || me.engine.ruleRange.length > 0) {
+								// skip any that are not available
+								do {
+									me.identifyDisplayMode += 1;
+									if (me.identifyDisplayMode > ViewConstants.identifyDisplayRules) {
+										me.identifyDisplayMode = ViewConstants.identifyDisplayResults;
+									}
+								} while ((me.identifyTableOrMap() && me.engine.cellPeriod === null) || (me.identifyDisplayMode === ViewConstants.identifyDisplayRules && me.engine.ruleRange.length === 0));
 								me.identifyModeToggle.current = me.toggleIdentifyDisplayMode(me.identifyDisplayMode, true, me);
 							}
 						}
