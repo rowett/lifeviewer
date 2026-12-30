@@ -632,12 +632,12 @@ This file is part of LifeViewer
 		}
 	};
 
-	// render the shadow colour of an annotation if one was defined
+	// render the shadow colour of an annotation if it has a shadow
 	/** @returns {number} */
-	Help.renderShadowColour = function(/** @type {View} */ view, /** @type {boolean} */ defined, /** @type {string} */ shadowColour, /** @type {CanvasRenderingContext2D} */ ctx, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ height, /** @type {number} */ helpLine) {
+	Help.renderShadowColour = function(/** @type {View} */ view, /** @type {boolean} */ hasShadow, /** @type {string} */ shadowColour, /** @type {CanvasRenderingContext2D} */ ctx, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ height, /** @type {number} */ helpLine) {
 		var	/** @type {Array} */ colour = [];
 
-		if (defined) {
+		if (hasShadow) {
 			colour = this.colourFromRGBString(shadowColour);
 			this.renderColourBox(view, colour[0], colour[1], colour[2], ctx, x + (view.tabs[0] * view.viewMenu.xScale), y, height, helpLine);
 			y = this.renderHelpLine(view, "Shadow", this.rgbString(colour[0], colour[1], colour[2]), ctx, x, y, height, helpLine);
@@ -694,7 +694,7 @@ This file is part of LifeViewer
 			colour = this.colourFromRGBString(view.waypointManager.labelColour(i));
 			this.renderColourBox(view, colour[0], colour[1], colour[2], ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
 			y = this.renderHelpLine(view, "Colour", this.rgbString(colour[0], colour[1], colour[2]), ctx, x, y, height, helpLine);
-			y = this.renderShadowColour(view, view.waypointManager.labelList[i].shadow && view.waypointManager.labelList[i].shadowDefined, view.waypointManager.labelList[i].shadowColour, ctx, x, y, height, helpLine);
+			y = this.renderShadowColour(view, view.waypointManager.labelList[i].shadow, view.waypointManager.labelList[i].shadowColour, ctx, x, y, height, helpLine);
 		}
 		y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
 
@@ -710,7 +710,7 @@ This file is part of LifeViewer
 			colour = this.colourFromRGBString(view.waypointManager.arrowColour(i));
 			this.renderColourBox(view, colour[0], colour[1], colour[2], ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
 			y = this.renderHelpLine(view, "Colour", this.rgbString(colour[0], colour[1], colour[2]), ctx, x, y, height, helpLine);
-			y = this.renderShadowColour(view, view.waypointManager.arrowList[i].shadow && view.waypointManager.arrowList[i].shadowDefined, view.waypointManager.arrowList[i].shadowColour, ctx, x, y, height, helpLine);
+			y = this.renderShadowColour(view, view.waypointManager.arrowList[i].shadow, view.waypointManager.arrowList[i].shadowColour, ctx, x, y, height, helpLine);
 		}
 		y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
 
@@ -726,7 +726,7 @@ This file is part of LifeViewer
 			colour = this.colourFromRGBString(view.waypointManager.polygonColour(i));
 			this.renderColourBox(view, colour[0], colour[1], colour[2], ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
 			y = this.renderHelpLine(view, "Colour", this.rgbString(colour[0], colour[1], colour[2]), ctx, x, y, height, helpLine);
-			y = this.renderShadowColour(view, view.waypointManager.polyList[i].shadow && view.waypointManager.polyList[i].shadowDefined, view.waypointManager.polyList[i].shadowColour, ctx, x, y, height, helpLine);
+			y = this.renderShadowColour(view, view.waypointManager.polyList[i].shadow, view.waypointManager.polyList[i].shadowColour, ctx, x, y, height, helpLine);
 		}
 		y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
 
@@ -998,7 +998,7 @@ This file is part of LifeViewer
 			y = this.renderHelpLine(view, view.altKeyText + " W", "cycle cell shader", ctx, x, y, height, helpLine);
 		}
 		y = this.renderHelpLine(view, "D", "download cell map", ctx, x, y, height, helpLine);
-		y = this.renderHelpLine(view, "E", "cycle identify results display (including rules)", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "E", "cycle identify results display", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, view.altKeyText + " E", "cycle identify results type", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "F8", "toggle cell state display", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "Shift F8", "toggle y coordinate direction", ctx, x, y, height, helpLine);
@@ -1106,6 +1106,8 @@ This file is part of LifeViewer
 			y = this.renderHelpLine(view, view.altKeyText + " Shift Up", "nudge selection up left", ctx, x, y, height, helpLine);
 			y = this.renderHelpLine(view, view.altKeyText + " Shift Down", "nudge selection down right", ctx, x, y, height, helpLine);
 		} else {
+			y = this.renderHelpLine(view, view.altKeyText + " [", "flip selection in 45 degree line", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, view.altKeyText + " ]", "flip selection in 135 degree line", ctx, x, y, height, helpLine);
 			y = this.renderHelpLine(view, view.altKeyText + " Left", "nudge selection 1 cell left", ctx, x, y, height, helpLine);
 			y = this.renderHelpLine(view, view.altKeyText + " Right", "nudge selection 1 cell right", ctx, x, y, height, helpLine);
 			y = this.renderHelpLine(view, view.altKeyText + " Up", "nudge selection 1 cell up", ctx, x, y, height, helpLine);

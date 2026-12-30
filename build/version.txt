@@ -1,3 +1,19 @@
+Build 1411
+- added Flip controls for both diagonals on square grids (45 and 135 degrees)
+- Flip controls are now together on the top row for every grid type
+- Identify results now include the minimum and maximum rules, and the smallest and largest bounding boxes, and scroll if they do not fit
+- Identify now needs live cells: [R]Investigator patterns with only special cells can not be identified
+- selections are now displayed when Tilt is used in Pan mode
+- the edges of Bounded Grids with an infinite dimension are now drawn up to the maximum grid boundary
+- Kill Gliders and Show Density now use the same position in Playback settings since only one of them can be used with each pattern
+- Help Annotations now lists the default colour of shadows
+- fixed State Number showing 0 for the edges of Bounded Grids
+- fixed the cell under the mouse showing the wrong state for two state patterns that can not run
+- fixed uneven grid lines on hexagonal grids, which also affected selections
+- fixed corners of triangles being drawn over their neighbours
+- fixed selections, pastes and annotations not lining up with cells when fully zoomed out on hexagonal grids
+- selections and pastes are now always at least one pixel in size when zoomed out
+
 Build 1410
 - added more Nudge and Flip controls for hexagonal and triangular grids: selections and pastes can now be nudged along, and flipped across, all three axes
 - Nudge up and down now move along an axis on hexagonal and triangular grids (up right and down left)

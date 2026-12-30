@@ -73,7 +73,9 @@ This file is part of LifeViewer
 		/** @const {number} */ identifyDisplayResults : 0,
 		/** @const {number} */ identifyDisplayTable: 1,
 		/** @const {number} */ identifyDisplayMap : 2,
-		/** @const {number} */ identifyDisplayRules : 3,
+
+		// height of each line of the rules in the Identify results
+		/** @const {number} */ identifyRuleHeight : 24,
 
 		// identify display type
 		/** @const {number} */ identifyDisplayPeriod : 0,
@@ -370,7 +372,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1410,
+		/** @const {number} */ versionBuild : 1411,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -1242,6 +1244,18 @@ This file is part of LifeViewer
 		// labels for identify result values
 		/** @type {MenuItem} */ this.identifyCellsValueLabel = null;
 		/** @type {MenuItem} */ this.identifyBoxValueLabel = null;
+
+		// identify smallest and largest bounding box labels and values
+		/** @type {MenuItem} */ this.identifyMinBoxLabel = null;
+		/** @type {MenuItem} */ this.identifyMinBoxValueLabel = null;
+		/** @type {MenuItem} */ this.identifyMaxBoxLabel = null;
+		/** @type {MenuItem} */ this.identifyMaxBoxValueLabel = null;
+
+		// position of the top of the identify results
+		/** @type {number} */ this.identifyResultsTop = 170;
+
+		// visible lines of the range of rules in the identify results (name, text, and position)
+		/** @type {Array} */ this.identifyRuleRows = [];
 		/** @type {MenuItem} */ this.identifyDirectionValueLabel = null;
 		/** @type {MenuItem} */ this.identifyPeriodValueLabel = null;
 		/** @type {MenuItem} */ this.identifySlopeValueLabel = null;
@@ -6269,10 +6283,10 @@ This file is part of LifeViewer
 		this.starField.create2D(this.engine.width / 2 - this.engine.camXOff, this.engine.height / 2 - this.engine.camYOff, this.engine.camZoom, this.engine.camAngle, displayWidth, displayHeight, data32, this.engine.pixelColours[0]);
 	};
 
-	// return whether the display can be tilted (not if editing or if there is a selection or paste displayed)
+	// return whether the display can be tilted (not if editing)
 	/** @returns {boolean} */
 	View.prototype.canTilt = function() {
-		return !(this.isSelection || this.drawingSelection || this.isPasting || this.modeList.current !== ViewConstants.modePan);
+		return this.modeList.current === ViewConstants.modePan;
 	};
 
 	// convert a display position to grid cell coordinates (written to result[0] and result[1])
@@ -6611,15 +6625,12 @@ This file is part of LifeViewer
 		return result;
 	};
 
-	// set the identify results label positions
+	// set the positions of the identify banner and controls
 	View.prototype.setResultsPosition = function() {
 		var	/** @type {number} */ y = 170,
 			/** @type {number} */ itemY = 0,
 			/** @type {number} */ size = 40,
-			/** @type {number} */ iconSize = 40,
-			/** @type {number} */ h = this.identifyCellsLabel.relHeight,
-			/** @type {number} */ x = this.identifyCellsLabel.relX,
-			/** @type {number} */ xv = this.identifyCellsValueLabel.relX;
+			/** @type {number} */ iconSize = 40;
 
 		// move the results up (but below the top menu and information bar) in small windows so there is room for the tables
 		y -= Math.max(0, Math.min(60, 400 - this.displayHeight / this.viewMenu.yScale));
@@ -6633,16 +6644,16 @@ This file is part of LifeViewer
 		// use smaller items in small windows so they all fit above the controls at the bottom
 		size = this.displayHeight / this.viewMenu.yScale - 45 - (y - 48 + 45) - 20;
 		if (size < 360) {
-			// leave room for the seven toggle items
-			iconSize = Math.max(16, Math.min(32, Math.floor((size - 7 * 20) / 3)));
+			// leave room for the six toggle items
+			iconSize = Math.max(16, Math.min(32, Math.floor((size - 6 * 20) / 3)));
 		}
-		size = Math.max(14, Math.min(36, Math.floor((size - 3 * iconSize) / 7)));
+		size = Math.max(14, Math.min(36, Math.floor((size - 3 * iconSize) / 6)));
 		itemY = y - 48 + 45;
 
 		// identify display mode toggle
 		this.identifyModeToggle.setY(itemY);
-		this.identifyModeToggle.setHeight(size * 4);
-		itemY += size * 4 + 5;
+		this.identifyModeToggle.setHeight(size * 3);
+		itemY += size * 3 + 5;
 
 		// identify display type toggle
 		this.identifyTypeToggle.setY(itemY);
@@ -6663,84 +6674,115 @@ This file is part of LifeViewer
 		this.identifyPageDownButton.setY(itemY);
 		this.identifyPageDownButton.setHeight(iconSize);
 
-		// cells
-		this.identifyCellsLabel.setPosition(Menu.north, x, y);
-		this.identifyCellsValueLabel.setPosition(Menu.north, xv, y);
-		y += h;
+		// the results start below the banner
+		this.identifyResultsTop = y;
+	};
 
-		// active cells
-		if (this.lastIdentifyType === "Oscillator") {
-			this.identifyActiveLabel.setPosition(Menu.north, x, y);
-			this.identifyActiveValueLabel.setPosition(Menu.north, xv, y);
-			y += h;
+	// get the label and value for each of the identify results in the order they are displayed
+	/** @returns {Array<Array<MenuItem>>} */
+	View.prototype.getResultsRows = function() {
+		var	/** @const {boolean} */ oscillator = (this.lastIdentifyType === "Oscillator"),
+			/** @const {boolean} */ spaceship = (this.lastIdentifyType === "Spaceship"),
+			/** @const {boolean} */ stillLife = (this.lastIdentifyType === "Still Life"),
+			/** @const {boolean} */ triangular = this.engine.isTriangular,
+			/** @const {boolean} */ multiStateTree = this.engine.isRuleTree && this.engine.multiNumStates > 2,
+			/** @const {Array<Array<MenuItem>>} */ result = [[this.identifyCellsLabel, this.identifyCellsValueLabel]];
+
+		if (oscillator) {
+			result[result.length] = [this.identifyActiveLabel, this.identifyActiveValueLabel];
 		}
-
-		// bounding box
-		if (!this.engine.isTriangular) {
-			this.identifyBoxLabel.setPosition(Menu.north, x, y);
-			this.identifyBoxValueLabel.setPosition(Menu.north, xv, y);
-			y += h;
-		}
-
-		if (this.lastIdentifyType === "Spaceship") {
-			// direction
-			this.identifyDirectionLabel.setPosition(Menu.north, x, y);
-			this.identifyDirectionValueLabel.setPosition(Menu.north, xv, y);
-			y += h;
-		}
-
-		if (this.lastIdentifyType !== "Still Life") {
-			// period
-			this.identifyPeriodLabel.setPosition(Menu.north, x, y);
-			this.identifyPeriodValueLabel.setPosition(Menu.north, xv, y);
-			y += h;
-
-			// mod
-			this.identifyModLabel.setPosition(Menu.north, x, y);
-			this.identifyModValueLabel.setPosition(Menu.north, xv, y);
-			y += h;
-		}
-
-		if (this.lastIdentifyType === "Spaceship") {
-			// slope
-			if (!(this.engine.isHex || this.engine.isTriangular)) {
-				this.identifySlopeLabel.setPosition(Menu.north, x, y);
-				this.identifySlopeValueLabel.setPosition(Menu.north, xv, y);
-				y += h;
+		if (!triangular) {
+			result[result.length] = [this.identifyBoxLabel, this.identifyBoxValueLabel];
+			if (this.engine.identifyMinBoxText !== "") {
+				result[result.length] = [this.identifyMinBoxLabel, this.identifyMinBoxValueLabel];
+				result[result.length] = [this.identifyMaxBoxLabel, this.identifyMaxBoxValueLabel];
 			}
-
-			// speed
-			this.identifySpeedLabel.setPosition(Menu.north, x, y);
-			this.identifySpeedValueLabel.setPosition(Menu.north, xv, y);
-			y += h;
+		}
+		if (spaceship) {
+			result[result.length] = [this.identifyDirectionLabel, this.identifyDirectionValueLabel];
+		}
+		if (!stillLife) {
+			result[result.length] = [this.identifyPeriodLabel, this.identifyPeriodValueLabel];
 		}
 
-		if (this.lastIdentifyType !== "Still Life" && (!(this.engine.isRuleTree && this.engine.multiNumStates > 2) || this.engine.isLifeHistory) && !this.engine.altSpecified) {
-			// heat
-			this.identifyHeatLabel.setPosition(Menu.north, x, y);
-			this.identifyHeatValueLabel.setPosition(Menu.north, xv, y);
-			y += h;
+		// (this is density for a Still Life)
+		if (!(triangular && stillLife)) {
+			result[result.length] = [this.identifyModLabel, this.identifyModValueLabel];
 		}
-
-		if (this.lastIdentifyType === "Oscillator") {
-			if (!(this.engine.isRuleTree && this.engine.multiNumStates > 2)) {
-				// temperature
-				this.identifyTemperatureLabel.setPosition(Menu.north, x, y);
-				this.identifyTemperatureValueLabel.setPosition(Menu.north, xv, y);
-				y += h;
+		if (spaceship) {
+			if (!(this.engine.isHex || triangular)) {
+				result[result.length] = [this.identifySlopeLabel, this.identifySlopeValueLabel];
 			}
-
-			// volatility
-			this.identifyVolatilityLabel.setPosition(Menu.north, x, y);
-			this.identifyVolatilityValueLabel.setPosition(Menu.north, xv, y);
-			y += h;
+			result[result.length] = [this.identifySpeedLabel, this.identifySpeedValueLabel];
+		}
+		if (!stillLife && !multiStateTree && !this.engine.altSpecified) {
+			result[result.length] = [this.identifyHeatLabel, this.identifyHeatValueLabel];
+		}
+		if (oscillator) {
+			if (!multiStateTree) {
+				result[result.length] = [this.identifyTemperatureLabel, this.identifyTemperatureValueLabel];
+			}
+			result[result.length] = [this.identifyVolatilityLabel, this.identifyVolatilityValueLabel];
 		}
 
-		if (this.lastIdentifyType === "Still Life") {
-			// density
-			this.identifyModLabel.setPosition(Menu.north, x, y);
-			this.identifyModValueLabel.setPosition(Menu.north, xv, y);
-			y += h;
+		return result;
+	};
+
+	// position the identify results followed by the range of rules, starting from the first row if they need to scroll
+	View.prototype.layoutResults = function() {
+		var	/** @const {Array<Array<MenuItem>>} */ rows = this.getResultsRows(),
+			/** @const {Array<Array<string>>} */ lines = this.engine.getRuleRangeLines(this.identifyBannerLabel.relWidth, this.viewMenu.xScale),
+			/** @const {number} */ count = rows.length + lines.length,
+			/** @const {number} */ rowHeight = this.identifyCellsLabel.relHeight,
+
+			// the results must be above the cell position and controls at the bottom
+			/** @const {number} */ limit = this.displayHeight / this.viewMenu.yScale - 70,
+			/** @type {number} */ y = this.identifyResultsTop,
+			/** @type {number} */ height = 0,
+			/** @type {number} */ page = 0,
+			/** @type {number} */ i = 0;
+
+		// find how many rows fit at the end
+		i = count;
+		while (i > 0) {
+			height += (i > rows.length) ? ViewConstants.identifyRuleHeight : rowHeight;
+			if (y + height > limit) {
+				break;
+			}
+			page += 1;
+			i -= 1;
+		}
+		page = Math.max(1, page);
+
+		// check if the results need to scroll
+		this.engine.tableMaxRow = (page < count) ? count : 0;
+		this.engine.tablePageSize = page;
+		this.engine.tableStartRow = Math.max(0, Math.min(this.engine.tableStartRow, count - page));
+
+		// position the rows that fit and hide the others
+		this.identifyRuleRows = [];
+		for (i = 0; i < count; i += 1) {
+			height = (i >= rows.length) ? ViewConstants.identifyRuleHeight : rowHeight;
+			if (i < (this.engine.tableStartRow | 0) || y + height > limit) {
+				if (i < rows.length) {
+					rows[i][0].deleted = true;
+					rows[i][1].deleted = true;
+				}
+				if (i >= (this.engine.tableStartRow | 0)) {
+					// nothing after this row can be displayed
+					y = limit;
+				}
+			} else {
+				if (i < rows.length) {
+					rows[i][0].deleted = false;
+					rows[i][1].deleted = false;
+					rows[i][0].setPosition(Menu.north, rows[i][0].relX, y);
+					rows[i][1].setPosition(Menu.north, rows[i][1].relX, y);
+				} else {
+					this.identifyRuleRows[this.identifyRuleRows.length] = [lines[i - rows.length][0], lines[i - rows.length][1], y];
+				}
+				y += height;
+			}
 		}
 	};
 
@@ -6918,7 +6960,8 @@ This file is part of LifeViewer
 			this.xyLabel.deleted = !this.statsOn;
 		} else {
 			// read the state
-			stateDisplay = this.engine.getState(this.cellX, this.cellY, this.multiStateView && this.viewOnly);
+			// (two state patterns with errors use the same internal states as Life)
+			stateDisplay = this.engine.getState(this.cellX, this.cellY, this.multiStateView && this.viewOnly && this.engine.multiNumStates > 2);
 			rawState = this.engine.getStateNumber(this.cellX, this.cellY);
 
 			// display Golly's coordinates for the cell
@@ -6968,6 +7011,9 @@ This file is part of LifeViewer
 							(this.engine.isTriangular && (this.cellY === bottomY - 1 || this.cellY === topY + 1) && (this.cellX === leftX - 2))) &&
 							!(this.engine.isHex && ((this.cellX === rightX + 1 && this.cellY === bottomY - 1) || (this.cellX === leftX - 1 && this.cellY === topY + 1)))) {
 							cellName = "[bounded]";
+
+							// (the edge is not always drawn in the grid)
+							rawState = this.engine.boundedBorderColour;
 						} else {
 							cellName = "[background]";
 						}
@@ -7041,7 +7087,7 @@ This file is part of LifeViewer
 						this.scrollErrorsDown(this, (-mouseZoom / 125) * 3);
 					}
 				} else {
-					if (this.resultsDisplayed && this.identifyTableOrMap() && this.engine.tableMaxRow !== 0) {
+					if (this.resultsDisplayed && this.engine.tableMaxRow !== 0) {
 						this.wheelTable(mouseZoom);
 					} else {
 						// update the zoom if controls not locked
@@ -7664,7 +7710,7 @@ This file is part of LifeViewer
 			me.menuManager.setAutoUpdate(true);
 		}
 
-		// draw grid (disable tilt if selection displayed)
+		// draw grid (disable tilt if editing)
 		me.engine.drawGrid(me.canTilt());
 
 		// check if hexagons or triangles should be drawn
@@ -7748,7 +7794,7 @@ This file is part of LifeViewer
 
 			// check for grid capture or black and white capture
 			if (me.screenShotScheduled >= 2) {
-				// restore grid (disable tilt if selection displayed)
+				// restore grid (disable tilt if editing)
 				me.engine.drawGrid(me.canTilt());
 
 				// check if hexagons or triangles should be drawn
@@ -7790,7 +7836,7 @@ This file is part of LifeViewer
 		// don't draw identify results if Hide GUI enabled with playback on
 		if (!(me.hideGUI && me.generationOn)) {
 			// draw identify table, cell period map or frequency period map, or the range of rules
-			if (me.resultsDisplayed && ((me.identifyTableOrMap() && me.engine.cellPeriod !== null) || (me.identifyDisplayMode === ViewConstants.identifyDisplayRules && me.engine.ruleRange.length > 0))) {
+			if (me.resultsDisplayed && ((me.identifyTableOrMap() && me.engine.cellPeriod !== null) || (me.identifyDisplayMode === ViewConstants.identifyDisplayResults && me.engine.ruleRange.length > 0))) {
 				// don't display if Help, Errors or Settings open
 				if (me.displayHelp === 0 && me.displayErrors === 0 && me.navToggle.current[0] === false) {
 					switch (me.identifyDisplayMode) {
@@ -7803,9 +7849,10 @@ This file is part of LifeViewer
 							me.engine.drawCellMap(me.identifyBannerLabel, me.identifyDisplayType);
 							break;
 
-						case ViewConstants.identifyDisplayRules:
-							// draw the rules below the main banner
-							me.engine.drawRuleRange(me.identifyBannerLabel);
+						case ViewConstants.identifyDisplayResults:
+							// draw the rules below the results
+							me.layoutResults();
+							me.engine.drawRuleRows(me.identifyBannerLabel, me.identifyRuleRows);
 							break;
 					}
 				}
@@ -8086,53 +8133,57 @@ This file is part of LifeViewer
 		this.identifyCloseButton.deleted = hide || !this.resultsDisplayed || settingsMenuOpen;
 
 		// identify cell period display and save buttons
-		this.identifyModeToggle.deleted = hide || !this.resultsDisplayed || (this.engine.cellPeriod === null && this.engine.ruleRange.length === 0) || settingsMenuOpen;
-		this.identifyModeToggle.itemLocked[ViewConstants.identifyDisplayTable] = (this.engine.cellPeriod === null);
-		this.identifyModeToggle.itemLocked[ViewConstants.identifyDisplayMap] = (this.engine.cellPeriod === null);
-		this.identifyModeToggle.itemLocked[ViewConstants.identifyDisplayRules] = (this.engine.ruleRange.length === 0);
-		this.identifyTypeToggle.deleted = hide || !this.resultsDisplayed || this.engine.cellPeriod === null || settingsMenuOpen;
-		this.identifySaveCellMapButton.deleted = hide || !this.resultsDisplayed || (this.engine.cellPeriod === null && this.identifyDisplayMode !== ViewConstants.identifyDisplayRules) || settingsMenuOpen;
+		this.identifyModeToggle.deleted = hide || !this.resultsDisplayed || this.engine.cellPeriod === null || settingsMenuOpen;
+		this.identifyTypeToggle.deleted = this.identifyModeToggle.deleted;
 
 		// this button copies the rules when they are displayed
-		if (this.identifyDisplayMode === ViewConstants.identifyDisplayRules) {
+		if (this.identifyDisplayMode === ViewConstants.identifyDisplayResults && this.engine.ruleRange.length > 0) {
+			this.identifySaveCellMapButton.deleted = shown;
 			this.identifySaveCellMapButton.locked = !this.resultsDisplayed;
 			this.identifySaveCellMapButton.icon = this.iconManager.icon("copy");
 			this.identifySaveCellMapButton.toolTip = "copy rules [D]";
 		} else {
+			this.identifySaveCellMapButton.deleted = this.identifyModeToggle.deleted;
 			this.identifySaveCellMapButton.locked = (this.identifyDisplayMode !== ViewConstants.identifyDisplayMap);
 			this.identifySaveCellMapButton.icon = this.iconManager.icon("download");
 			this.identifySaveCellMapButton.toolTip = "download cell map [D]";
 		}
 
 		// identify results
-		shown = shown || this.identifyDisplayMode === ViewConstants.identifyDisplayMap; 
-		this.identifyBannerLabel.deleted = shown;
-		shown = shown || (this.lastIdentifyType === "Oscillator" && this.identifyDisplayMode !== ViewConstants.identifyDisplayResults) || this.identifyDisplayMode === ViewConstants.identifyDisplayRules;
-		this.identifyCellsLabel.deleted = shown;
-		this.identifyBoxLabel.deleted = shown || this.engine.isTriangular;
-		this.identifyDirectionLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship");
-		this.identifyPeriodLabel.deleted = shown || (this.lastIdentifyType === "Still Life");
-		this.identifyModLabel.deleted = shown || (this.engine.isTriangular && this.lastIdentifyType === "Still Life");
-		this.identifyActiveLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator");
-		this.identifySlopeLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship") || (this.engine.isHex || this.engine.isTriangular);
-		this.identifySpeedLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship");
-		this.identifyHeatLabel.deleted = shown || (this.lastIdentifyType === "Still Life") || (this.engine.altSpecified || (this.engine.isRuleTree && this.engine.multiNumStates > 2));
-		this.identifyTemperatureLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator") || (this.engine.isRuleTree && this.engine.multiNumStates > 2);
-		this.identifyVolatilityLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator");
-		this.identifyCellsValueLabel.deleted = shown;
-		this.identifyBoxValueLabel.deleted = shown || this.engine.isTriangular;
-		this.identifyDirectionValueLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship");
-		this.identifyPeriodValueLabel.deleted = shown || (this.lastIdentifyType === "Still Life");
-		this.identifyModValueLabel.deleted = shown || (this.engine.isTriangular && this.lastIdentifyType === "Still Life");
-		this.identifyActiveValueLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator");
-		this.identifySlopeValueLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship") || (this.engine.isHex || this.engine.isTriangular);
-		this.identifySpeedValueLabel.deleted = shown || (this.lastIdentifyType !== "Spaceship");
-		this.identifyHeatValueLabel.deleted = shown || (this.lastIdentifyType === "Still Life") || this.engine.altSpecified || (this.engine.isRuleTree && this.engine.multiNumStates > 2);
-		this.identifyTemperatureValueLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator") || (this.engine.isRuleTree && this.engine.multiNumStates > 2);
-		this.identifyVolatilityValueLabel.deleted = shown || (this.lastIdentifyType !== "Oscillator");
+		this.identifyBannerLabel.deleted = shown || this.identifyDisplayMode === ViewConstants.identifyDisplayMap;
+		this.identifyCellsLabel.deleted = true;
+		this.identifyBoxLabel.deleted = true;
+		this.identifyMinBoxLabel.deleted = true;
+		this.identifyMaxBoxLabel.deleted = true;
+		this.identifyDirectionLabel.deleted = true;
+		this.identifyPeriodLabel.deleted = true;
+		this.identifyModLabel.deleted = true;
+		this.identifyActiveLabel.deleted = true;
+		this.identifySlopeLabel.deleted = true;
+		this.identifySpeedLabel.deleted = true;
+		this.identifyHeatLabel.deleted = true;
+		this.identifyTemperatureLabel.deleted = true;
+		this.identifyVolatilityLabel.deleted = true;
+		this.identifyCellsValueLabel.deleted = true;
+		this.identifyBoxValueLabel.deleted = true;
+		this.identifyMinBoxValueLabel.deleted = true;
+		this.identifyMaxBoxValueLabel.deleted = true;
+		this.identifyDirectionValueLabel.deleted = true;
+		this.identifyPeriodValueLabel.deleted = true;
+		this.identifyModValueLabel.deleted = true;
+		this.identifyActiveValueLabel.deleted = true;
+		this.identifySlopeValueLabel.deleted = true;
+		this.identifySpeedValueLabel.deleted = true;
+		this.identifyHeatValueLabel.deleted = true;
+		this.identifyTemperatureValueLabel.deleted = true;
+		this.identifyVolatilityValueLabel.deleted = true;
+		if (!shown && this.identifyDisplayMode === ViewConstants.identifyDisplayResults) {
+			// show the ones for this pattern that fit
+			this.layoutResults();
+		}
 
 		// identify page up and down buttons
-		shown = hide || !this.resultsDisplayed || !this.identifyTableOrMap() || (this.engine.tableMaxRow === 0 ? true : this.engine.tableMaxRow <= this.engine.tablePageSize) || settingsMenuOpen;
+		shown = shown || (this.engine.tableMaxRow === 0 ? true : this.engine.tableMaxRow <= this.engine.tablePageSize);
 		this.identifyPageUpButton.deleted = shown;
 		this.identifyPageDownButton.deleted = shown;
 
@@ -8299,9 +8350,10 @@ This file is part of LifeViewer
 		this.historyFitButton.deleted = shown;
 		this.throttleToggle.deleted = shown;
 		this.showLagToggle.deleted = shown;
-		this.killButton.deleted = shown;
+		// (Kill Gliders needs an unbounded grid and Show Density needs a bounded grid so they use the same position)
+		this.killButton.deleted = shown || this.engine.boundedGridType !== -1;
 		this.autoHideButton.deleted = shown;
-		this.densityButton.deleted = shown;
+		this.densityButton.deleted = shown || this.engine.boundedGridType === -1;
 		this.densityButton.locked = !this.finitelyBounded();
 		this.defaultSpeedToggle.deleted = shown;
 		this.saveDefaultSpeedButton.deleted = shown;
@@ -8460,8 +8512,8 @@ This file is part of LifeViewer
 		this.nudgeDownButton.deleted = shown;
 		this.nudgeUpLeftButton.deleted = shown || !(this.engine.isHex || this.engine.isTriangular);
 		this.nudgeDownRightButton.deleted = shown || !(this.engine.isHex || this.engine.isTriangular);
-		this.flip60Button.deleted = shown || !(this.engine.isHex || this.engine.isTriangular);
-		this.flip120Button.deleted = shown || !(this.engine.isHex || this.engine.isTriangular);
+		this.flip60Button.deleted = shown;
+		this.flip120Button.deleted = shown;
 		this.flip30Button.deleted = shown || !(this.engine.isHex || this.engine.isTriangular);
 		this.flip150Button.deleted = shown || !(this.engine.isHex || this.engine.isTriangular);
 		this.flipXButton.deleted = shown;
@@ -9106,7 +9158,12 @@ This file is part of LifeViewer
 								me.identifyCellsValueLabel.toolTip = "min | max | average";
 							}
 							me.identifyBoxValueLabel.preText = me.lastIdentifyBox;
-							me.identifyBoxValueLabel.toolTip = me.engine.isHex ? "width | height | diagonal" : "";
+							me.identifyBoxValueLabel.toolTip = me.lastIdentifyType === "Still Life" ? "" : "all generations";
+							if (me.engine.isHex) {
+								me.identifyBoxValueLabel.toolTip = "width | height | diagonal" + (me.identifyBoxValueLabel.toolTip === "" ? "" : " for " + me.identifyBoxValueLabel.toolTip);
+							}
+							me.identifyMinBoxValueLabel.preText = me.engine.identifyMinBoxText;
+							me.identifyMaxBoxValueLabel.preText = me.engine.identifyMaxBoxText;
 							me.identifyDirectionValueLabel.preText = me.lastIdentifyDirection;
 							me.identifyPeriodValueLabel.preText = me.lastIdentifyPeriod;
 							me.identifySlopeValueLabel.preText = me.lastIdentifySlope;
@@ -12460,8 +12517,8 @@ This file is part of LifeViewer
 						if (me.displayErrors) {
 							me.dragErrors(me, y);
 						} else {
-							// check if Cell Period Table or Cell Frequency Table are displayed
-							if (me.resultsDisplayed && me.identifyTableOrMap() && me.engine.tableMaxRow !== 0) {
+							// check if Identify results that can scroll are displayed
+							if (me.resultsDisplayed && me.engine.tableMaxRow !== 0) {
 								me.dragTable(me, y);
 							} else {
 								// check if panning
@@ -13044,6 +13101,8 @@ This file is part of LifeViewer
 		this.iconManager.add("flip120", w, h);
 		this.iconManager.add("flip30", w, h);
 		this.iconManager.add("flip150", w, h);
+		this.iconManager.add("flip45", w, h);
+		this.iconManager.add("flip135", w, h);
 	};
 
 	// check if a point is on a flip icon: a dashed mirror line with a filled triangle on one side and its outline on the other
@@ -13088,10 +13147,11 @@ This file is part of LifeViewer
 			/** @const {Array<Array<number>>} */ extra = [
 				[28, -1, 0], [29, -1, 90],
 				[first, 40, 30], [first + 1, 40, -30], [first + 2, 41, 30], [first + 3, 41, -30],
-				[first + 4, -1, 30], [first + 5, -1, -30], [first + 6, -1, 60], [first + 7, -1, -60]
+				[first + 4, -1, 30], [first + 5, -1, -30], [first + 6, -1, 60], [first + 7, -1, -60],
+				[first + 8, -1, 45], [first + 9, -1, -45]
 			],
 
-			/** @const {number} */ width = (first + 8) * w,
+			/** @const {number} */ width = (first + 10) * w,
 			/** @type {ImageData} */ result = this.mainContext.createImageData(width, icons.height),
 			/** @const {Uint32Array} */ source = new Uint32Array(icons.data.buffer),
 			/** @const {Uint32Array} */ dest = new Uint32Array(result.data.buffer),
@@ -15201,7 +15261,7 @@ This file is part of LifeViewer
 
 	// identify save cell map button
 	View.prototype.identifySavePressed = function(/** @type {View} */ me) {
-		if (me.identifyDisplayMode === ViewConstants.identifyDisplayRules) {
+		if (me.identifyDisplayMode === ViewConstants.identifyDisplayResults) {
 			me.copyToClipboard(me, me.ruleRangeAsText());
 			me.menuManager.notification.notify("Copied rules to clipboard", 15, 120, 15, true);
 		} else {
@@ -15222,7 +15282,7 @@ This file is part of LifeViewer
 		return result;
 	};
 
-	// check whether the identify table or map are displayed (rather than the results or rules)
+	// check whether the identify table or map are displayed (rather than the results)
 	/** @returns {boolean} */
 	View.prototype.identifyTableOrMap = function() {
 		return this.identifyDisplayMode === ViewConstants.identifyDisplayTable || this.identifyDisplayMode === ViewConstants.identifyDisplayMap;
@@ -18213,8 +18273,34 @@ This file is part of LifeViewer
 		}
 	};
 
-	// rotate paste
-	View.prototype.rotatePaste = function(/** @type {View} */ me, /** @type {boolean} */ clockwise) {
+	// rotate a PCA cell, or with flip set mirror it in a diagonal
+	/** @returns {number} */
+	View.prototype.rotatePCAState = function(/** @type {number} */ state, /** @type {boolean} */ clockwise, /** @type {boolean} */ flip) {
+		var	/** @type {number} */ result = 0;
+
+		// north, east, south and west are 1, 2, 4 and 8
+		if (flip) {
+			if (clockwise) {
+				// swap north with east and south with west
+				result = ((state & 5) << 1) | ((state & 10) >> 1);
+			} else {
+				// swap north with west and east with south
+				result = ((state & 1) << 3) | ((state & 8) >> 3) | ((state & 2) << 1) | ((state & 4) >> 1);
+			}
+		} else {
+			if (clockwise) {
+				result = ((state << 1) & 15) | ((state & 8) >> 3);
+			} else {
+				result = (state >> 1) | ((state & 1) << 3);
+			}
+		}
+
+		return result;
+	};
+
+	// rotate paste, or with flip set mirror in the diagonal going up to the right (clockwise) or left (not clockwise) on a square grid
+	// (a diagonal flip moves cells horizontally the same as the rotation and vertically the same as the opposite rotation)
+	View.prototype.rotatePaste = function(/** @type {View} */ me, /** @type {boolean} */ clockwise, /** @type {boolean} */ flip) {
 		var	/** @type {number} */ w = me.pasteWidth,
 			/** @type {number} */ h = me.pasteHeight,
 			/** @type {number} */ x = 0,
@@ -18229,27 +18315,17 @@ This file is part of LifeViewer
 		}
 
 		// rotate the mask
-		me.permutePasteMask(me, function(/** @type {number} */ px, /** @type {number} */ py) {return clockwise ? px * h + (h - py - 1) : (w - px - 1) * h + py;});
+		me.permutePasteMask(me, function(/** @type {number} */ px, /** @type {number} */ py) {return (clockwise !== flip ? px : w - px - 1) * h + (clockwise ? h - py - 1 : py);});
 
 		// rotate cells into new buffer
 		newBuffer = /** @type {!Uint8Array} */ (me.engine.allocator.allocate(Type.Uint8, w * h, "View.pasteBuffer", false));
 		for (y = 0; y < h; y += 1) {
 			for (x = 0; x < w; x += 1) {
+				value = me.pasteBuffer[y * w + x];
 				if (me.engine.isPCA) {
-					if (clockwise) {
-						value = me.pasteBuffer[y * w + x];
-						newBuffer[x * h + (h - y - 1)] = ((value << 1) & 15) | ((value & 8) >> 3);
-					} else {
-						value = me.pasteBuffer[y * w + x];
-						newBuffer[(w - x - 1) * h + y] = ((value >> 1) & 15) | ((value & 1) << 3);
-					}
-				} else {
-					if (clockwise) {
-						newBuffer[x * h + (h - y - 1)] = me.pasteBuffer[y * w + x];
-					} else {
-						newBuffer[(w - x - 1) * h + y] = me.pasteBuffer[y * w + x];
-					}
+					value = me.rotatePCAState(value, clockwise, flip);
 				}
+				newBuffer[(clockwise !== flip ? x : w - x - 1) * h + (clockwise ? h - y - 1 : y)] = value;
 			}
 		}
 
@@ -18270,7 +18346,7 @@ This file is part of LifeViewer
 		if (me.engine.isHex || me.engine.isTriangular) {
 			me.transformSelection(me, clockwise ? HexOp.rotateCW : HexOp.rotateCCW, comment);
 		} else {
-			me.rotateSelection90(me, clockwise, comment);
+			me.rotateSelection90(me, clockwise, false, comment);
 		}
 	};
 
@@ -18467,8 +18543,8 @@ This file is part of LifeViewer
 		//}
 	//};
 
-	// rotate selection
-	View.prototype.rotateSelection90 = function(/** @type {View} */ me, /** @type {boolean} */ clockwise, /** @type {string} */ comment) {
+	// rotate selection, or with flip set mirror in a diagonal (see rotatePaste)
+	View.prototype.rotateSelection90 = function(/** @type {View} */ me, /** @type {boolean} */ clockwise, /** @type {boolean} */ flip, /** @type {string} */ comment) {
 		var	/** @type {BoundingBox} */ box = me.selectionBox,
 			/** @type {number} */ x1 = box.leftX,
 			/** @type {number} */ x2 = box.rightX,
@@ -18586,13 +18662,13 @@ This file is part of LifeViewer
 			// check if rotation fits in bounded grid if specified
 			if (me.engine.boundedGridType !== -1) {
 				if (box.leftX + xOff < leftX || box.rightX + xOff > rightX || box.bottomY + yOff < bottomY || box.topY + yOff > topY) {
-					me.menuManager.notification.notify("Rotation does not fit in bounded grid", 15, 180, 15, true);
+					me.menuManager.notification.notify((flip ? "Flip" : "Rotation") + " does not fit in bounded grid", 15, 180, 15, true);
 					rotateFits = false;
 				}
 			} else {
 				// check if rotation has grown the grid and was clipped
 				if (me.checkSelectionSize(me)) {
-					me.menuManager.notification.notify("Rotation does not fit on grid", 15, 180, 15, true);
+					me.menuManager.notification.notify((flip ? "Flip" : "Rotation") + " does not fit on grid", 15, 180, 15, true);
 					rotateFits = false;
 				} else {
 					// recompute offset in case grid grew
@@ -18631,15 +18707,18 @@ This file is part of LifeViewer
 			} else {
 				// adjust for direction of rotation
 				if (clockwise) {
-					firstNewY = newBottomY;
 					newX = newRightX;
-					newYInc = 1;
 					newXInc = -1;
 				} else {
-					firstNewY = newTopY;
 					newX = newLeftX;
-					newYInc = -1;
 					newXInc = 1;
+				}
+				if (clockwise !== flip) {
+					firstNewY = newBottomY;
+					newYInc = 1;
+				} else {
+					firstNewY = newTopY;
+					newYInc = -1;
 				}
 
 				// allocate the cells
@@ -18656,11 +18735,7 @@ This file is part of LifeViewer
 							}
 						} else {
 							if (me.engine.isPCA) {
-								if (clockwise) {
-									state = ((state << 1) & 15) | ((state & 8) >> 3);
-								} else {
-									state = ((state >> 1) & 15) | ((state & 1) << 3);
-								}
+								state = me.rotatePCAState(state, clockwise, flip);
 							}
 						}
 						cells[i] = newX;
@@ -18786,7 +18861,7 @@ This file is part of LifeViewer
 		}
 	};
 
-	// flip in a diagonal line on a hexagonal or triangular grid
+	// flip the selection or paste in a diagonal line on a hexagonal or triangular grid
 	View.prototype.flipDiagonal = function(/** @type {View} */ me, /** @type {number} */ op, /** @type {number} */ angle) {
 		if (!me.viewOnly && (me.engine.isHex || me.engine.isTriangular)) {
 			if (me.isPasting) {
@@ -18800,14 +18875,36 @@ This file is part of LifeViewer
 		}
 	};
 
-	// flip in the line at 60 degrees pressed
-	View.prototype.flip60Pressed = function(/** @type {View} */ me) {
-		me.flipDiagonal(me, HexOp.flip60, 60);
+	// flip the selection or paste in a diagonal line on a square grid
+	View.prototype.flipDiagonalSquare = function(/** @type {View} */ me, /** @type {boolean} */ upRight) {
+		if (!me.viewOnly) {
+			if (me.isPasting) {
+				me.rotatePaste(me, upRight, true);
+			} else {
+				// do nothing if the pattern continues into the grid border
+				if (me.isSelection && !me.selectionCutByBorder()) {
+					me.rotateSelection90(me, upRight, true, "flip " + (upRight ? "45" : "135") + " degrees");
+				}
+			}
+		}
 	};
 
-	// flip in the line at 120 degrees pressed
+	// flip in the line at 60 degrees (45 on square grids) pressed
+	View.prototype.flip60Pressed = function(/** @type {View} */ me) {
+		if (me.engine.isHex || me.engine.isTriangular) {
+			me.flipDiagonal(me, HexOp.flip60, 60);
+		} else {
+			me.flipDiagonalSquare(me, true);
+		}
+	};
+
+	// flip in the line at 120 degrees (135 on square grids) pressed
 	View.prototype.flip120Pressed = function(/** @type {View} */ me) {
-		me.flipDiagonal(me, HexOp.flip120, 120);
+		if (me.engine.isHex || me.engine.isTriangular) {
+			me.flipDiagonal(me, HexOp.flip120, 120);
+		} else {
+			me.flipDiagonalSquare(me, false);
+		}
 	};
 
 	// flip in the line at 30 degrees pressed
@@ -18856,7 +18953,7 @@ This file is part of LifeViewer
 	View.prototype.rotateCWPressed = function(/** @type {View} */ me) {
 		if (!me.viewOnly) {
 			if (me.isPasting) {
-				me.rotatePaste(me, true);
+				me.rotatePaste(me, true, false);
 			} else {
 				me.rotateSelection(me, true, "rotate clockwise");
 			}
@@ -18867,7 +18964,7 @@ This file is part of LifeViewer
 	View.prototype.rotateCCWPressed = function(/** @type {View} */ me) {
 		if (!me.viewOnly) {
 			if (me.isPasting) {
-				me.rotatePaste(me, false);
+				me.rotatePaste(me, false, false);
 			} else {
 				me.rotateSelection(me, false, "rotate counter-clockwise");
 			}
@@ -19380,6 +19477,8 @@ This file is part of LifeViewer
 	View.prototype.toggleIdentifyDisplayMode = function(/** @type {number} */ newValue, /** @type {boolean} */ change, /** @type {View} */ me) {
 		if (change) {
 			me.identifyDisplayMode = newValue;
+			me.engine.tableStartRow = 0;
+			me.engine.tableMaxRow = 0;
 			me.updateIdentifyDisplay();
 		}
 
@@ -19392,7 +19491,7 @@ This file is part of LifeViewer
 		if (change) {
 			me.identifyDisplayType = newValue;
 
-			// if the mode is Results or Rules then switch to Map
+			// if the mode is Results then switch to Map
 			if (!me.identifyTableOrMap()) {
 				me.identifyModeToggle.current = me.toggleIdentifyDisplayMode(ViewConstants.identifyDisplayMap, true, me);
 			}
@@ -20274,6 +20373,12 @@ This file is part of LifeViewer
 			// flip controls (in order of mirror line angle) are together on the top row with the nudge controls below
 			this.flipYButton.setPosition(Menu.southEast, -310, -220);
 			this.flipXButton.setPosition(Menu.southEast, -175, -220);
+			this.flip60Button.setPosition(Menu.southEast, -220, -220);
+			this.flip60Button.icon = this.iconManager.icon("flip60");
+			this.flip60Button.toolTip = "flip in 60 degree line [" + this.altKeyText + " []";
+			this.flip120Button.setPosition(Menu.southEast, -130, -220);
+			this.flip120Button.icon = this.iconManager.icon("flip120");
+			this.flip120Button.toolTip = "flip in 120 degree line [" + this.altKeyText + " ]]";
 			this.nudgeLeftButton.setPosition(Menu.southEast, -355, -175);
 			this.nudgeRightButton.setPosition(Menu.southEast, -310, -175);
 			this.nudgeUpButton.setPosition(Menu.southEast, -265, -175);
@@ -20284,9 +20389,15 @@ This file is part of LifeViewer
 			this.nudgeDownButton.icon = this.iconManager.icon("nudgedown");
 			this.nudgeDownButton.toolTip = "nudge down [" + this.altKeyText + " Down]";
 
-			// nudge controls are above and flip controls are next to rotate
-			this.flipXButton.setPosition(Menu.southEast, -265, -85);
-			this.flipYButton.setPosition(Menu.southEast, -220, -85);
+			// flip controls (in order of mirror line angle) are together on the top row with the nudge controls below
+			this.flipYButton.setPosition(Menu.southEast, -220, -220);
+			this.flipXButton.setPosition(Menu.southEast, -130, -220);
+			this.flip60Button.setPosition(Menu.southEast, -175, -220);
+			this.flip60Button.icon = this.iconManager.icon("flip45");
+			this.flip60Button.toolTip = "flip in 45 degree line [" + this.altKeyText + " []";
+			this.flip120Button.setPosition(Menu.southEast, -85, -220);
+			this.flip120Button.icon = this.iconManager.icon("flip135");
+			this.flip120Button.toolTip = "flip in 135 degree line [" + this.altKeyText + " ]]";
 			this.nudgeLeftButton.setPosition(Menu.southEast, -265, -175);
 			this.nudgeRightButton.setPosition(Menu.southEast, -220, -175);
 			this.nudgeUpButton.setPosition(Menu.southEast, -175, -175);
@@ -20583,6 +20694,8 @@ This file is part of LifeViewer
 		// create identify results labels
 		this.identifyCellsLabel = this.viewMenu.addLabelItem(Menu.north, -160, 140, 160, 32, "Cells");
 		this.identifyBoxLabel = this.viewMenu.addLabelItem(Menu.north, -160, 180, 160, 32, "Bounding Box");
+		this.identifyMinBoxLabel = this.viewMenu.addLabelItem(Menu.north, -160, 180, 160, 32, "Min Box");
+		this.identifyMaxBoxLabel = this.viewMenu.addLabelItem(Menu.north, -160, 180, 160, 32, "Max Box");
 		this.identifyDirectionLabel = this.viewMenu.addLabelItem(Menu.north, -160, 240, 160, 32, "Direction");
 		this.identifyPeriodLabel = this.viewMenu.addLabelItem(Menu.north, -160, 280, 160, 32, "Period");
 		this.identifySlopeLabel = this.viewMenu.addLabelItem(Menu.north, -160, 320, 160, 32, "Slope");
@@ -20596,6 +20709,10 @@ This file is part of LifeViewer
 		// create identify results values
 		this.identifyCellsValueLabel = this.viewMenu.addLabelItem(Menu.north, 80, 140, 320, 32, "");
 		this.identifyBoxValueLabel = this.viewMenu.addLabelItem(Menu.north, 80, 180, 320, 32, "");
+		this.identifyMinBoxValueLabel = this.viewMenu.addLabelItem(Menu.north, 80, 180, 320, 32, "");
+		this.identifyMinBoxValueLabel.toolTip = "smallest bounding box in one generation";
+		this.identifyMaxBoxValueLabel = this.viewMenu.addLabelItem(Menu.north, 80, 180, 320, 32, "");
+		this.identifyMaxBoxValueLabel.toolTip = "largest bounding box in one generation";
 		this.identifyDirectionValueLabel = this.viewMenu.addLabelItem(Menu.north, 80, 220, 320, 32, "");
 		this.identifyPeriodValueLabel = this.viewMenu.addLabelItem(Menu.north, 80, 260, 320, 32, "");
 		this.identifySlopeValueLabel = this.viewMenu.addLabelItem(Menu.north, 80, 300, 320, 32, "");
@@ -20938,7 +21055,7 @@ This file is part of LifeViewer
 		this.autoHideButton.toolTip = ["toggle hide UI on playback [" + this.altKeyText + " U]"];
 
 		// density button
-		this.densityButton = this.viewMenu.addListItem(this.viewDensityToggle, Menu.middle, 0, 100, 180, 40, ["Show Density"], [this.densityEnabled], Menu.multi);
+		this.densityButton = this.viewMenu.addListItem(this.viewDensityToggle, Menu.middle, -100, 0, 180, 40, ["Show Density"], [this.densityEnabled], Menu.multi);
 		this.densityButton.toolTip = ["toggle density or births and deaths for bounded grids [Shift D]"];
 
 		// default speed toggle button
@@ -21068,8 +21185,8 @@ This file is part of LifeViewer
 		this.identifyCloseButton.toolTip = "close results [Esc]";
 
 		// identify results display mode
-		this.identifyModeToggle = this.viewMenu.addListItem(this.toggleIdentifyDisplayMode, Menu.northEast, -40, 45, 40, 160, ["Res", "Tbl", "Map", "Rule"], this.identifyDisplayMode, Menu.single);
-		this.identifyModeToggle.toolTip = ["show Identify results [Shift F6]", "table [E]", "map [E]", "minimum and maximum rules [E]"];
+		this.identifyModeToggle = this.viewMenu.addListItem(this.toggleIdentifyDisplayMode, Menu.northEast, -40, 45, 40, 120, ["Res", "Tbl", "Map"], this.identifyDisplayMode, Menu.single);
+		this.identifyModeToggle.toolTip = ["show Identify results [Shift F6]", "table [E]", "map [E]"];
 		this.identifyModeToggle.setFont("15px Arial");
 		this.identifyModeToggle.textOrientation = Menu.horizontal;
 
@@ -21086,12 +21203,12 @@ This file is part of LifeViewer
 		// identify page up button
 		this.identifyPageUpButton = this.viewMenu.addButtonItem(this.identifyPageUpPressed, Menu.northEast, -40, 45, 40, 40, "");
 		this.identifyPageUpButton.icon = this.iconManager.icon("nudgeup");
-		this.identifyPageUpButton.toolTip = "scroll table up [PgUp]";
+		this.identifyPageUpButton.toolTip = "scroll up [PgUp]";
 
 		// identify page down button
 		this.identifyPageDownButton = this.viewMenu.addButtonItem(this.identifyPageDownPressed, Menu.northEast, -40, 45, 40, 40, "");
 		this.identifyPageDownButton.icon = this.iconManager.icon("nudgedown");
-		this.identifyPageDownButton.toolTip = "scroll table down [PgDown]";
+		this.identifyPageDownButton.toolTip = "scroll down [PgDown]";
 
 		// graph close button
 		this.graphCloseButton = this.viewMenu.addButtonItem(this.graphClosePressed, Menu.northEast, -40, 45, 40, 40, "\u00D7");
@@ -21405,7 +21522,7 @@ This file is part of LifeViewer
 		this.nudgeDownButton.icon = this.iconManager.icon("nudgedown");
 		this.nudgeDownButton.toolTip = "nudge down [" + this.altKeyText + " Down]";
 
-		// add the extra nudge and flip buttons for hexagonal and triangular grids
+		// add the diagonal flip buttons, and the extra nudge and flip buttons for hexagonal and triangular grids
 		this.nudgeUpLeftButton = this.viewMenu.addButtonItem(this.nudgeUpLeftPressed, Menu.southEast, -175, -175, 40, 40, "");
 		this.nudgeUpLeftButton.icon = this.iconManager.icon("nudgeupleft");
 		this.nudgeUpLeftButton.toolTip = "nudge up left [" + this.altKeyText + " Shift Up]";
