@@ -178,7 +178,7 @@ This file is part of LifeViewer
 	KeyProcessor.processKeyPhoto = function(/** @type {View} */ me, /** @type {number} */ keyCode, /** @type {KeyboardEvent} */ event) {
 		// flag event processed
 		var	/** @type {boolean} */ processed = true,
-			/** @type {boolean} */ shiftKey = event.shiftKey,
+			/** @type {boolean} */ shiftKey = event.shiftKey,	// not used here: kept to match the other processKey functions
 			/** @type {boolean} */ ctrlKey = event.ctrlKey,
 			/** @type {boolean} */ metaKey = event.metaKey,
 			/** @type {boolean} */ altKey = event.altKey;
@@ -347,7 +347,11 @@ This file is part of LifeViewer
 						break;
 					// up for nudge up
 					case 38:
-						me.pasteOffset(me, 0, -1);
+						if (shiftKey && (me.engine.isHex || me.engine.isTriangular)) {
+							me.nudgeUpLeftPressed(me);
+						} else {
+							me.pasteOffset(me, 0, -1);
+						}
 						break;
 					// right for nudge right
 					case 39:
@@ -355,17 +359,16 @@ This file is part of LifeViewer
 						break;
 					// down for nudge down
 					case 40:
-						me.pasteOffset(me, 0, 1);
+						if (shiftKey && (me.engine.isHex || me.engine.isTriangular)) {
+							me.nudgeDownRightPressed(me);
+						} else {
+							me.pasteOffset(me, 0, 1);
+						}
 						break;
 					// Alt-Del for clear marked [R]History cells
 					case 46:
-						if (me.engine.isLifeHistory || me.engine.isSuper) {
-							me.clearCells(me, true, true);
-							if (me.engine.isLifeHistory) {
-								me.menuManager.notification.notify("Cleared [R]History marked cells", 15, 120, 15, true);
-							} else {
-								me.menuManager.notification.notify("Cleared [R]Super marked cells", 15, 120, 15, true);
-							}
+						if (me.clearCells(me, true, true) > 0) {
+							me.menuManager.notification.notify("Cleared " + (me.engine.isLifeHistory ? "[R]History" : "[R]Super") + " marked cells", 15, 120, 15, true);
 						}
 						break;
 
@@ -635,6 +638,22 @@ This file is part of LifeViewer
 					case 191:
 						if (!me.angleItem.locked) {
 							me.snapToNearest45Pressed(me);
+						}
+						break;
+
+					// [ and ] to flip diagonally on hexagonal and triangular grids
+					case 219:
+						if (shiftKey) {
+							me.flip30Pressed(me);
+						} else {
+							me.flip60Pressed(me);
+						}
+						break;
+					case 221:
+						if (shiftKey) {
+							me.flip150Pressed(me);
+						} else {
+							me.flip120Pressed(me);
 						}
 						break;
 
@@ -1057,14 +1076,16 @@ This file is part of LifeViewer
 					// check for ctrl
 					if (ctrlKey) {
 						if (altKey) {
-							me.clearCells(me, false, false);
-							value = me.drawState;
-							if (me.engine.multiNumStates > 2 && !(me.engine.isNone || me.engine.isPCA || me.engine.isRuleTree || me.engine.isSuper || me.engine.isExtended) && value > 0) {
-								value = me.engine.multiNumStates - value;
-							}
-							if (me.engine.isRuleTree) {
-								me.menuManager.notification.notify("Cleared state " + value + " cells", 15, 120, 15, true);
-							} else {
+							if (!me.viewOnly) {
+								me.clearCells(me, false, false);
+								value = me.drawState;
+								if (me.engine.multiNumStates > 2 && !(me.engine.isNone || me.engine.isPCA || me.engine.isRuleTree || me.engine.isSuper || me.engine.isExtended) && value > 0) {
+									value = me.engine.multiNumStates - value;
+								}
+								if (me.engine.isRuleTree) {
+									me.menuManager.notification.notify("Cleared state " + value + " cells", 15, 120, 15, true);
+								}
+						} else {
 								me.menuManager.notification.notify("Cleared " + me.getStateName(value) + " cells", 15, 120, 15, true);
 							}
 						} else {
@@ -1685,8 +1706,8 @@ This file is part of LifeViewer
 					}
 				} else {
 					if (ctrlKey) {
-						value = me.clearCells(me, ctrlKey, false);
-						if (value) {
+						value = me.clearCells(me, true, false);
+						if (value > 0) {
 							if (me.engine.isLifeHistory) {
 								me.menuManager.notification.notify("Cleared [R]History cells", 15, 120, 15, true);
 							} else {
@@ -2266,7 +2287,7 @@ This file is part of LifeViewer
 					if (shiftKey) {
 						me.photosensitivityPressed(me);
 					} else {
-						if (!me.viewOnly) {
+						if (!(me.viewOnly || me.engine.isNone)) {
 							me.drawing = !me.drawing;
 							me.modeList.current = me.viewModeList((me.drawing ? ViewConstants.modeDraw : ViewConstants.modePan), true, me);
 							me.menuManager.notification.notify((me.drawing ? "Draw" : "Pan") + " Mode", 15, 40, 15, true);

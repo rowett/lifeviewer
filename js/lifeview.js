@@ -64,10 +64,7 @@ This file is part of LifeViewer
 		/** @type {string} */ repositoryLocation : "",
 
 		// repository rule postfix
-		/** @type {string} */ rulePostfix : "",
-
-		// patterns (in source RLE)
-		patterns : []
+		/** @type {string} */ rulePostfix : ""
 	},
 
 	// ViewConstants singleton
@@ -362,9 +359,6 @@ This file is part of LifeViewer
 		// state names for [R]History
 		/** @const {Array<string>} */ stateNames : ["dead", "alive", "history", "mark1", "markoff", "mark2", "kill"],
 
-		// display names for [R]History states
-		/** @const {Array<string>} */ stateDisplayNames : ["OFF", "ON", "HISTORY", "MARK1", "MARKOFF", "MARK2", "KILL"],
-
 		// min and max red shading for performance display
 		/** @const {number} */ perfMin : 0,
 		/** @const {number} */ perfMax : 16,
@@ -376,7 +370,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1409,
+		/** @const {number} */ versionBuild : 1410,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -557,6 +551,9 @@ This file is part of LifeViewer
 		// default width for the zoom slider (gets wider if the window is wider than the default)
 		/** @const {number} */ zoomSliderDefaultWidth : 172,
 
+		// how long (ms) after a touch mouse events are ignored since they are probably from the touch
+		/** @const {number} */ touchMouseDelay : 1000,
+
 		// maximum width for the zoom slider (gets wider if the window is wider than the default)
 		/** @const {number} */ zoomSliderMaxWidth : 292,
 
@@ -610,8 +607,8 @@ This file is part of LifeViewer
 		/** @type {Uint8Array} */ bitCounts16 : new Uint8Array(65536),
 
 		// frame rate measurement
-		/** @type {number} */ firstFrame : 0,
-		/** @type {number} */ frameTime : 0,
+		/** @type {number} */ lastFrame : 0,
+		/** @type {Array<number>} */ frameTimes : [],
 		/** @const {number} */ frameCount : 12,
 		/** @type {number} */ currentFrame : 0,
 		/** @type {number} */ refreshRate : 60,
@@ -709,41 +706,62 @@ This file is part of LifeViewer
 		return result;
 	};
 
-	// frame rate calculation function
-	Controller.frameRateMeasure = function() {
-		var	/** @type {number} */ i = 0,
-			/** @type {number} */ now = performance.now();
+	// compute the refresh rate from a list of measured frame times (ms)
+	/** @returns {number} */
+	Controller.rateFromFrameTimes = function(/** @type {Array<number>} */ frameTimes) {
+		var	/** @type {Array<number>} */ times = frameTimes.filter(time => time > 0).sort((a, b) => a - b),
+			/** @type {number} */ median = times[times.length >> 1],
+			/** @type {number} */ total = 0;
 
-		// skip the first frame since measurements show the performance is often unreliable
-		if (Controller.currentFrame <= 1) {
-			Controller.firstFrame = now;
+		// use the default if nothing could be measured
+		if (times.length === 0) {
+			return 60;
 		}
+
+		// average the frame times close to the median: this ignores dropped frames (common while the page is loading)
+		// but still works when the browser rounds times to the nearest millisecond
+		times = times.filter(time => time > median * 0.75 && time < median * 1.25);
+		times.forEach(time => {total += time;});
+
+		return 1000 * times.length / total;
+	};
+
+	// snap a measured refresh rate to the nearest known monitor refresh rate
+	/** @returns {number} */
+	Controller.snapRefreshRate = function(/** @type {number} */ rate) {
+		var	/** @const {Array<number>} */ rates = [75, 90, 100, 120, 144, 165, 180, 200, 240],
+			/** @type {number} */ result = 60;
+
+		// low rates are treated as 60Hz since dropping every other frame on a slow machine looks the same as a 30Hz display
+		if (rate > 70) {
+			if (rate > 260) {
+				// not enough known rates to snap to except for 360Hz
+				result = (rate > 340 && rate < 380) ? 360 : Math.round(rate);
+			} else {
+				result = rates.reduce((best, next) => Math.abs(next - rate) < Math.abs(best - rate) ? next : best);
+			}
+		}
+
+		return result;
+	};
+
+	// frame rate calculation function
+	Controller.frameRateMeasure = function(/** @type {number} */ now) {
+		var	/** @type {number} */ i = 0,
+			/** @type {number} */ measured = 0;
+
+		// save the time since the last frame, but skip the first frame since measurements show the performance is often unreliable
+		// (the timestamp is the start of the frame so it doesn't matter if this function is called late)
+		if (Controller.currentFrame > 1) {
+			Controller.frameTimes[Controller.frameTimes.length] = now - Controller.lastFrame;
+		}
+		Controller.lastFrame = now;
 
 		// check if the target number of frames have been read (account for the skipped frame)
 		if (Controller.currentFrame === Controller.frameCount + 1) {
-			// measure the time taken over the frame count
-			Controller.lastFrame = now;
-
-			// save the frame time (ms)
-			Controller.frameTime = (now - Controller.firstFrame) / Controller.frameCount;
-
-			// compute the monitor refresh rate from the frame time
-			i = (1000 / Controller.frameTime) | 0;
-
-			// snap to known monitor refresh rates with a tolerance
-			if (i <= 70) {
-				i = 60;
-			} else if (i <= 100) {
-				i = 75;
-			} else if (i <= 130) {
-				i = 120;
-			} else if (i <= 155) {
-				i = 144;
-			} else if (i <= 175) {
-				i = 165;
-			} else if (i <= 260) {
-				i = 240;
-			}
+			// compute the monitor refresh rate from the frame times
+			measured = Controller.rateFromFrameTimes(Controller.frameTimes);
+			i = Controller.snapRefreshRate(measured);
 
 			// save refresh rate
 			Controller.refreshRate = i;
@@ -763,7 +781,7 @@ This file is part of LifeViewer
 			} else {
 				Controller.refreshOverride = false;
 			}
-			console.log("refresh rate", Controller.refreshRate + "Hz " + (Controller.refreshOverride ? "Fixed" : "Auto"));
+			console.log("refresh rate", Controller.refreshRate + "Hz " + (Controller.refreshOverride ? "Fixed" : "Auto") + " (measured " + measured.toFixed(2) + "Hz)");
 
 			// start main application
 			setTimeout(startWhenReady, 0);
@@ -1039,9 +1057,6 @@ This file is part of LifeViewer
 		// last go to generation input
 		/** @type {string} */ this.lastGoto = "";
 
-		// whether overview initialized
-		/** @type {boolean} */ this.overviewInitialized = false;
-
 		// overview image
 		/** @type {HTMLCanvasElement} */ this.overviewCanvas = null;
 		/** @type {CanvasRenderingContext2D} */ this.overviewContext = null;
@@ -1085,9 +1100,6 @@ This file is part of LifeViewer
 		// whether state number is displayed in cell info
 		/** @type {boolean} */ this.stateNumberDisplayed = false;
 
-		// whether LifeViewer is standard or pro edition
-		/** @type {boolean} */ this.proEdition = false;
-
 		// whether Chrome bug is in effect
 		/** @type {boolean} */ this.chromeBug = false;
 
@@ -1107,12 +1119,6 @@ This file is part of LifeViewer
 
 		// amount of ms of last playback
 		/** @type {number} */ this.lastPlaybackMS = 0;
-
-		// whether standard gps used
-		/** @type {boolean} */ this.standardGPS = true;
-
-		// whether standard gens per step used
-		/** @type {boolean} */ this.standardStep = true;
 
 		// refresh rate
 		/** @type {number} */ this.refreshRate = Controller.refreshRate;
@@ -1167,9 +1173,6 @@ This file is part of LifeViewer
 
 		// whether identify results displayed
 		/** @type {boolean} */ this.resultsDisplayed = false;
-
-		// last oscillator message
-		/** @type {string} */ this.lastOscillator = "";
 
 		// last oscillator heat
 		/** @type {string} */ this.lastIdentifyHeat = "";
@@ -1349,9 +1352,6 @@ This file is part of LifeViewer
 
 		// whether there is something in the buffer to paste
 		/** @type {boolean} */ this.canPaste = false;
-
-		// whether there has been an action since selection made
-		/** @type {boolean} */ this.afterSelectAction = false;
 
 		// current paste buffer cells
 		/** @type {Uint8Array} */ this.pasteBuffer = null;
@@ -1704,9 +1704,6 @@ This file is part of LifeViewer
 		// whether computing history
 		/** @type {boolean} */ this.computeHistory = false;
 
-		// window scroll position
-		/** @type {number} */ this.scrollPosition = 0;
-
 		// history target generation
 		/** @type {number} */ this.computeHistoryTarget = 0;
 
@@ -1830,6 +1827,9 @@ This file is part of LifeViewer
 		// last waypoint theme
 		/** @type {number} */ this.lastWaypointTheme = -1;
 
+		// last waypoint shader
+		/** @type {number} */ this.lastWaypointShader = -1;
+
 		// whether waypoint defined
 		/** @type {boolean} */ this.waypointsDefined = false;
 
@@ -1920,8 +1920,6 @@ This file is part of LifeViewer
 		/** @type {string} */ this.customPolygonShadowColour = ViewConstants.polyShadowColour;
 
 		// colour set used
-		/** @type {string} */ this.colourSetName = "";
-		/** @type {number} */ this.colourSetSize = 0;
 		/** @type {Array<number>} */ this.colourList = [];
 
 		// whether all colours are custom
@@ -1996,9 +1994,6 @@ This file is part of LifeViewer
 
 		// whether NOGUI defined
 		/** @type {boolean} */ this.noGUIDefined = false;
-
-		// whether to hide pattern source
-		/** @type {boolean} */ this.hideSource = false;
 
 		// whether to disable pattern copy
 		/** @type {boolean} */ this.noCopy = false;
@@ -2436,9 +2431,6 @@ This file is part of LifeViewer
 		// display button
 		/** @type {MenuItem} */ this.displayButton = null;
 
-		// playback button
-		/** @type {MenuItem} */ this.playBackButton = null;
-
 		// major button
 		/** @type {MenuItem} */ this.majorButton = null;
 
@@ -2580,6 +2572,14 @@ This file is part of LifeViewer
 		// nudge down button
 		/** @type {MenuItem} */ this.nudgeDownButton = null;
 
+		// extra nudge and flip buttons for hexagonal and triangular grids
+		/** @type {MenuItem} */ this.nudgeUpLeftButton = null;
+		/** @type {MenuItem} */ this.nudgeDownRightButton = null;
+		/** @type {MenuItem} */ this.flip60Button = null;
+		/** @type {MenuItem} */ this.flip120Button = null;
+		/** @type {MenuItem} */ this.flip30Button = null;
+		/** @type {MenuItem} */ this.flip150Button = null;
+
 		// cancel selection button
 		/** @type {MenuItem} */ this.cancelSelectionButton = null;
 
@@ -2603,9 +2603,6 @@ This file is part of LifeViewer
 
 		// states colours list for drawing
 		/** @type {MenuItem} */ this.stateColsList = null;
-
-		// current steps before next view theme change
-		/** @type {number} */ this.viewSteps = 30;
 
 		// last drag position
 		/** @type {number} */ this.lastDragX = -1;
@@ -2631,13 +2628,6 @@ This file is part of LifeViewer
 
 		// view menu
 		/** @type {MenuList} */ this.viewMenu = null;
-
-		// target position
-		/** @type {number} */ this.targetX = 0;
-		/** @type {number} */ this.targetY = 0;
-
-		// target zoom
-		/** @type {number} */ this.targetZoom = 0;
 
 		// default camera
 		/** @type {number} */ this.defaultAngle = 0;
@@ -2699,6 +2689,9 @@ This file is part of LifeViewer
 
 		// whether drawing
 		/** @type {boolean} */ this.drawing = false;
+
+		// whether drawing has started but no cells have been drawn yet
+		/** @type {boolean} */ this.drawPending = false;
 
 		// pen colour for drawing
 		/** @type {number} */ this.penColour = -1;
@@ -3405,10 +3398,8 @@ This file is part of LifeViewer
 				selBox.topY = record.selection.topY;
 				this.selectionMask = record.mask ? record.mask : null;
 				this.isSelection = true;
-				this.afterSelectAction = false;
 			} else {
 				this.isSelection = false;
-				this.afterSelectAction = false;
 			}
 
 			this.updateUndoToolTips();
@@ -3722,10 +3713,8 @@ This file is part of LifeViewer
 						selBox.topY = selection.topY;
 						me.selectionMask = selMask ? selMask : null;
 						me.isSelection = true;
-						me.afterSelectAction = false;
 					} else {
 						me.isSelection = false;
-						me.afterSelectAction = false;
 					}
 
 					// check for reverse playback
@@ -3804,10 +3793,8 @@ This file is part of LifeViewer
 					selBox.topY = record.selection.topY;
 					me.selectionMask = record.mask ? record.mask : null;
 					me.isSelection = true;
-					me.afterSelectAction = false;
 				} else {
 					me.isSelection = false;
-					me.afterSelectAction = false;
 				}
 
 				// check for reverse playback
@@ -3858,10 +3845,8 @@ This file is part of LifeViewer
 					selBox.topY = record.selection.topY;
 					this.selectionMask = record.mask ? record.mask : null;
 					this.isSelection = true;
-					this.afterSelectAction = false;
 				} else {
 					this.isSelection = false;
-					this.afterSelectAction = false;
 				}
 				i += 1;
 			}
@@ -4709,21 +4694,6 @@ This file is part of LifeViewer
 					}
 				}
 			}
-		}
-
-		return needsPaste;
-	};
-
-	// check if any pattern will paste this generation
-	/** @returns {boolean} */
-	View.prototype.anyPasteThisGen = function() {
-		var	/** @type {boolean} */ needsPaste = false,
-			/** @type {number} */ i = 0,
-			/** @type {number} */ length = this.pasteList.length;
-
-		while (i < length && !needsPaste) {
-			needsPaste = this.pasteThisGen(this.pasteList[i]);
-			i += 1;
 		}
 
 		return needsPaste;
@@ -7440,6 +7410,14 @@ This file is part of LifeViewer
 					// save theme
 					me.lastWaypointTheme = currentWaypoint.theme;
 				}
+
+				// check if a new shader is available
+				if (me.waypointManager.hasShader && currentWaypoint.shader !== me.lastWaypointShader) {
+					me.setShader(currentWaypoint.shader);
+
+					// save shader
+					me.lastWaypointShader = currentWaypoint.shader;
+				}
 			}
 
 			// check if stepping
@@ -8330,8 +8308,9 @@ This file is part of LifeViewer
 
 		// lock buttons depending on rule
 		shown = this.engine.isNone || !this.executable;
-		this.randomizeButton.locked = shown || this.engine.isRuleTree;
-		this.randomizePatternButton.locked = shown;
+		this.randomizeButton.locked = shown || this.engine.isRuleTree || this.viewOnly;
+		this.randomizePatternButton.locked = shown || this.viewOnly;
+		this.clearDrawingStateButton.locked = shown || this.viewOnly;
 		this.identifyButton.locked = this.identifyNotPossibleReason() !== "";
 		this.lastIdentifyResultsButton.locked = shown || this.viewOnly || this.lastIdentifyType === "Empty" || this.lastIdentifyType === "none" || this.lastIdentifyType === "";
 		this.copyRuleButton.locked = shown;
@@ -8479,6 +8458,12 @@ This file is part of LifeViewer
 		this.nudgeRightButton.deleted = shown;
 		this.nudgeUpButton.deleted = shown;
 		this.nudgeDownButton.deleted = shown;
+		this.nudgeUpLeftButton.deleted = shown || !(this.engine.isHex || this.engine.isTriangular);
+		this.nudgeDownRightButton.deleted = shown || !(this.engine.isHex || this.engine.isTriangular);
+		this.flip60Button.deleted = shown || !(this.engine.isHex || this.engine.isTriangular);
+		this.flip120Button.deleted = shown || !(this.engine.isHex || this.engine.isTriangular);
+		this.flip30Button.deleted = shown || !(this.engine.isHex || this.engine.isTriangular);
+		this.flip150Button.deleted = shown || !(this.engine.isHex || this.engine.isTriangular);
 		this.flipXButton.deleted = shown;
 		this.flipYButton.deleted = shown;
 		this.rotateCWButton.deleted = shown;
@@ -8515,6 +8500,12 @@ This file is part of LifeViewer
 		this.nudgeRightButton.deleteIfShown(shown);
 		this.nudgeUpButton.deleteIfShown(shown);
 		this.nudgeDownButton.deleteIfShown(shown);
+		this.nudgeUpLeftButton.deleteIfShown(shown);
+		this.nudgeDownRightButton.deleteIfShown(shown);
+		this.flip60Button.deleteIfShown(shown);
+		this.flip120Button.deleteIfShown(shown);
+		this.flip30Button.deleteIfShown(shown);
+		this.flip150Button.deleteIfShown(shown);
 		this.flipXButton.deleteIfShown(shown);
 		this.flipYButton.deleteIfShown(shown);
 		this.rotateCWButton.deleteIfShown(shown);
@@ -9067,7 +9058,6 @@ This file is part of LifeViewer
 					// check for buffer full
 					if (identifyResult[0] === LifeConstants.bufferFullMessage) {
 						identifyResult[0] = "Nothing Identified";
-						me.lastOscillator = "none";
 						me.lastIdentifyType = "none";
 						me.lastIdentifyDirection = "";
 						me.lastIdentifySpeed = "";
@@ -9086,7 +9076,6 @@ This file is part of LifeViewer
 						me.lastIdentifyBufferUsed = "";
 					} else {
 						// check results
-						me.lastOscillator = identifyResult[0];
 						me.lastIdentifyType = identifyResult[1];
 						if (me.lastIdentifyType !== "Empty") {
 							me.lastIdentifyDirection = identifyResult[2];
@@ -9434,7 +9423,6 @@ This file is part of LifeViewer
 		this.mainContext.fillRect(0, 0, this.mainCanvas.width, this.mainCanvas.height);
 
 		// mark initialization complete
-		this.overviewInitialized = true;
 	};
 
 	// update overview
@@ -9797,6 +9785,13 @@ This file is part of LifeViewer
 			}
 		}
 		return me.engine.cellRenderer;
+	};
+
+	// set the shader if it is different than the current one
+	View.prototype.setShader = function(/** @type {number} */ shader) {
+		if (shader !== this.engine.cellRenderer) {
+			this.renderList.current = this.viewRenderList(shader, true, this);
+		}
 	};
 
 	// toggle Margolus alternating grid lines
@@ -10290,8 +10285,9 @@ This file is part of LifeViewer
 		// reset history box
 		me.engine.resetHistoryBox();
 
-		// clear last waypoint theme
+		// clear last waypoint theme and shader
 		me.lastWaypointTheme = -1;
+		me.lastWaypointShader = -1;
 
 		// clear manual change flag
 		me.manualChange = false;
@@ -10336,7 +10332,6 @@ This file is part of LifeViewer
 
 		// clear any selection
 		me.isSelection = false;
-		me.afterSelectAction = false;
 		me.drawingSelection = false;
 
 		// reset undo/redo to generation 0
@@ -11141,8 +11136,32 @@ This file is part of LifeViewer
 			/** @type {number} */ numCleared = 0,
 			/** @type {number} */ clearValue = 0;
 
-		// delete any cell of the current pen colour   TBD [R]Super state 6
-		if (current > 0) {
+		// check for editing disabled
+		if (me.viewOnly) {
+			return 0;
+		}
+
+		if (ctrl) {
+			// clear History, marked and boundary cells (only used in [R]History and [R]Super)
+			if (me.engine.isLifeHistory || me.engine.isSuper) {
+				for (y = historyBox.bottomY; y <= historyBox.topY; y += 1) {
+					for (x = historyBox.leftX; x <= historyBox.rightX; x += 1) {
+						state = me.engine.getState(x, y, false);
+
+						// marked cells are every state from 3 except for boundary cells
+						if (markedOnly ? (state >= 3 && state !== 6) : (state > 1)) {
+							me.setStateWithUndo(x, y, state & 1, true, false);
+							numCleared += 1;
+						}
+					}
+				}
+				if (numCleared > 0) {
+					// update state 6 grid
+					me.engine.populateState6MaskFromColGrid();
+					me.afterEdit("clear " + (me.engine.isSuper ? "[R]Super" : "[R]History") + (markedOnly ? " marked cells" : " cells"));
+				}
+			}
+		} else if (current > 0) {
 			// adjust current state if generations style
 			if (me.engine.multiNumStates > 2 && !(me.engine.isNone || me.engine.isPCA || me.engine.isRuleTree || me.engine.isSuper || me.engine.isExtended)) {
 				current = me.engine.multiNumStates - current;
@@ -11153,66 +11172,22 @@ This file is part of LifeViewer
 				clearValue = current & 1;
 			}
 
-			// check for [R]History or [R]Super clear
-			if (me.engine.isLifeHistory && ctrl) {
-				// check for marked only
-				if (markedOnly) {
-					// clear marked states only
-					for (y = historyBox.bottomY; y <= historyBox.topY; y += 1) {
-						for (x = historyBox.leftX; x <= historyBox.rightX; x += 1) {
-							state = me.engine.getState(x, y, false);
-							if (state >= 3 && state <= 5) {
-								me.setStateWithUndo(x, y, state & 1, true, false);
-								numCleared += 1;
-							}
-						}
-					}
-					if (numCleared > 0) {
-						if (me.engine.isSuper) {
-							me.afterEdit("clear [R]Super marked cells");
-						} else {
-							me.afterEdit("clear [R]History marked cells");
-						}
-					}
-				} else {
-					// clear all LifeHistory states
-					for (y = historyBox.bottomY; y <= historyBox.topY; y += 1) {
-						for (x = historyBox.leftX; x <= historyBox.rightX; x += 1) {
-							state = me.engine.getState(x, y, false);
-							if (state > 1) {
-								me.setStateWithUndo(x, y, state & 1, true, false);
-								numCleared += 1;
-							}
-						}
-					}
-					if (numCleared > 0) {
-						if (me.engine.isSuper) {
-							me.afterEdit("clear Super cells");
-						} else {
-							// update state 6 grid
-							this.engine.populateState6MaskFromColGrid();
-							me.afterEdit("clear History cells");
-						}
+			// clear all cells that match the current drawing state
+			for (y = historyBox.bottomY; y <= historyBox.topY; y += 1) {
+				for (x = historyBox.leftX; x <= historyBox.rightX; x += 1) {
+					state = me.engine.getState(x, y, false);
+					if (state === current) {
+						me.setStateWithUndo(x, y, clearValue, true, false);
+						numCleared += 1;
 					}
 				}
-			} else {
-				// clear all cells that match the current drawing state
-				for (y = historyBox.bottomY; y <= historyBox.topY; y += 1) {
-					for (x = historyBox.leftX; x <= historyBox.rightX; x += 1) {
-						state = me.engine.getState(x, y, false);
-						if (state === current) {
-							me.setStateWithUndo(x, y, clearValue, true, false);
-							numCleared += 1;
-						}
-					}
+			}
+			if (numCleared > 0) {
+				if ((me.engine.isLifeHistory || me.engine.isSuper) && current === 6) {
+					// update state 6 grid
+					this.engine.populateState6MaskFromColGrid();
 				}
-				if (numCleared > 0) {
-					if ((me.engine.isLifeHistory || me.engine.isSuper) && current === 6) {
-						// update state 6 grid
-						this.engine.populateState6MaskFromColGrid();
-					}
-					me.afterEdit("clear state " + current + " cells");
-				}
+				me.afterEdit("clear state " + current + " cells");
 			}
 		}
 
@@ -11998,6 +11973,9 @@ This file is part of LifeViewer
 			// draw cells and get a flag indicating if draw was cancelled (because draw is out of bounded grid)
 			result = me.drawCells(x, y, me.lastDragX, me.lastDragY);
 
+			// the first call only starts drawing
+			me.drawPending = (me.lastDragX === -1 && me.lastDragY === -1 && !result);
+
 			// if playback was on then save undo record
 			if (wasPlaying) {
 				me.afterEdit("");
@@ -12097,7 +12075,6 @@ This file is part of LifeViewer
 				me.selectStartX = x;
 				me.selectStartY = y;
 				me.isSelection = false;
-				me.afterSelectAction = false;
 			} else {
 				// check if there is a selection being drawn
 				if (!me.drawingSelection) {
@@ -12222,7 +12199,6 @@ This file is part of LifeViewer
 	View.prototype.removeSelection = function(/** @type {View} */ me) {
 		me.isSelection = false;
 		me.selectionMask = null;
-		me.afterSelectAction = false;
 		me.afterEdit("cancel selection");
 		me.drawingSelection = false;
 	};
@@ -12231,7 +12207,7 @@ This file is part of LifeViewer
 	View.prototype.dragEndSelect = function(/** @type {View} */ me) {
 		if (me.isPasting) {
 			// perform paste at the mouse position
-			me.performPaste(me, me.cellX, me.cellY, true);
+			me.performPaste(me, me.getPasteX(), me.cellY, true);
 		} else {
 			me.doDragEndSelect(me);
 		}
@@ -12379,7 +12355,6 @@ This file is part of LifeViewer
 		if (me.drawingSelection) {
 			me.isSelection = true;
 			me.drawingSelection = false;
-			me.afterSelectAction = false;
 			// check if auto-shrink is on
 			if (me.autoShrink) {
 				me.autoShrinkSelection(me);
@@ -12445,6 +12420,28 @@ This file is part of LifeViewer
 		}
 	};
 
+	// background drag cancelled (finish editing but do not paste or pick)
+	View.prototype.viewDragCancel = function(/** @type {View} */ me) {
+		if (me.lastDragX !== -1) {
+			// ignore if help or settings displayed
+			if (!(me.displayHelp || me.navToggle.current[0])) {
+				if (me.drawing) {
+					if (!me.pickMode) {
+						me.dragEndDraw(me);
+					}
+				} else {
+					if (me.selecting && !me.isPasting) {
+						me.dragEndSelect(me);
+					}
+				}
+			}
+
+			// clear last drag position
+			me.lastDragX = -1;
+			me.lastDragY = -1;
+		}
+	};
+
 	// view menu background drag
 	View.prototype.viewDoDrag = function(/** @type {number} */ x, /** @type {number} */ y, /** @type {boolean} */ dragOn, /** @type {View} */ me, /** @type {boolean} */ fromKey) {
 		var	/** @type {boolean} */ cancelled = false;
@@ -12503,6 +12500,11 @@ This file is part of LifeViewer
 							if (me.pickMode) {
 								me.dragEndPick(me, x, y);
 							} else {
+								// check if released before any cells were drawn
+								if (me.drawPending) {
+									me.dragDraw(me, me.lastDragX, me.lastDragY);
+								}
+
 								// end of drawing
 								me.dragEndDraw(me);
 							}
@@ -12974,6 +12976,9 @@ This file is part of LifeViewer
 					}
 				}
 
+				// add flip icons, and rotated nudge icons for hexagonal and triangular grids
+				icons = this.addExtraIcons(icons, w, h);
+
 				// cache the decoded icons
 				Controller.iconCache = icons;
 			}
@@ -13031,6 +13036,118 @@ This file is part of LifeViewer
 		this.iconManager.add("download", w, h);
 		this.iconManager.add("changestate", w, h);
 		this.iconManager.add("advanceoutside", w, h);
+		this.iconManager.add("nudgeupright", w, h);
+		this.iconManager.add("nudgeupleft", w, h);
+		this.iconManager.add("nudgedownleft", w, h);
+		this.iconManager.add("nudgedownright", w, h);
+		this.iconManager.add("flip60", w, h);
+		this.iconManager.add("flip120", w, h);
+		this.iconManager.add("flip30", w, h);
+		this.iconManager.add("flip150", w, h);
+	};
+
+	// check if a point is on a flip icon: a dashed mirror line with a filled triangle on one side and its outline on the other
+	// across is the distance from the line and along is the distance along it (both from the middle of the icon)
+	/** @returns {boolean} */
+	View.prototype.isOnFlipIcon = function(/** @const {number} */ across, /** @const {number} */ along) {
+		var	// width of lines
+			/** @const {number} */ line = 1.7,
+
+			// distance from the mirror line
+			/** @const {number} */ distance = Math.abs(across),
+
+			// distance from the mirror line to the sloping side of the triangle
+			/** @const {number} */ slope = 4 + (along + 9) * 10 / 18,
+
+			/** @type {boolean} */ result = false;
+
+		if (distance <= line / 2) {
+			// dashed line
+			result = Math.abs(along) <= 15 && ((along + 15) % 6.4) < 4.2;
+		} else {
+			// triangle
+			result = distance >= 4 && along <= 9 && distance <= slope;
+
+			// remove the middle on one side
+			if (across > 0 && distance >= 4 + line && along <= 9 - line && distance <= slope - line * Math.sqrt(1 + 100 / 324)) {
+				result = false;
+			}
+		}
+
+		return result;
+	};
+
+	// create a copy of the icons with new flip icons, and rotated nudge icons for hexagonal and triangular grids
+	/** @returns {ImageData} */
+	View.prototype.addExtraIcons = function(/** @type {ImageData} */ icons, /** @const {number} */ w, /** @const {number} */ h) {
+		var	// the last icon has no image so leave a gap for it
+			/** @const {number} */ first = icons.width / w + 1,
+
+			// icon to create, icon to rotate (or -1 for a flip icon), and clockwise rotation in degrees
+			// (flip icons start with a vertical mirror line)
+			/** @const {Array<Array<number>>} */ extra = [
+				[28, -1, 0], [29, -1, 90],
+				[first, 40, 30], [first + 1, 40, -30], [first + 2, 41, 30], [first + 3, 41, -30],
+				[first + 4, -1, 30], [first + 5, -1, -30], [first + 6, -1, 60], [first + 7, -1, -60]
+			],
+
+			/** @const {number} */ width = (first + 8) * w,
+			/** @type {ImageData} */ result = this.mainContext.createImageData(width, icons.height),
+			/** @const {Uint32Array} */ source = new Uint32Array(icons.data.buffer),
+			/** @const {Uint32Array} */ dest = new Uint32Array(result.data.buffer),
+
+			// samples across and down each pixel
+			/** @const {number} */ samples = 4,
+			/** @type {number} */ icon = 0,
+			/** @type {number} */ sin = 0,
+			/** @type {number} */ cos = 0,
+			/** @type {number} */ count = 0,
+			/** @type {number} */ dx = 0,
+			/** @type {number} */ dy = 0,
+			/** @type {number} */ sx = 0,
+			/** @type {number} */ sy = 0,
+			/** @type {number} */ i = 0,
+			/** @type {number} */ j = 0,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0;
+
+		// copy the current icons
+		for (y = 0; y < h; y += 1) {
+			dest.set(source.subarray(y * icons.width, (y + 1) * icons.width), y * width);
+		}
+
+		// create each icon
+		for (i = 0; i < extra.length; i += 1) {
+			icon = extra[i][1];
+			sin = Math.sin(extra[i][2] / 180 * Math.PI);
+			cos = Math.cos(extra[i][2] / 180 * Math.PI);
+			for (y = 0; y < h; y += 1) {
+				for (x = 0; x < w; x += 1) {
+					// icons only have one colour so use it if at least half of the samples are on the icon
+					count = 0;
+					for (j = 0; j < samples * samples; j += 1) {
+						dx = x + ((j % samples) + 0.5) / samples - w / 2;
+						dy = y + (Math.floor(j / samples) + 0.5) / samples - h / 2;
+						sx = dx * cos + dy * sin;
+						sy = dy * cos - dx * sin;
+						if (icon === -1) {
+							if (this.isOnFlipIcon(sx, sy)) {
+								count += 1;
+							}
+						} else {
+							sx = Math.floor(sx + w / 2);
+							sy = Math.floor(sy + h / 2);
+							if (sx >= 0 && sx < w && sy >= 0 && sy < h && source[sy * icons.width + icon * w + sx] !== 0) {
+								count += 1;
+							}
+						}
+					}
+					dest[y * width + extra[i][0] * w + x] = (count * 2 >= samples * samples) ? 0xffffffff : 0;
+				}
+			}
+		}
+
+		return result;
 	};
 
 	// check if a rule is valid and returns the rule string (or "" for invalid)
@@ -13062,18 +13179,10 @@ This file is part of LifeViewer
 		textPos = ruleName.indexOf("\n");
 		if (textPos !== -1) {
 			ruleName = ruleName.substring(0, textPos).trim();
-
-			// check for rule =
-			textPos = ruleName.indexOf("rule=");
-			if (textPos !== -1) {
-				ruleName = ruleName.substring(textPos + 1 + "rule=".length).trim();
-			} else {
-				textPos = ruleName.indexOf("rule =");
-				if (textPos !== -1) {
-					ruleName = ruleName.substring(textPos + 1 + "rule =".length).trim();
-				}
-			}
 		}
+
+		// check for a pattern header (for example x = 3, y = 3, rule = B3/S23)
+		ruleName = ruleName.replace(/^(\s*x\s*=.*,)?\s*rule\s*=\s*/i, "");
 
 		// create an empty pattern
 		patternText += ruleName + "\nb!";
@@ -13493,6 +13602,11 @@ This file is part of LifeViewer
 		var	/** @type {string} */ currentRule = this.patternRuleName,
 			/** @type {string} */ patternText = "";
 
+		// check for editing disabled
+		if (this.viewOnly) {
+			return;
+		}
+
 		// remove the from postfix if present
 		if (fromPostfix !== "") {
 			currentRule = currentRule.substring(0, currentRule.length - fromPostfix.length);
@@ -13744,7 +13858,7 @@ This file is part of LifeViewer
 
 		// add a single value if nothing was added
 		if (added === 0) {
-			value = (this.randGen.random() * (neighbours - 1)) | 0 + 1;
+			value = ((this.randGen.random() * (neighbours - 1)) | 0) + 1;
 			result += String(value);
 		}
 
@@ -13918,7 +14032,7 @@ This file is part of LifeViewer
 			/** @type {number} */ value = 0;
 
 		// pick an even number from 0 to 254
-		value = ((this.randGen.random() * 127) | 0) * 2;
+		value = ((this.randGen.random() * 128) | 0) * 2;
 		result += String(value);
 
 		return result;
@@ -14237,6 +14351,8 @@ This file is part of LifeViewer
 			/** @type {number} */ asciiP = String("p").charCodeAt(0),
 			/** @type {Array<string>} */ outputState = [],
 			/** @type {string|null} */ aliasName = null,
+			/** @type {string} */ savedRuleName = "",
+			/** @type {string} */ savedAliasName = "",
 			/** @type {number} */ maxState = 0,
 			/** @type {number} */ rows = me.randomHeight,
 			/** @type {number} */ columns = me.randomWidth,
@@ -14357,6 +14473,10 @@ This file is part of LifeViewer
 		}
 		rleText += "!\n";
 
+		// save the current rule in case the new pattern is not wanted
+		savedRuleName = me.patternRuleName;
+		savedAliasName = me.patternAliasName;
+
 		// create random rule
 		if (!(me.randomRuleFixed || fixedRule)) {
 			if (!me.engine.isRuleTree) {
@@ -14432,7 +14552,11 @@ This file is part of LifeViewer
 			result = window.confirm("Create new random pattern?");
 		}
 
-		if (result) {
+		if (!result) {
+			// keep the current rule
+			me.patternRuleName = savedRuleName;
+			me.patternAliasName = savedAliasName;
+		} else {
 			// restore previous size
 			if (me.isInPopup) {
 				me.displayWidth = me.origDisplayWidth;
@@ -14598,7 +14722,7 @@ This file is part of LifeViewer
 		}
 
 		if (this.layersPOIused) {
-			this.engine.layers = this.startLayersPOI + (bezierComplete * (this.endLayersPOI - this.startLayersPOI));
+			this.engine.layers = Math.round(this.startLayersPOI + (bezierComplete * (this.endLayersPOI - this.startLayersPOI)));
 			this.layersItem.current = this.viewLayersRange([this.engine.layers, this.engine.layers], false, this);
 		}
 
@@ -14677,7 +14801,8 @@ This file is part of LifeViewer
 	// set camera from POI
 	View.prototype.setCameraFromPOI = function(/** @type {View} */ me, /** @type {number} */ poiNumber) {
 		// get the point of interest
-		var	/** @type {Waypoint} */ poi = me.waypointManager.poiList[poiNumber];
+		var	/** @type {Waypoint} */ poi = me.waypointManager.poiList[poiNumber],
+			/** @const {boolean} */ canRotate = !(me.engine.isHex || me.engine.isTriangular);
 
 		// save start point
 		me.startXPOI = me.engine.width / 2 - me.engine.xOff;
@@ -14686,7 +14811,7 @@ This file is part of LifeViewer
 		me.startAnglePOI = me.engine.angle;
 		me.startTiltPOI = me.engine.tilt;
 
-		// save end point
+		// save end point (angle, tilt, depth and layers are not used for hexagonal or triangular grids, the same as the script commands)
 		if (poi.xDefined) {
 			me.endXPOI = poi.x + me.hexCameraOffset();
 		} else {
@@ -14702,26 +14827,26 @@ This file is part of LifeViewer
 		} else {
 			me.endZoomPOI = me.startZoomPOI;
 		}
-		if (poi.angleDefined) {
+		if (poi.angleDefined && canRotate) {
 			me.endAnglePOI = poi.angle;
 		} else {
 			me.endAnglePOI = me.startAnglePOI;
 		}
-		if (poi.tiltDefined) {
+		if (poi.tiltDefined && canRotate) {
 			me.endTiltPOI = poi.tilt;
 		} else {
 			me.endTiltPOI = me.startTiltPOI;
 		}
 
 		// check for depth
-		me.depthPOIused = poi.depthDefined;
+		me.depthPOIused = poi.depthDefined && canRotate && !me.engine.isNone;
 		if (me.depthPOIused) {
 			me.startDepthPOI = me.engine.layerDepth;
 			me.endDepthPOI = poi.depth / ViewConstants.depthScale;
 		}
 
 		// check for layers
-		me.layersPOIused = poi.layersDefined;
+		me.layersPOIused = poi.layersDefined && canRotate && !me.engine.isNone;
 		if (me.layersPOIused) {
 			me.startLayersPOI = me.engine.layers;
 			me.endLayersPOI = poi.layers;
@@ -14729,7 +14854,7 @@ This file is part of LifeViewer
 
 		// reset step number for transition
 		me.stepsPOI = 0;
-		me.targetPOI = poi.poiTransitionSpeed;
+		me.targetPOI = Math.round(poi.poiTransitionSpeed * me.refreshRate / 60);
 		me.updateCameraPOI();
 
 		// check for reset
@@ -14753,6 +14878,11 @@ This file is part of LifeViewer
 		if (poi.themeDefined) {
 			// set the new theme
 			me.setNewTheme(poi.theme, me.engine.colourChangeSteps, me);
+		}
+
+		// check if shader defined
+		if (poi.shaderDefined) {
+			me.setShader(poi.shader);
 		}
 
 		// notify POI changed
@@ -14891,6 +15021,19 @@ This file is part of LifeViewer
 		}
 	};
 
+	// change the refresh rate
+	View.prototype.setRefreshRate = function(/** @type {number} */ rate) {
+		var	/** @type {number} */ scale = rate / this.refreshRate;
+
+		// the generation counters are multiples of the refresh rate so scale them otherwise playback would stall or jump
+		this.fixedPointCounter *= scale;
+		this.engine.snapshotManager.scaleFixedCounters(scale);
+
+		// set the new rate
+		this.refreshRate = rate;
+		this.menuManager.refreshRate = rate;
+	};
+
 	// refresh rate button
 	View.prototype.viewRefreshPressed = function(/** @type {View} */ me) {
 		// prompt for rate
@@ -14922,8 +15065,7 @@ This file is part of LifeViewer
 						number = Controller.autoRefreshRate;
 					}
 
-					me.refreshRate = number;
-					me.menuManager.refreshRate = number;
+					me.setRefreshRate(number);
 					Controller.refreshRate = number;
 				}
 			}
@@ -15415,9 +15557,6 @@ This file is part of LifeViewer
 				me.engine.shrinkNeeded = true;
 				me.engine.doShrink();
 
-				// mark nothing happened since selection
-				me.afterSelectAction = false;
-
 				// save edit
 				if ((me.engine.isLifeHistory || me.engine.isSuper) && ctrl) {
 					if (me.engine.isLifeHistory) {
@@ -15572,7 +15711,6 @@ This file is part of LifeViewer
 			}
 
 			this.isSelection = true;
-			this.afterSelectAction = false;
 			if (selBox.rightX < selBox.leftX) {
 				width = selBox.leftX - selBox.rightX + 1;
 			} else {
@@ -15735,7 +15873,6 @@ This file is part of LifeViewer
 
 			// mark that a paste can happen
 			me.canPaste = true;
-			me.afterSelectAction = true;
 
 			// save edit
 			if (!noSave) {
@@ -16086,7 +16223,6 @@ This file is part of LifeViewer
 
 			// mark that a paste can happen
 			me.canPaste = true;
-			me.afterSelectAction = true;
 		}
 	};
 
@@ -16340,6 +16476,39 @@ This file is part of LifeViewer
 		return state;
 	};
 
+	// get the cell column to paste at
+	// triangles point the other way in the next cell so use the closest column to the mouse where they keep the shape they had when copied
+	/** @returns {number} */
+	View.prototype.getPasteX = function() {
+		var	/** @type {number} */ result = this.cellX,
+			/** @type {number} */ mouseX = this.menuManager.mouseLastX,
+			/** @type {number} */ mouseY = this.menuManager.mouseLastY,
+			/** @type {number} */ zoom = this.engine.zoom * this.engine.originZ,
+			/** @type {Array<number>} */ left = [0, 0],
+			/** @type {Array<number>} */ right = [0, 0],
+			/** @type {number} */ i = 0;
+
+		if (this.engine.isTriangular && ((this.cellX + this.cellY + this.pasteAnchorParity(this.pasteWidth, this.pasteHeight)) & 1) !== this.pasteParity) {
+			result += 1;
+			if (mouseX !== -1) {
+				// find which side of the mouse has the closest different column
+				for (i = 1; i <= 16; i += 1) {
+					this.displayToCell(mouseX - i * zoom / 16, mouseY, left);
+					this.displayToCell(mouseX + i * zoom / 16, mouseY, right);
+					if (right[0] !== this.cellX) {
+						break;
+					}
+					if (left[0] !== this.cellX) {
+						result -= 2;
+						break;
+					}
+				}
+			}
+		}
+
+		return result;
+	};
+
 	// perform paste
 	View.prototype.performPaste = function(/** @type {View} */ me, /** @type {number} */ cellX, /** @type {number} */ cellY, /** @type {boolean} */ saveEdit) {
 		var	/** @type {number} */ i = 0,
@@ -16516,10 +16685,10 @@ This file is part of LifeViewer
 		if (!me.viewOnly) {
 			// check if there is a selection
 			if (me.isSelection) {
-				// triangles point the other way in the next cell so move two cells to keep the shape
+				// triangles point the other way in the next cell so use the closest cells in the six directions that keep the shape
+				// (the offset uses hexagonal coordinates where each row is half a cell to the left of the row above)
 				if (me.engine.isTriangular) {
-					dx *= 2;
-					dy *= 2;
+					dx = 2 * dx - dy;
 				}
 
 				// order selection
@@ -16614,18 +16783,15 @@ This file is part of LifeViewer
 					selBox.topY += dy;
 
 					// save edit
-					if (dx === 0) {
-						if (dy < 0) {
-							direction = "up";
-						} else {
-							direction = "down";
+					if (dy !== 0) {
+						direction = dy < 0 ? "up" : "down";
+						if (me.engine.isHex) {
+							direction += (dx === dy) === (dy < 0) ? " left" : " right";
+						} else if (me.engine.isTriangular) {
+							direction += dx < 0 ? " left" : " right";
 						}
 					} else {
-						if (dx < 0) {
-							direction = "left";
-						} else {
-							direction = "right";
-						}
+						direction = dx < 0 ? "left" : "right";
 					}
 					me.afterEdit("nudge " + direction);
 				} else {
@@ -16961,6 +17127,13 @@ This file is part of LifeViewer
 						// paste top left to always fit in selection box
 						savedLocation = this.pastePosition;
 						this.pastePosition = ViewConstants.pastePositionNW;
+
+						// move one cell across if needed to keep the shape of triangular cells (if there is room)
+						offsets = this.getSelectionOffsets();
+						if (this.engine.isTriangular && width > this.pasteWidth && ((leftX + offsets[0] + bottomY + offsets[1]) & 1) !== this.pasteParity) {
+							leftX += 1;
+							width -= 1;
+						}
 						for (y = bottomY; y <= bottomY + height - this.pasteHeight; y += this.pasteHeight) {
 							for (x = leftX; x <= leftX + width - this.pasteWidth; x += this.pasteWidth) {
 								// the grid may have grown so get the current offset
@@ -17003,7 +17176,7 @@ This file is part of LifeViewer
 
 	// paste from enter key
 	View.prototype.pasteFromEnter = function(/** @type {View} */ me) {
-		me.performPaste(me, me.cellX, me.cellY, true);
+		me.performPaste(me, me.getPasteX(), me.cellY, true);
 	};
 
 	// paste pressed
@@ -17392,8 +17565,8 @@ This file is part of LifeViewer
 		var	/** @type {Array<number>} */ result = [maskX, maskY];
 
 		if (this.engine.isTriangular) {
-			if (op === HexOp.rotateCW || op === HexOp.rotateCCW) {
-				// rotations must be about a corner (moving a mask by an odd distance means its centre is not on one)
+			if (!(op === HexOp.flipX || op === HexOp.flipY)) {
+				// rotations and diagonal flips must be about a corner (moving a mask by an odd distance means its centre is not on one)
 				if (!hasCentre) {
 					TriangleOp.centre(x1, y1, x2, y2, parity, result);
 				} else if (((maskX + maskY + parity) & 1) === 0) {
@@ -17607,9 +17780,7 @@ This file is part of LifeViewer
 			/** @type {Int32Array} */ dest = new Int32Array(w * h * 2),
 			/** @type {Uint8Array} */ states = new Uint8Array(w * h),
 			/** @type {SelectionMask} */ newMask = null,
-			/** @type {SelectionMask} */ padded = null,
 			/** @type {Uint8Array} */ newBuffer = null,
-			/** @type {number} */ anchor = 0,
 			/** @type {number} */ n = 0,
 			/** @type {number} */ i = 0,
 			/** @type {number} */ x = 0,
@@ -17637,18 +17808,8 @@ This file is part of LifeViewer
 		me.transformCells(op, source, dest, n, centre[0], centre[1], me.pasteParity);
 		newMask = SelectionMask.fromCells(dest, n, centre[0], centre[1]);
 
-		// triangles must keep pointing the same way at the current paste position so add an empty column or row if needed
-		if (me.engine.isTriangular) {
-			anchor = me.pasteAnchorParity(w, h);
-			padded = newMask;
-			i = 0;
-			while (((padded.leftX + padded.bottomY + me.pasteAnchorParity(padded.width, padded.height)) & 1) !== anchor && i < 4) {
-				padded = newMask.cropped(newMask.leftX - (i === 0 ? 1 : 0), newMask.bottomY - (i === 2 ? 1 : 0), newMask.rightX + (i === 1 ? 1 : 0), newMask.topY + (i === 3 ? 1 : 0));
-				i += 1;
-			}
-			newMask = padded;
-			me.pasteParity = (me.pasteParity + newMask.leftX + newMask.bottomY) & 1;
-		}
+		// which way the triangles point depends on the position of the first cell
+		me.pasteParity = (me.pasteParity + newMask.leftX + newMask.bottomY) & 1;
 
 		// create the new buffer from the transformed cells
 		newBuffer = /** @type {!Uint8Array} */ (me.engine.allocator.allocate(Type.Uint8, newMask.width * newMask.height, "View.pasteBuffer", false));
@@ -18611,6 +18772,54 @@ This file is part of LifeViewer
 		}
 	};
 
+	// nudge up left pressed (hexagonal and triangular grids)
+	View.prototype.nudgeUpLeftPressed = function(/** @type {View} */ me) {
+		if (!me.viewOnly) {
+			me.pasteOffset(me, -1, -1);
+		}
+	};
+
+	// nudge down right pressed (hexagonal and triangular grids)
+	View.prototype.nudgeDownRightPressed = function(/** @type {View} */ me) {
+		if (!me.viewOnly) {
+			me.pasteOffset(me, 1, 1);
+		}
+	};
+
+	// flip in a diagonal line on a hexagonal or triangular grid
+	View.prototype.flipDiagonal = function(/** @type {View} */ me, /** @type {number} */ op, /** @type {number} */ angle) {
+		if (!me.viewOnly && (me.engine.isHex || me.engine.isTriangular)) {
+			if (me.isPasting) {
+				me.transformPaste(me, op);
+			} else {
+				// do nothing if the pattern continues into the grid border
+				if (me.isSelection && !me.selectionCutByBorder()) {
+					me.transformSelection(me, op, "flip " + angle + " degrees");
+				}
+			}
+		}
+	};
+
+	// flip in the line at 60 degrees pressed
+	View.prototype.flip60Pressed = function(/** @type {View} */ me) {
+		me.flipDiagonal(me, HexOp.flip60, 60);
+	};
+
+	// flip in the line at 120 degrees pressed
+	View.prototype.flip120Pressed = function(/** @type {View} */ me) {
+		me.flipDiagonal(me, HexOp.flip120, 120);
+	};
+
+	// flip in the line at 30 degrees pressed
+	View.prototype.flip30Pressed = function(/** @type {View} */ me) {
+		me.flipDiagonal(me, HexOp.flip30, 30);
+	};
+
+	// flip in the line at 150 degrees pressed
+	View.prototype.flip150Pressed = function(/** @type {View} */ me) {
+		me.flipDiagonal(me, HexOp.flip150, 150);
+	};
+
 	// advance outside pressed
 	View.prototype.advanceOutsidePressed = function(/** @type {View} */ me) {
 		me.evolvePressed(me, true);
@@ -18748,6 +18957,11 @@ This file is part of LifeViewer
 							continue;
 						}
 						state = me.engine.getState(x + xOff, y + yOff, false);
+
+						// [R]History has alive and dead versions of each state
+						if (me.engine.isLifeHistory) {
+							state &= 1;
+						}
 						if (!(me.engine.isNone || me.engine.isSuper || me.engine.isExtended || me.engine.isPCA || me.engine.isRuleTree) && numStates > 2 && state > 0) {
 							state = numStates - state;
 						}
@@ -18925,6 +19139,14 @@ This file is part of LifeViewer
 		me.screenShotScheduled = 3;
 	};
 
+	// convert text to a generation: digits can be grouped (1,000,000) and exponents used (1e6)
+	/** @returns {number} */
+	View.prototype.textToGeneration = function(/** @type {string} */ text) {
+		text = text.replace(/[\s,_]/g, "");
+
+		return (/^\d+(\.\d+)?e\+?\d+$/i).test(text) ? Math.round(Number(text)) : parseInt(text, 10);
+	};
+
 	// go to generation button pressed
 	View.prototype.goToGenPressed = function(/** @type {View} */ me) {
 		// prompt for generation
@@ -18941,6 +19163,8 @@ This file is part of LifeViewer
 				// save original result
 				input = result;
 
+				result = result.trim();
+
 				// check for timing mode
 				if ((result.substring(result.length - 1)).toLowerCase() === "b") {
 					result = result.substring(0, result.length - 1);
@@ -18950,13 +19174,13 @@ This file is part of LifeViewer
 				// check for relative generation
 				if (result.substring(0, 1) === "+") {
 					number = /** @type {!number} */ (me.engine.counter);
-					number += parseInt(result.substring(1), 10);
+					number += me.textToGeneration(result.substring(1));
 				} else {
 					if (result.substring(0, 1) === "-") {
 						number = /** @type {!number} */ (me.engine.counter);
-						number -= parseInt(result.substring(1), 10);
+						number -= me.textToGeneration(result.substring(1));
 					} else {
-						number = parseInt(result, 10);
+						number = me.textToGeneration(result);
 					}
 				}
 
@@ -19967,6 +20191,11 @@ This file is part of LifeViewer
 			options |= LifeConstants.rleNoNewLines;
 		}
 
+		// check for copy disabled
+		if (me.noCopy) {
+			return;
+		}
+
 		// copy the current pattern to the clipboard
 		me.copyToClipboard(me, me.engine.asRLE(me, me.engine, me.engine.multiNumStates, me.engine.multiNumStates, [], false, options));
 	};
@@ -19983,6 +20212,16 @@ This file is part of LifeViewer
 
 			// flag if key processed
 			/** @type {boolean} */ processed = false;
+
+		// Firefox uses a different key code for semicolon
+		if (keyCode === 59) {
+			keyCode = 186;
+		}
+
+		// the key code for single quote depends on the browser and keyboard layout
+		if (keyCode === 222 && (event.key === "'" || event.key === "@" || event.key === "\"")) {
+			keyCode = 192;
+		}
 
 		// check for photosensitivity dialog mode
 		if (me.confirmingPhotosensitivity) {
@@ -20025,6 +20264,35 @@ This file is part of LifeViewer
 
 	// update selection controls position based on rule
 	View.prototype.updateSelectionControlsPosition = function() {
+		// rows on hexagonal and triangular grids are offset so up and down are diagonal
+		if (this.engine.isHex || this.engine.isTriangular) {
+			this.nudgeUpButton.icon = this.iconManager.icon("nudgeupright");
+			this.nudgeUpButton.toolTip = "nudge up right [" + this.altKeyText + " Up]";
+			this.nudgeDownButton.icon = this.iconManager.icon("nudgedownleft");
+			this.nudgeDownButton.toolTip = "nudge down left [" + this.altKeyText + " Down]";
+
+			// flip controls (in order of mirror line angle) are together on the top row with the nudge controls below
+			this.flipYButton.setPosition(Menu.southEast, -310, -220);
+			this.flipXButton.setPosition(Menu.southEast, -175, -220);
+			this.nudgeLeftButton.setPosition(Menu.southEast, -355, -175);
+			this.nudgeRightButton.setPosition(Menu.southEast, -310, -175);
+			this.nudgeUpButton.setPosition(Menu.southEast, -265, -175);
+			this.nudgeDownButton.setPosition(Menu.southEast, -220, -175);
+		} else {
+			this.nudgeUpButton.icon = this.iconManager.icon("nudgeup");
+			this.nudgeUpButton.toolTip = "nudge up [" + this.altKeyText + " Up]";
+			this.nudgeDownButton.icon = this.iconManager.icon("nudgedown");
+			this.nudgeDownButton.toolTip = "nudge down [" + this.altKeyText + " Down]";
+
+			// nudge controls are above and flip controls are next to rotate
+			this.flipXButton.setPosition(Menu.southEast, -265, -85);
+			this.flipYButton.setPosition(Menu.southEast, -220, -85);
+			this.nudgeLeftButton.setPosition(Menu.southEast, -265, -175);
+			this.nudgeRightButton.setPosition(Menu.southEast, -220, -175);
+			this.nudgeUpButton.setPosition(Menu.southEast, -175, -175);
+			this.nudgeDownButton.setPosition(Menu.southEast, -130, -175);
+		}
+
 		if (this.engine.isLifeHistory || this.engine.isSuper) {
 			this.changeCellStateButton.setPosition(Menu.southEast, -85, -130);
 			this.invertSelectionButton.setPosition(Menu.southEast, -130, -130);
@@ -20248,6 +20516,7 @@ This file is part of LifeViewer
 
 		// add callback for background drag
 		this.viewMenu.dragCallback = this.viewDrag;
+		this.viewMenu.dragCancelCallback = this.viewDragCancel;
 
 		// add callback for wakeup when GUI locked
 		this.viewMenu.wakeCallback = this.viewWakeUp;
@@ -20967,8 +21236,8 @@ This file is part of LifeViewer
 		this.safeModeButton = this.viewMenu.addListItem(this.viewSafeModeToggle, Menu.middle, 100, 50, 180, 40, ["Safe Mode"], [this.safeMode], Menu.multi);
 		this.safeModeButton.toolTip = ["toggle safe mode [Shift F9]"];
 
-		// toggle refresh rate
-		this.refreshRateButton = this.viewMenu.addButtonItem(this.viewRefreshPressed, Menu.middle, -100, 100, 180, 40, "Refresh Rate");
+		// toggle refresh rate (in the middle if there is nothing next to it)
+		this.refreshRateButton = this.viewMenu.addButtonItem(this.viewRefreshPressed, Menu.middle, Controller.useWASM ? -100 : 0, 100, 180, 40, "Refresh Rate");
 		this.refreshRateButton.toolTip = ["set refresh rate"];
 
 		// toggle WASM engine button
@@ -21135,6 +21404,31 @@ This file is part of LifeViewer
 		this.nudgeDownButton = this.viewMenu.addButtonItem(this.nudgeDownPressed, Menu.southEast, -130, -175, 40, 40, "");
 		this.nudgeDownButton.icon = this.iconManager.icon("nudgedown");
 		this.nudgeDownButton.toolTip = "nudge down [" + this.altKeyText + " Down]";
+
+		// add the extra nudge and flip buttons for hexagonal and triangular grids
+		this.nudgeUpLeftButton = this.viewMenu.addButtonItem(this.nudgeUpLeftPressed, Menu.southEast, -175, -175, 40, 40, "");
+		this.nudgeUpLeftButton.icon = this.iconManager.icon("nudgeupleft");
+		this.nudgeUpLeftButton.toolTip = "nudge up left [" + this.altKeyText + " Shift Up]";
+
+		this.nudgeDownRightButton = this.viewMenu.addButtonItem(this.nudgeDownRightPressed, Menu.southEast, -130, -175, 40, 40, "");
+		this.nudgeDownRightButton.icon = this.iconManager.icon("nudgedownright");
+		this.nudgeDownRightButton.toolTip = "nudge down right [" + this.altKeyText + " Shift Down]";
+
+		this.flip60Button = this.viewMenu.addButtonItem(this.flip60Pressed, Menu.southEast, -220, -220, 40, 40, "");
+		this.flip60Button.icon = this.iconManager.icon("flip60");
+		this.flip60Button.toolTip = "flip in 60 degree line [" + this.altKeyText + " []";
+
+		this.flip120Button = this.viewMenu.addButtonItem(this.flip120Pressed, Menu.southEast, -130, -220, 40, 40, "");
+		this.flip120Button.icon = this.iconManager.icon("flip120");
+		this.flip120Button.toolTip = "flip in 120 degree line [" + this.altKeyText + " ]]";
+
+		this.flip30Button = this.viewMenu.addButtonItem(this.flip30Pressed, Menu.southEast, -265, -220, 40, 40, "");
+		this.flip30Button.icon = this.iconManager.icon("flip30");
+		this.flip30Button.toolTip = "flip in 30 degree line [" + this.altKeyText + " Shift []";
+
+		this.flip150Button = this.viewMenu.addButtonItem(this.flip150Pressed, Menu.southEast, -85, -220, 40, 40, "");
+		this.flip150Button.icon = this.iconManager.icon("flip150");
+		this.flip150Button.toolTip = "flip in 150 degree line [" + this.altKeyText + " Shift ]]";
 
 		// add the advance selection button
 		this.advanceSelectionButton = this.viewMenu.addButtonItem(this.advanceSelectionPressed, Menu.southEast, -85, -175, 40, 40, "+Sel");
@@ -21657,7 +21951,6 @@ This file is part of LifeViewer
 
 		// reset drawing mode
 		this.drawing = false;
-		this.drawingState = 1;
 
 		// reset suppress escaping gliders
 		this.engine.clearGliders = false;
@@ -22466,7 +22759,6 @@ This file is part of LifeViewer
 		me.isPasting = false;
 		me.pasteWidth = 0;
 		me.pasteHeight = 0;
-		me.afterSelectAction = false;
 
 		// set default paste mode for UI
 		me.pasteModeList.current = me.viewPasteModeList(2, true, me);
@@ -22733,6 +23025,9 @@ This file is part of LifeViewer
 
 			// check if the neighbourhood is triangular
 			me.engine.isTriangular = pattern.isTriangular;
+
+			// adjust maximum zoom for triangular rules (before the script is read since it can set the zoom)
+			me.maxZoom = ViewConstants.maxZoom / (pattern.isTriangular ? ViewConstants.triangularYFactor : 1);
 			me.engine.triangularNeighbourhood = pattern.triangularNeighbourhood;
 
 			// check if the neighbourhood is Von Neumann
@@ -22868,7 +23163,6 @@ This file is part of LifeViewer
 		me.engine.gridLineRaw = ViewConstants.gridLineRawDefault;
 		me.engine.gridLineBoldRaw = ViewConstants.gridLineBoldRawDefault;
 		me.engine.gridLineMajor = 10;
-		me.engine.definedGridLineMajor = 10;
 		me.engine.gridLineMajorEnabled = true;
 		me.customGridMajorColour = -1;
 		me.customGridColour = -1;
@@ -23085,10 +23379,6 @@ This file is part of LifeViewer
 		// clear play on thumb expand
 		me.thumbStart = false;
 
-		// set standard step and GPS used
-		me.standardStep = true;
-		me.standardGPS = true;
-
 		// clear last waypoint message
 		me.lastWaypointMessage = "";
 
@@ -23106,12 +23396,10 @@ This file is part of LifeViewer
 
 		if (me.engine.isLifeHistory) {
 			me.colourList = [0, 255 << 8, 128, (216 << 16) | (255 << 8) | 216, 255 << 16, (255 << 16) | (255 << 8), (96 << 16) | ( 96 << 8) | 96];
-			me.colourSetName = "[R]History";
 			me.engine.themes[12].aliveRange.set(LifeConstants.gollyHistoryAliveRange)
 			me.engine.themes[12].deadRange.set(LifeConstants.gollyHistoryDeadRange)
 		} else {
 			me.colourList = ColourManager.defaultSet();
-			me.colourSetName = "(default)";
 			me.engine.themes[12].aliveRange.set(LifeConstants.gollyStandardAliveRange)
 			me.engine.themes[12].deadRange.set(LifeConstants.gollyStandardDeadRange)
 		}
@@ -23575,7 +23863,6 @@ This file is part of LifeViewer
 
 		// setup oscillator search
 		me.resultsDisplayed = false;
-		me.lastOscillator = "none";
 		me.lastIdentifyType = "none";
 		me.lastIdentifyPeriod = "none";
 		me.lastIdentifyDirection = "none";
@@ -23685,7 +23972,6 @@ This file is part of LifeViewer
 					}
 				}
 			}
-			me.colourSetSize = me.colourList.length;
 
 			// create multi state colours
 			me.engine.fixedStateColours = true;
@@ -24250,13 +24536,6 @@ This file is part of LifeViewer
 
 		// disable thumb launch if in safe mode and pattern size is MAXGRIDSIZE 14
 		me.menuManager.disableLaunch = me.safeMode && (me.engine.maxGridSize === (1 << ViewConstants.maxGridPower));
-
-		// adjust maximum zoom for triangular rules
-		if (me.engine.isTriangular) {
-			me.maxZoom = ViewConstants.maxZoom / ViewConstants.triangularYFactor;
-		} else {
-			me.maxZoom = ViewConstants.maxZoom;
-		}
 
 		// schedule window resize
 		setTimeout(resizeWindow);
@@ -25162,6 +25441,11 @@ This file is part of LifeViewer
 
 					if (node) {
 						node.innerHTML = escapeHTML(text);
+
+						// once a text area has been edited it ignores the above so set the value too
+						if (node.value !== undefined) {
+							node.value = text;
+						}
 
 						// click the View button
 						button = document.getElementById("viewbutton");

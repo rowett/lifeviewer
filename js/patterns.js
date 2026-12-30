@@ -428,12 +428,6 @@ This file is part of LifeViewer
 		// illegal state found (rule is valid but pattern is not)
 		/** @type {boolean} */ this.illegalState = false;
 
-		// rule search name
-		/** @type {string} */ this.ruleSearchName = "";
-
-		// rule search URI
-		/** @type {string} */ this.ruleSearchURI = "";
-
 		// RuleTable repository end tag
 		/** @const {string} */ this.ruleSearchEndTag = "<!--";
 
@@ -576,9 +570,6 @@ This file is part of LifeViewer
 		// maximum width and height of patterns
 		/** @const {number} */ this.maxWidth = 16384;
 		/** @const {number} */ this.maxHeight = 16384;
-
-		// maxmimum states
-		/** @const {number} */ this.maxStates = 256;
 
 		// state count
 		/** @type {Uint32Array} */ this.stateCount = new Uint32Array(256);
@@ -974,7 +965,6 @@ This file is part of LifeViewer
 		/** @type {number} */ this.BmaxLTL = -1;
 
 		// alternate rule LTL settings
-		/** @type {number} */ this.altMiddleLTL = -1;
 		/** @type {number} */ this.altSminLTL = -1;
 		/** @type {number} */ this.altSmaxLTL = -1;
 		/** @type {number} */ this.altBminLTL = -1;
@@ -1216,7 +1206,6 @@ This file is part of LifeViewer
 		}
 
 		// copy settings
-		this.altMiddleLTL = source.middleLTL;
 		this.altSminLTL = source.SminLTL;
 		this.altSmaxLTL = source.SmaxLTL;
 		this.altBminLTL = source.BminLTL;
@@ -3371,59 +3360,6 @@ This file is part of LifeViewer
 		}
 
 		return "B" + birth + "/S" + survival;
-	};
-
-	// create n-neighbour counts
-	/** @returns {string} */
-	PatternManager.prototype.minusN = function(/** @type {string} */ rule, /** @type {number} */ neighbours) {
-		var	/** @type {number} */ i = 0,
-
-			// digit to test
-			/** @type {string} */ digit = "",
-
-			// result
-			/** @type {string} */ result = "";
-
-		// check each neighbourhood value
-		for (i = 0; i <= neighbours; i += 1) {
-			// create digit to check
-			digit = this.validRuleLetters[i];
-
-			// check if digit exists
-			if (rule.indexOf(digit) !== -1) {
-				result += this.validRuleLetters[neighbours - i];
-			}
-		}
-
-		// return result
-		return result;
-	};
-
-	// invert neighbour counts
-	/** @returns {string} */
-	PatternManager.prototype.invertCounts = function(/** @type {string} */ rule) {
-		var	/** @type {number} */ i = 0,
-
-			// digit to test
-			/** @type {string} */ digit = "",
-
-			// result
-			/** @type {string} */ result = "";
-
-		// check each neighbourhood value
-		for (i = 0; i < 9; i += 1) {
-			// create digit to check
-			digit = this.validRuleLetters[i];
-
-			// check if digit exists
-			if (rule.indexOf(digit) === -1) {
-				// doesn't exist so add it to result
-				result += digit;
-			}
-		}
-
-		// return inverted counts
-		return result;
 	};
 
 	// remove whitespace in a string
@@ -11109,10 +11045,6 @@ This file is part of LifeViewer
 			if (DocConfig.repositoryLocation !== "") {
 				uri = DocConfig.repositoryLocation + ruleName + DocConfig.rulePostfix;
 			}
-
-			// save rule name for use in error message
-			this.ruleSearchName = ruleName;
-			this.ruleSearchURI = uri;
 
 			// register load and error events
 			registerEvent(xhr, "load", function(/** @type {ProgressEvent} */ event) {me.loadHandler(me, event, xhr, pattern);}, false);

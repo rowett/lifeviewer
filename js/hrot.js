@@ -473,30 +473,6 @@ This file is part of LifeViewer
 		return this.counts[this.ccht - 1][this.halfccwd + ((i + j + this.ccht + this.halfccwd + 1) % 2)];
 	};
 
-	// get the count for von Neumann
-	/** @returns {number} */
-	HROT.prototype.getCount = function(/** @type {number} */ i, /** @type {number} */ j) {
-		if (i < 0 || i + j < 0 || j - i >= this.ncols) {
-			return 0;
-		}
-		if (j < 0 && i + j < this.ccht) {
-			return this.counts[i + j][0];
-		}
-		if (j >= this.ncols && j-i >= this.ncols - this.ccht) {
-			return this.counts[i + this.ncols - 1 - j][this.ncols - 1];
-		}
-		if (i < this.ccht) {
-			return this.counts[i][j];
-		}
-		if ((i - this.ccht + 1) + j <= this.halfccwd) {
-			return this.counts[this.ccht - 1][i - this.ccht + 1 + j];
-		}
-		if (j - (i - this.ccht + 1) >= this.halfccwd) {
-			return this.counts[this.ccht - 1][j - (i - this.ccht + 1)];
-		}
-		return this.counts[this.ccht - 1][this.halfccwd + ((i + j + this.ccht + this.halfccwd + 1) % 2)];
-	};
-
 	// wrap the grid for HROT torus
 	HROT.prototype.wrapTorusHROT = function(/** @type {number} */ lx, /** @type {number} */ by, /** @type {number} */ rx, /** @type {number} */ ty) {
 		var	/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid,
@@ -3475,9 +3451,6 @@ This file is part of LifeViewer
 
 		// compute counts for given neighborhood
 		if (type === this.manager.mooreHROT) {
-
-			var t = performance.now();
-
 			// temporarily expand bounding box
 			leftX -= rx2;
 			bottomY -= ry2;
@@ -3584,9 +3557,6 @@ This file is part of LifeViewer
 				rightX -= rx2;
 				topY -= ry2;
 			}
-
-			var t1 = performance.now();
-			t = t1 - t;
 
 			// calculate final neighborhood counts and update cells
 
@@ -4015,9 +3985,6 @@ This file is part of LifeViewer
 					colUsed[x] = 0;
 				}
 			}
-
-			t1 = performance.now() - t1;
-			//console.log(t.toFixed(2), t1.toFixed(2));
 
 			// save statistics
 			this.engine.population = population;

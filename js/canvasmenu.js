@@ -202,9 +202,9 @@ This file is part of LifeViewer
 			percent = (255 - this.priorityIter) / 128;
 		}
 
-		dR = this.menuManager.fgR * percent + this.menuManager.selectR * (1 - percent);
-		dG = this.menuManager.fgG * percent + this.menuManager.selectG * (1 - percent);
-		dB = this.menuManager.fgB * percent + this.menuManager.selectB * (1 - percent);
+		dR = this.menuManager.fgR * percent + this.menuManager.selectedR * (1 - percent);
+		dG = this.menuManager.fgG * percent + this.menuManager.selectedG * (1 - percent);
+		dB = this.menuManager.fgB * percent + this.menuManager.selectedB * (1 - percent);
 
 		this.context.fillStyle = "rgb(" + dR + "," + dG + "," + dB + ")";
 	};
@@ -377,6 +377,11 @@ This file is part of LifeViewer
 			if (this.updateNotification(this.priorityMessage, this.priorityAppear, this.priorityHold, this.priorityDisappear, this.priorityStart, (this.notificationYOffset * yScale), true)) {
 				this.priorityMessage = "";
 			}
+		} else {
+			// message is not displayed in a thumbnail but must still expire otherwise updates never become idle
+			if (this.priorityMessage !== "" && performance.now() - this.priorityStart > this.priorityAppear + this.priorityHold + this.priorityDisappear) {
+				this.priorityMessage = "";
+			}
 		}
 	};
 
@@ -437,6 +442,34 @@ This file is part of LifeViewer
 		/** @type {number} */ this.scale = scale;
 	};
 
+	// create shadows for the icons in the pixel data
+	IconManager.prototype.createShadows = function(/** @type {Uint32Array} */ data32, /** @type {number} */ iconFG, /** @type {number} */ shadowCol) {
+		var	/** @type {number} */ i = 0,
+			/** @type {number} */ j = 0,
+			/** @type {number} */ ix = 0,
+			/** @type {number} */ iy = 0,
+			/** @type {number} */ destIndex = 0,
+			/** @type {number} */ sourceIndex = 0,
+			/** @const {number} */ iconWidth = 40,
+			/** @const {number} */ iconHeight = 40,
+			/** @const {number} */ numIcons = this.iconList.length;
+
+		for (i = 0; i < numIcons; i += 1) {
+			for (iy = iconHeight - 2; iy > 1; iy -= 1) {
+				destIndex = j + iy * this.width;
+				sourceIndex = destIndex - 2 - this.width - this.width;
+				for (ix = iconWidth - 2; ix > 1; ix -= 1) {
+					if (data32[destIndex + ix] === 0) {
+						if (data32[sourceIndex + ix] === iconFG) {
+							data32[destIndex + ix] = shadowCol;
+						}
+					}
+				}
+			}
+			j += iconWidth;
+		}
+	};
+
 	// draw icon
 	IconManager.prototype.draw = function(/** @type {Icon} */ icon, /** @type {number} */ x, /** @type {number} */ y, /** @type {boolean} */ locked, /** @type {number} */ width, /** @type {number} */ height) {
 		var	// scale to use for the icon
@@ -446,14 +479,6 @@ This file is part of LifeViewer
 			/** @type {Uint32Array} */ data32 = null,
 			/** @type {Uint32Array} */ dest32 = null,
 			/** @type {number} */ i = 0,
-			/** @type {number} */ j = 0,
-			/** @type {number} */ destIndex = 0,
-			/** @type {number} */ sourceIndex = 0,
-			/** @type {number} */ numIcons = this.iconList.length,
-			/** @type {number} */ iconWidth = 40,
-			/** @type {number} */ iconHeight = 40,
-			/** @type {number} */ ix = 0,
-			/** @type {number} */ iy = 0,
 			/** @type {number} */ shadowCol = this.shadowCol,
 			/** @type {number} */ iconFGHex = 0xffffffff,
 			/** @type {number} */ iconFG = 255 << 24 | 255 << 16 | 255 << 8 | 255,
@@ -494,21 +519,7 @@ This file is part of LifeViewer
 				}
 
 				// create the icon shadows
-				j = 0;
-				for (i = 0; i < numIcons; i += 1) {
-					for (iy = iconHeight - 2; iy > 1; iy -= 1) {
-						destIndex = j + iy * this.width;
-						sourceIndex = destIndex - 2 - this.width - this.width;
-						for (ix = iconWidth - 2; ix > 1; ix -= 1) {
-							if (data32[destIndex + ix] === 0) {
-								if (data32[sourceIndex + ix] === iconFGHex) {
-									data32[destIndex + ix] = shadowCol;
-								}
-							}
-						}
-					}
-					j += iconWidth;
-				}
+				this.createShadows(data32, iconFGHex, shadowCol);
 
 				// change target pixel to greyed out colour
 				for (i = 0; i < data32.length; i += 1) {
@@ -527,21 +538,7 @@ This file is part of LifeViewer
 				data32 = new Uint32Array(this.iconData32);
 
 				// create the icon shadows
-				j = 0;
-				for (i = 0; i < numIcons; i += 1) {
-					for (iy = iconHeight - 2; iy > 1; iy -= 1) {
-						destIndex = j + iy * this.width;
-						sourceIndex = destIndex - 2 - this.width - this.width;
-						for (ix = iconWidth - 2; ix > 1; ix -= 1) {
-							if (data32[destIndex + ix] === 0) {
-								if (data32[sourceIndex + ix] === 0xffffffff) {
-									data32[destIndex + ix] = shadowCol;
-								}
-							}
-						}
-					}
-					j += iconWidth;
-				}
+				this.createShadows(data32, iconFGHex, shadowCol);
 
 				// change target pixel to new colour
 				for (i = 0; i < data32.length; i += 1) {
@@ -797,9 +794,6 @@ This file is part of LifeViewer
 
 		// invert rule
 		/** @type {boolean} */ this.invert = false;
-
-		// whether to cascade toggle menu
-		/** @type {boolean} */ this.cascade = true;
 
 		// background colour and alpha
 		/** @type {string} */ this.bgCol = owner.bgCol;
@@ -1131,6 +1125,9 @@ This file is part of LifeViewer
 
 		// callback when no item drag
 		/** @type {function(number,number,boolean,View):void|null} */ this.dragCallback = null;
+
+		// callback when drag cancelled (for example when a second touch starts a pinch)
+		/** @type {function(View):void|null} */ this.dragCancelCallback = null;
 
 		// callback when menu activated
 		/** @type {function(View):void} */ this.activateCallback = activate;
@@ -1582,10 +1579,11 @@ This file is part of LifeViewer
 		if (item.valueDisplay) {
 			if (item.fixed >= 0) {
 				factor = Math.pow(10, item.fixed);
+				// allow for floating point error so for example 0.29 does not display as 0.28
 				if (item.current[1] < 0) {
-					itemString += (Math.ceil(item.current[1] * factor) / factor).toFixed(item.fixed);
+					itemString += (Math.ceil(item.current[1] * factor - 0.000001) / factor).toFixed(item.fixed);
 				} else {
-					itemString += (Math.floor(item.current[1] * factor) / factor).toFixed(item.fixed);
+					itemString += (Math.floor(item.current[1] * factor + 0.000001) / factor).toFixed(item.fixed);
 				}
 			} else {
 				itemString += item.current[1];
@@ -1600,69 +1598,6 @@ This file is part of LifeViewer
 			this.context.globalAlpha = this.fgAlpha;
 			this.drawShadowString(itemString, item, false);
 		}
-	};
-
-	// draw toggle item value
-	MenuList.prototype.drawToggleValue = function(/** @type {MenuItem} */ item) {
-		var	/** @type {string} */ itemString;
-
-		// set the alpha
-		this.context.globalAlpha = this.fgAlpha;
-
-		// build the caption from the pre text
-		itemString = item.preText;
-
-		// add the value if enabled
-		if (item.valueDisplay) {
-			itemString += item.current;
-		}
-
-		// add the post text
-		itemString += item.postText;
-
-		// draw the string
-		this.drawShadowString(itemString, item, false);
-	};
-
-	// get grid cell value
-	/** @returns {Array<number>} */
-	MenuList.prototype.gridCell = function(/** @type {MenuItem} */ item) {
-		var	/** @type {number} */ cellX,
-			/** @type {number} */ cellY,
-			/** @type {number} */ gridX,
-			/** @type {number} */ gridY,
-			/** @type {number} */ mouseX,
-			/** @type {number} */ mouseY;
-
-		// read the grid size
-		gridX = /** @type {!number} */ (item.lower);
-		gridY = item.upper;
-
-		mouseX = this.mouseX;
-		mouseY = this.mouseY;
-
-		// check item is in range
-		if (mouseX < item.x) {
-			mouseX = item.x;
-		} else {
-			if (mouseX >= item.x + item.width) {
-				mouseX = item.x + item.width - 1;
-			}
-		}
-		if (mouseY < item.y) {
-			mouseY = item.y;
-		} else {
-			if (mouseY >= item.y + item.height) {
-				mouseY = item.y + item.height - 1;
-			}
-		}
-
-		// find the cell
-		cellX = ((mouseX - item.x) / gridX)|0;
-		cellY = ((mouseY - item.y) / gridY)|0;
-
-		// return the cell
-		return [cellX, cellY];
 	};
 
 	// draw list values
@@ -1844,7 +1779,7 @@ This file is part of LifeViewer
 			canHighlight = false;
 		}
 
-		// button and toggle types use the highlight colour as the background if active or no active item and mouse over
+		// buttons use the highlight colour as the background if active or no active item and mouse over
 		if (canHighlight && (itemNum === activeNum || (activeNum === -1 && mouseIsOver)) && (item.type === Menu.button)) {
 			this.context.fillStyle = item.hlCol;
 			this.context.globalAlpha = item.hlAlpha;
@@ -2209,6 +2144,27 @@ This file is part of LifeViewer
 		}
 	};
 
+	// cancel the current press so releasing it does not click a control or finish a background action
+	MenuList.prototype.cancelPress = function() {
+		if (this.activeItem >= 0) {
+			this.menuItems[this.activeItem].lastMouseDown = false;
+		} else {
+			if (this.activeItem === -2 && this.dragCancelCallback) {
+				this.dragCancelCallback(this.caller);
+			}
+		}
+		this.activeItem = -1;
+	};
+
+	// treat the current press as a background drag even if it is over a control
+	MenuList.prototype.startBackgroundDrag = function() {
+		this.activeItem = -2;
+
+		// release must not count as a click
+		this.origX = -1;
+		this.origY = -1;
+	};
+
 	// set background cursor style
 	MenuList.prototype.setBackgroundCursor = function(/** @type {string} */ cursor) {
 		this.cursorBackground = cursor;
@@ -2235,13 +2191,18 @@ This file is part of LifeViewer
 
 		// check whether menu is deleted
 		if (this.deleted) {
+			// check for mouse down and up since the last update
+			if (this.clickHappened && !this.mouseDown && this.activeItem !== -2) {
+				this.origX = this.mouseX;
+				this.origY = this.mouseY;
+				this.activeItem = -2;
+			}
+
 			// check for wakeup
 			if (this.mouseDown) {
 				if (this.activeItem !== -2) {
 					this.origX = this.mouseX;
 					this.origY = this.mouseY;
-					this.lastMouseX = this.mouseX;
-					this.lastMouseY = this.mouseY;
 					this.activeItem = -2;
 				} else {
 					// call drag callback if set and menu not locked
@@ -2344,6 +2305,17 @@ This file is part of LifeViewer
 				// call drag callback if set and menu not locked
 				if (this.dragCallback && !this.locked) {
 					this.dragCallback(this.mouseX, this.mouseY, this.mouseDown, this.caller);
+				}
+			}
+
+			// check for mouse down and up on the background since the last update
+			if (this.clickHappened && !this.mouseDown && activeItem < 0 && !currentLocked) {
+				if (this.dragCallback && !this.locked) {
+					// ignore mouse down if the click gave the canvas focus
+					if (this.manager.clickHadFocus) {
+						this.dragCallback(this.mouseX, this.mouseY, true, this.caller);
+					}
+					this.dragCallback(this.mouseX, this.mouseY, false, this.caller);
 				}
 			}
 
@@ -2515,7 +2487,6 @@ This file is part of LifeViewer
 	// reset
 	TimingManager.prototype.reset = function() {
 		this.items = {};
-		this.lastUpdate = 0;
 		this.updateCounter = 0;
 	};
 
@@ -2551,8 +2522,11 @@ This file is part of LifeViewer
 		// minimum tooltip X offset
 		/** @type {number} */ this.minToolTipX = 40;
 
-		// tooltip delay
+		// tooltip delay (in 60Hz frames)
 		/** @type {number} */ this.toolTipDelay = 50;
+
+		// tooltip counter change for this update (so the delay is the same at any refresh rate)
+		/** @type {number} */ this.toolTipStep = 1;
 
 		// current tooltip counter
 		/** @type {number} */ this.toolTipCounter = 0;
@@ -2729,6 +2703,9 @@ This file is part of LifeViewer
 		// whether a click happened (mouse up + mouse down before update)
 		/** @type {boolean} */ this.clickHappened = false;
 
+		// whether the canvas had focus before the click
+		/** @type {boolean} */ this.clickHadFocus = false;
+
 		// canvas offset
 		/** @type {number} */ this.offsetLeft = 0;
 		/** @type {number} */ this.offsetTop = 0;
@@ -2803,9 +2780,9 @@ This file is part of LifeViewer
 		// get selected elements as hex rgb
 		this.mainContext.fillStyle = this.selectedCol;
 		style = this.mainContext.fillStyle;
-		this.selectR = Number("0x" + style.substring(1, 3));
-		this.selectG = Number("0x" + style.substring(3, 5));
-		this.selectB = Number("0x" + style.substring(5, 7));
+		this.selectedR = Number("0x" + style.substring(1, 3));
+		this.selectedG = Number("0x" + style.substring(3, 5));
+		this.selectedB = Number("0x" + style.substring(5, 7));
 	};
 
 	// reset time intervals
@@ -2979,7 +2956,7 @@ This file is part of LifeViewer
 
 			// nothing active so increase tool tip delay
 			if (this.toolTipCounter < this.toolTipDelay) {
-				this.toolTipCounter += 1;
+				this.toolTipCounter = Math.min(this.toolTipCounter + this.toolTipStep, this.toolTipDelay);
 			}
 		} else {
 			// get the control
@@ -2993,12 +2970,15 @@ This file is part of LifeViewer
 
 				// increase tooltip delay up to the maximum
 				if (this.toolTipCounter < this.toolTipDelay) {
-					this.toolTipCounter += 1;
+					this.toolTipCounter = Math.min(this.toolTipCounter + this.toolTipStep, this.toolTipDelay);
 				}
 			} else {
 				// same control so check for delay
 				if (this.toolTipCounter >= 0) {
-					this.toolTipCounter -= 1;
+					this.toolTipCounter -= this.toolTipStep;
+					if (this.toolTipCounter < 0) {
+						this.toolTipCounter = -1;
+					}
 				}
 			}
 
@@ -3484,6 +3464,7 @@ This file is part of LifeViewer
 		me.clickHappened = false;
 
 		// check for tool tip
+		me.toolTipStep = newFrame * 60 / 1000;
 		me.drawToolTip();
 
 		// draw the notification
@@ -3904,7 +3885,8 @@ This file is part of LifeViewer
 				// touch being processed so check if pinch in progress
 				if (me.currentTouchId1 === -1) {
 					// single touch in progress so stop it
-					me.performUp(me, me.touchId2X, this.touchId2Y);
+					me.performCancel(me, me.touchId2X, me.touchId2Y);
+					me.takeFocus(me);
 
 					// start the pinch
 					thisChange = changes[0];
@@ -3917,7 +3899,8 @@ This file is part of LifeViewer
 				} else {
 					if (me.currentTouchId2 === -1) {
 						// single touch in progress so stop it
-						me.performUp(me, this.touchId1X, this.touchId1Y);
+						me.performCancel(me, me.touchId1X, me.touchId1Y);
+						me.takeFocus(me);
 
 						// start the pinch
 						thisChange = changes[0];
@@ -3949,8 +3932,8 @@ This file is part of LifeViewer
 						me.currentTouchId1 = -1;
 						me.cancelPinch();
 
-						// mouse down for the remaining touch
-						me.performDown(me, me.touchId2X, me.touchId2Y);
+						// continue with the remaining touch
+						me.continueAfterPinch(me, me.touchId2X, me.touchId2Y);
 					}
 				} else {
 					if (thisChange.identifier === me.currentTouchId2) {
@@ -3964,8 +3947,8 @@ This file is part of LifeViewer
 							me.currentTouchId2 = -1;
 							me.cancelPinch();
 
-							// mouse down for the remaining touch
-							me.performDown(me, me.touchId1X, me.touchId1Y);
+							// continue with the remaining touch
+							me.continueAfterPinch(me, me.touchId1X, me.touchId1Y);
 						}
 					}
 				}
@@ -4021,31 +4004,37 @@ This file is part of LifeViewer
 				if (thisChange.identifier === me.currentTouchId1) {
 					// matches the first touch so check if single or pinch is in progress
 					if (me.currentTouchId2 === -1) {
-						// currently processing single so end it
-						me.performUp(me, thisChange.pageX, thisChange.pageY);
+						// currently processing single so cancel it
+						me.performCancel(me, thisChange.pageX, thisChange.pageY);
+						if (!me.hasFocus) {
+							me.notification.clear(true, false);
+						}
 						me.currentTouchId1 = -1;
 					} else {
 						// currently processing pinch so end it
 						me.currentTouchId1 = -1;
 						me.cancelPinch();
 
-						// mouse down for the remaining touch
-						me.performDown(me, me.touchId2X, me.touchId2Y);
+						// continue with the remaining touch
+						me.continueAfterPinch(me, me.touchId2X, me.touchId2Y);
 					}
 				} else {
 					if (thisChange.identifier === me.currentTouchId2) {
 						// matches the second touch so check if single or pinch is in progress
 						if (me.currentTouchId1 === -1) {
-							// currently processing single so end it
-							me.performUp(me, thisChange.pageX, thisChange.pageY);
+							// currently processing single so cancel it
+							me.performCancel(me, thisChange.pageX, thisChange.pageY);
+							if (!me.hasFocus) {
+								me.notification.clear(true, false);
+							}
 							me.currentTouchId2 = -1;
 						} else {
 							// currently processing pinch so end it
 							me.currentTouchId2 = -1;
 							me.cancelPinch();
 
-							// mouse down for the remaining touch
-							me.performDown(me, me.touchId1X, me.touchId1Y);
+							// continue with the remaining touch
+							me.continueAfterPinch(me, me.touchId1X, me.touchId1Y);
 						}
 					}
 				}
@@ -4074,6 +4063,51 @@ This file is part of LifeViewer
 		me.updateSinceMouseDown = false;
 	};
 
+	// give the canvas focus if it does not have it
+	MenuManager.prototype.takeFocus = function(/** @type {MenuManager} */ me) {
+		// check if the canvas has focus
+		if (!me.hasFocus) {
+			// set focus on canvas element
+			me.mainCanvas.focus();
+			me.hasFocus = true;
+
+			// clear click to focus notification
+			me.notification.clear(true, false);
+
+			// call focus callback if registered
+			if (me.focusCallback) {
+				me.focusCallback(me.caller);
+			}
+		}
+	};
+
+	// cancel mouse/touch down event
+	MenuManager.prototype.performCancel = function(/** @type {MenuManager} */ me, /** @type {number} */ x, /** @type {number} */ y) {
+		// update cursor position
+		me.updateCursorPosition(me, x, y);
+
+		// mark mouse not down and no click
+		me.mouseDown = false;
+		me.updateSinceMouseDown = true;
+		if (me.currentMenu) {
+			me.currentMenu.cancelPress();
+		}
+	};
+
+	// continue with the remaining touch when a pinch ends
+	MenuManager.prototype.continueAfterPinch = function(/** @type {MenuManager} */ me, /** @type {number} */ x, /** @type {number} */ y) {
+		// ignore the remaining touch if drawing or selecting since it would change the pattern or selection
+		if (!(me.caller.drawing || me.caller.selecting)) {
+			me.performDown(me, x, y);
+			if (me.currentMenu) {
+				me.currentMenu.startBackgroundDrag();
+			}
+		}
+
+		// releasing the touch is not a click
+		me.updateSinceMouseDown = true;
+	};
+
 	// perform mouse/touch up event
 	MenuManager.prototype.performUp = function(/** @type {MenuManager} */ me, /** @type {number} */ x, /** @type {number} */ y) {
 		// remember current mouse up time
@@ -4088,24 +4122,12 @@ This file is part of LifeViewer
 		// if no update was processed since last mouse down then a click happened
 		if (!me.updateSinceMouseDown) {
 			me.clickHappened = true;
+			me.clickHadFocus = me.hasFocus;
 		}
 
 		// check if the up event is over the canvas
 		if (me.mouseLastX >= 0 && me.mouseLastX < me.mainCanvas.width && me.mouseLastY >= 0 && me.mouseLastY < me.mainCanvas.height) {
-			// check if the canvas has focus
-			if (!me.hasFocus) {
-				// set focus on canvas element
-				me.mainCanvas.focus();
-				me.hasFocus = true;
-
-				// clear click to focus notification
-				me.notification.clear(true, false);
-
-				// call focus callback if registered
-				if (me.focusCallback) {
-					me.focusCallback(me.caller);
-				}
-			}
+			me.takeFocus(me);
 		} else {
 			if (me.eventWasTouch) {
 				// clear notification as touch released outside viewer
@@ -4202,6 +4224,11 @@ This file is part of LifeViewer
 
 		// remember current mouse up time
 		me.lastMouseUp = performance.now();
+
+		// ignore other buttons since their mouse down is ignored
+		if (event.button !== 0) {
+			return;
+		}
 
 		// check if passing events
 		if (!me.passEvents) {

@@ -223,6 +223,12 @@ This file is part of LifeViewer
 		return this.defaultColourSet;
 	};
 
+	// find a colour by name (either spelling of gray can be used), or null if there isn't one
+	/** @returns {Array} */
+	ColourManager.findColour = function(/** @type {string} */ name) {
+		return this.colourList[name.toLowerCase().replace("grey", "gray")] || null;
+	};
+
 	// initialise the colour manager
 	ColourManager.init = function() {
 		var	/** @type {number} */ i = 0,

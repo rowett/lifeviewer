@@ -64,7 +64,11 @@ This file is part of LifeViewer
 		/** @const {number} */ flipX : 0,	// mirror left to right on screen
 		/** @const {number} */ flipY : 1,	// mirror top to bottom on screen
 		/** @const {number} */ rotateCW : 2,	// rotate 60 degrees clockwise on screen
-		/** @const {number} */ rotateCCW : 3	// rotate 60 degrees counter-clockwise on screen
+		/** @const {number} */ rotateCCW : 3,	// rotate 60 degrees counter-clockwise on screen
+		/** @const {number} */ flip60 : 4,	// mirror in the line at 60 degrees (going up to the right)
+		/** @const {number} */ flip120 : 5,	// mirror in the line at 120 degrees (going up to the left)
+		/** @const {number} */ flip30 : 6,	// mirror in the line at 30 degrees
+		/** @const {number} */ flip150 : 7	// mirror in the line at 150 degrees
 	};
 
 	// transform a cell offset (from the centre of the transform) with a hex operation
@@ -91,6 +95,26 @@ This file is part of LifeViewer
 			result[1] = dy - dx;
 			break;
 
+		case HexOp.flip60:
+			result[0] = -dx;
+			result[1] = dy - dx;
+			break;
+
+		case HexOp.flip120:
+			result[0] = dy;
+			result[1] = dx;
+			break;
+
+		case HexOp.flip30:
+			result[0] = -dy;
+			result[1] = -dx;
+			break;
+
+		case HexOp.flip150:
+			result[0] = dx;
+			result[1] = dx - dy;
+			break;
+
 		default:
 			result[0] = dx;
 			result[1] = dy;
@@ -100,7 +124,7 @@ This file is part of LifeViewer
 	// triangular grid transforms (using the same operation numbers as HexOp)
 	// cells with an odd grid x + y point up and the others point down, and each cell is two half cells wide and one row high
 	// the transforms are about a point on the lattice of cell corners: x is in cells and y is the line above row y
-	// corners are where x + y is odd: rotations must be about a corner but flips can be about any x or y
+	// corners are where x + y is odd: rotations and diagonal flips must be about a corner but other flips can be about any x or y
 	var TriangleOp = {};
 
 	// transform a cell with a triangular operation
@@ -132,6 +156,19 @@ This file is part of LifeViewer
 		case HexOp.rotateCCW:
 			result[0] = centreX + (dx + dy) / 2;
 			result[1] = centreY + Math.floor((dy - 3 * dx) / 6);
+			break;
+
+		// the other flips are a rotation then a flip
+		case HexOp.flip60:
+		case HexOp.flip120:
+			TriangleOp.transform(op === HexOp.flip60 ? HexOp.rotateCCW : HexOp.rotateCW, x, y, centreX, centreY, parity, result);
+			TriangleOp.transform(HexOp.flipX, result[0], result[1], centreX, centreY, parity, result);
+			break;
+
+		case HexOp.flip30:
+		case HexOp.flip150:
+			TriangleOp.transform(op === HexOp.flip30 ? HexOp.rotateCW : HexOp.rotateCCW, x, y, centreX, centreY, parity, result);
+			TriangleOp.transform(HexOp.flipY, result[0], result[1], centreX, centreY, parity, result);
 			break;
 
 		default:

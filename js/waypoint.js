@@ -222,6 +222,9 @@ This file is part of LifeViewer
 
 		// copy grid
 		this.grid = fromWaypoint.grid;
+
+		// copy snow
+		this.snow = fromWaypoint.snow;
 	};
 
 	// return action name as string
@@ -848,6 +851,9 @@ This file is part of LifeViewer
 
 		// whether waypoints contain camera commands
 		/** @type {boolean} */ this.hasCamera = false;
+
+		// whether waypoints after the first one change the shader
+		/** @type {boolean} */ this.hasShader = false;
 	}
 
 	// create a polygon
@@ -2309,117 +2315,30 @@ This file is part of LifeViewer
 						// draw each line of the label
 						message = current.message;
 
-						// add generation if required
+						// replace each variable everywhere it is used
 						if (current.genSub !== -1) {
-							message = message.substring(0, current.genSub) + view.engine.counter + message.substring(current.genSub + 2);
-
-							// if other substitutions also exist then recalculate position since it will have changed
-							if (current.popSub !== -1) {
-								current.popSub = message.indexOf("#P");
-							}
-							if (current.revSub !== -1) {
-								current.revSub = message.indexOf("#H");
-							}
-							if (current.relGenSub !== -1) {
-								current.relGenSub = message.indexOf("#I");
-							}
-							if (current.relRevSub !== -1) {
-								current.relRevSub = message.indexOf("#J");
-							}
-							if (current.birSub !== -1) {
-								current.birSub = message.indexOf("#F");
-							}
-							if (current.dthSub !== -1) {
-								current.dthSub = message.indexOf("#E");
-							}
+							message = message.split("#G").join(String(view.engine.counter));
 						}
-
-						// add population if required
 						if (current.popSub !== -1) {
-							message = message.substring(0, current.popSub) + view.engine.population + message.substring(current.popSub + 2);
-
-							// if other subsistutions also exist then recalculate
-							if (current.revSub !== -1) {
-								current.revSub = message.indexOf("#H");
-							}
-							if (current.relGenSub !== -1) {
-								current.relGenSub = message.indexOf("#I");
-							}
-							if (current.relRevSub !== -1) {
-								current.relRevSub = message.indexOf("#J");
-							}
-							if (current.birSub !== -1) {
-								current.birSub = message.indexOf("#F");
-							}
-							if (current.dthSub !== -1) {
-								current.dthSub = message.indexOf("#E");
-							}
+							message = message.split("#P").join(String(view.engine.population));
 						}
-
-						// add reverse generation if required
-						if (current.revSub !== -1) {
-							if (view.engine.isMargolus || view.engine.isPCA) {
-								message = message.substring(0, current.revSub) + view.engine.counterMargolus + message.substring(current.revSub + 2);
-							} else {
-								message = message.substring(0, current.revSub) + view.engine.counter + message.substring(current.revSub + 2);
-							}
-							if (current.relGenSub !== -1) {
-								current.relGenSub = message.indexOf("#I");
-							}
-							if (current.relRevSub !== -1) {
-								current.relRevSub = message.indexOf("#J");
-							}
-							if (current.birSub !== -1) {
-								current.birSub = message.indexOf("#F");
-							}
-							if (current.dthSub !== -1) {
-								current.dthSub = message.indexOf("#E");
-							}
-						}
-
-						// add births if required
 						if (current.birSub !== -1) {
-							message = message.substring(0, current.birSub) + view.engine.births + message.substring(current.birSub + 2);
-							if (current.relGenSub !== -1) {
-								current.relGenSub = message.indexOf("#I");
-							}
-							if (current.relRevSub !== -1) {
-								current.relRevSub = message.indexOf("#J");
-							}
-							if (current.dthSub !== -1) {
-								current.dthSub = message.indexOf("#E");
-							}
+							message = message.split("#F").join(String(view.engine.births));
 						}
-
-						// add deaths if required
 						if (current.dthSub !== -1) {
-							message = message.substring(0, current.dthSub) + view.engine.deaths + message.substring(current.dthSub + 2);
-							if (current.relGenSub !== -1) {
-								current.relGenSub = message.indexOf("#I");
-							}
-							if (current.relRevSub !== -1) {
-								current.relRevSub = message.indexOf("#J");
-							}
+							message = message.split("#E").join(String(view.engine.deaths));
 						}
-
-						// add relative generation if required
 						if (current.relGenSub !== -1) {
-							message = message.substring(0, current.relGenSub) + (view.engine.counter + view.genOffset) + message.substring(current.relGenSub + 2);
-							if (current.relRevSub !== -1) {
-								current.relRevSub = message.indexOf("#J");
-							}
+							message = message.split("#I").join(String(view.engine.counter + view.genOffset));
 						}
 
-						// add relative reverse generation if reuqired
-						if (current.relRevSub !== -1) {
-							if (view.engine.isMargolus || view.engine.isPCA) {
-								message = message.substring(0, current.relRevSub) + (view.engine.counterMargolus + view.genOffset) + message.substring(current.relRevSub + 2);
-							} else {
-								message = message.substring(0, current.relRevSub) + (view.engine.counter + view.genOffset) + message.substring(current.relRevSub + 2);
-							}
+						// Margolus and PCA patterns can run in reverse
+						if (current.revSub !== -1 || current.relRevSub !== -1) {
+							index = (view.engine.isMargolus || view.engine.isPCA) ? view.engine.counterMargolus : view.engine.counter;
+							message = message.split("#H").join(String(index)).split("#J").join(String(index + view.genOffset));
 						}
 
-						// add generation divided by TDIV if required (done last, so the positions found above are unaffected)
+						// add generation divided by TDIV if required
 						if (current.tDivSub !== -1) {
 							message = message.split("#Q").join(String(Math.floor(view.engine.counter / view.tDivisor)));
 						}
@@ -2659,6 +2578,10 @@ This file is part of LifeViewer
 
 		// set temporary index
 		this.tempIndex = 0;
+
+		// clear what the waypoints control
+		this.hasCamera = false;
+		this.hasShader = false;
 	};
 
 	// return the last waypoint
@@ -3071,6 +2994,9 @@ This file is part of LifeViewer
 				if (requested.angle !== previous.angle) {
 					text += " A " + requested.angle;
 				}
+				if (requested.tilt !== previous.tilt) {
+					text += " I " + this.shortNumber(requested.tilt, 2);
+				}
 				if (requested.layers !== previous.layers) {
 					text += " L " + requested.layers;
 				}
@@ -3247,6 +3173,14 @@ This file is part of LifeViewer
 		return result;
 	};
 
+	// set the initial shader (the current waypoint is the initial one until it has been added to the list)
+	WaypointManager.prototype.setInitialShader = function(/** @type {Waypoint} */ currentWaypoint, /** @type {number} */ shader) {
+		var	/** @type {Waypoint} */ initial = this.numWaypoints() === 0 ? currentWaypoint : this.firstWaypoint();
+
+		initial.shader = shader;
+		initial.shaderDefined = true;
+	};
+
 	// copy a single initial value into POI
 	WaypointManager.prototype.copyInitial = function(/** @type {string} */ what, /** @type {Waypoint} */ poi, /** @type {Array<Array<string,string>>} */ scriptErrors, /** @type {boolean} */ initialDefined) {
 		// check there is an initial waypoint
@@ -3340,7 +3274,7 @@ This file is part of LifeViewer
 				if (poi.shaderDefined) {
 					scriptErrors[scriptErrors.length] = [what + " " + Keywords.initialWord, (initialDefined ? "already defined" : "overwrites " + poi.shader)];
 				}
-				// set theme
+				// set shader
 				poi.shader = this.waypointList[0].shader;
 				poi.shaderDefined = true;
 				break;
@@ -3402,6 +3336,7 @@ This file is part of LifeViewer
 		this.copyInitial(Keywords.layersWord, poi, scriptErrors, false);
 		this.copyInitial(Keywords.depthWord, poi, scriptErrors, false);
 		this.copyInitial(Keywords.themeWord, poi, scriptErrors, false);
+		this.copyInitial(Keywords.shaderWord, poi, scriptErrors, false);
 		this.copyInitial(Keywords.gpsWord, poi, scriptErrors, false);
 		this.copyInitial(Keywords.stepWord, poi, scriptErrors, false);
 		this.copyInitial(Keywords.loopWord, poi, scriptErrors, false);
@@ -3475,6 +3410,8 @@ This file is part of LifeViewer
 			// shader
 			if (!current.shaderDefined) {
 				current.shader = previous.shader;
+			} else {
+				this.hasShader = true;
 			}
 
 			// gps

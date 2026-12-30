@@ -352,8 +352,8 @@ This file is part of LifeViewer
 				badColour = false;
 			} else {
 				// check for named colour
-				colourTriple = ColourManager.colourList[peekToken.toLowerCase()];
-				if (colourTriple !== undefined) {
+				colourTriple = ColourManager.findColour(peekToken);
+				if (colourTriple !== null) {
 					// consume the token
 					peekToken = scriptReader.getNextToken();
 
@@ -565,32 +565,6 @@ This file is part of LifeViewer
 		result = (view.getPCAStateFromName(stateName) >= 0 || view.isLifeHistoryStateName(stateName) || view.isSuperStateName(stateName) || view.isExtendedStateName(stateName));
 
 		return result;
-	};
-
-	// get a colour visually different than the supplied one
-	/** @returns {number} */
-	ScriptParser.getDifferentColour = function(/** @type {number} */ colourRGB) {
-		var	/** @type {number} */ red = colourRGB & 255,
-			/** @type {number} */ green = (colourRGB >> 8) & 255,
-			/** @type {number} */ blue = (colourRGB >> 16),
-			/** @type {number} */ dRed = 255 - red,
-			/** @type {number} */ dGreen = 255 - green,
-			/** @type {number} */ dBlue = 255 - blue;
-
-		// check distance between each component
-		if (Math.abs(red - dRed) < 64) {
-			dRed = (dRed + 64) & 255;
-		}
-
-		if (Math.abs(green - dGreen) < 64) {
-			dGreen = (dGreen + 64) & 255;
-		}
-
-		if (Math.abs(blue - dBlue) < 64) {
-			dBlue = (dBlue + 64) & 255;
-		}
-
-		return (dBlue << 16) | (dGreen << 8) | dRed;
 	};
 
 	// setup custom theme
@@ -907,7 +881,7 @@ This file is part of LifeViewer
 			if (token === "") {
 				return null;
 			}
-			result += " " + token;
+			result += scriptReader.getSeparator() + token;
 		}
 
 		return result.substring(0, result.length - 1);
@@ -1166,7 +1140,7 @@ This file is part of LifeViewer
 			if (this.decodeHex(peekToken).length === 3) {
 				scriptReader.getNextToken();
 			} else {
-				if (ColourManager.colourList[peekToken.toLowerCase()] !== undefined) {
+				if (ColourManager.findColour(peekToken) !== null) {
 					scriptReader.getNextToken();
 				}
 			}
@@ -1237,8 +1211,8 @@ This file is part of LifeViewer
 				blueValue = colourTriple[2];
 			} else {
 				// check for named colour
-				colourTriple = ColourManager.colourList[peekToken.toLowerCase()];
-				if (colourTriple !== undefined) {
+				colourTriple = ColourManager.findColour(peekToken);
+				if (colourTriple !== null) {
 					// consume the token
 					peekToken = scriptReader.getNextToken();
 
@@ -1811,7 +1785,7 @@ This file is part of LifeViewer
 					// check if string finished
 					if (nextToken[nextToken.length - 1] === Keywords.stringDelimiter) {
 						// finalise string
-						stringValue = stringValue + " " + nextToken.substring(0, nextToken.length - 1);
+						stringValue = stringValue + scriptReader.getSeparator() + nextToken.substring(0, nextToken.length - 1);
 						readingString = false;
 
 						// validate string
@@ -1843,7 +1817,7 @@ This file is part of LifeViewer
 						}
 					} else {
 						// add to current string
-						stringValue = stringValue + " " + nextToken;
+						stringValue = stringValue + scriptReader.getSeparator() + nextToken;
 					}
 				} else {
 					// check for new string
@@ -1852,8 +1826,8 @@ This file is part of LifeViewer
 						stringValue = nextToken.substring(1);
 						readingString = true;
 
-						// check if string finished
-						if (nextToken[nextToken.length - 1] === Keywords.stringDelimiter) {
+						// check if string finished (a quote on its own is followed by a space so just starts the string)
+						if (nextToken.length > 1 && nextToken[nextToken.length - 1] === Keywords.stringDelimiter) {
 							readingString = false;
 
 							// remove the trailing delimiter
@@ -2119,7 +2093,7 @@ This file is part of LifeViewer
 									}
 								} else {
 									// assume x was zoom
-									if (x >= ViewConstants.minZoom && x <= view.maxZoom) {
+									if (x >= ViewConstants.minZoom && x <= ViewConstants.maxZoom) {
 										z = x;
 									} else if (x >= ViewConstants.minNegZoom && x <= ViewConstants.maxNegZoom) {
 										z = -(1 / x);
@@ -2445,7 +2419,7 @@ This file is part of LifeViewer
 
 																// check it is in range
 																z = -1000;
-																if (numberValue >= ViewConstants.minZoom && numberValue <= view.maxZoom) {
+																if (numberValue >= ViewConstants.minZoom && numberValue <= ViewConstants.maxZoom) {
 																	z = numberValue;
 																} else {
 																	// check for negative zoom format
@@ -3003,7 +2977,7 @@ This file is part of LifeViewer
 
 												// check it is in range
 												z = -1000;
-												if (numberValue >= ViewConstants.minZoom && numberValue <= view.maxZoom) {
+												if (numberValue >= ViewConstants.minZoom && numberValue <= ViewConstants.maxZoom) {
 													z = numberValue;
 												} else {
 													// check for negative zoom format
@@ -5064,6 +5038,10 @@ This file is part of LifeViewer
 								numberValue = scriptReader.getNextTokenAsNumber();
 
 								// check it is in range
+								// triangular grids have a lower maximum zoom so use that for anything up to the maximum for other grids
+								if (numberValue > view.maxZoom && numberValue <= ViewConstants.maxZoom) {
+									numberValue = view.maxZoom;
+								}
 								if (numberValue >= ViewConstants.minZoom && numberValue <= view.maxZoom) {
 									// set thumbnail zoom
 									view.thumbZoomDefined = true;
@@ -5092,6 +5070,10 @@ This file is part of LifeViewer
 								numberValue = scriptReader.getNextTokenAsNumber();
 
 								// check it is in range
+								// triangular grids have a lower maximum zoom so use that for anything up to the maximum for other grids
+								if (numberValue > view.maxZoom && numberValue <= ViewConstants.maxZoom) {
+									numberValue = view.maxZoom;
+								}
 								if (numberValue >= ViewConstants.minZoom && numberValue <= view.maxZoom) {
 									// check if zoom already defined
 									if (currentWaypoint.zoomDefined && !view.initialZ && !suppressErrors.zoom) {
@@ -5178,7 +5160,6 @@ This file is part of LifeViewer
 									currentWaypoint.gpsDefined = true;
 									view.initialGps = false;
 									suppressErrors.gps = false;
-									view.standardGPS = false;
 									itemValid = true;
 								}
 							} else {
@@ -5393,27 +5374,22 @@ This file is part of LifeViewer
 								if (!(view.engine.multiNumStates > 2 || view.engine.isHROT || view.engine.isPCA || view.engine.isLifeHistory || view.engine.isSuper || view.engine.isExtended || view.engine.isRuleTree)) {
 									switch (peekToken) {
 										case Keywords.cellAgeWord:
-											view.engine.cellRenderer = LifeConstants.shaderCellAge;
-											view.defaultRenderer = LifeConstants.shaderCellAge;
+											currentWaypoint.shader = LifeConstants.shaderCellAge;
 											break;
 
 										case Keywords.rainbowWord:
-											view.engine.cellRenderer = LifeConstants.shaderRainbow;
-											view.defaultRenderer = LifeConstants.shaderRainbow;
+											currentWaypoint.shader = LifeConstants.shaderRainbow;
 											break;
 
 										case Keywords.neighborCountWord:
 										case Keywords.neighbourCountWord:
-											view.engine.cellRenderer = LifeConstants.shaderNeighbourCount;
-											view.defaultRenderer = LifeConstants.shaderNeighbourCount;
+											currentWaypoint.shader = LifeConstants.shaderNeighbourCount;
 											break;
 
 										case Keywords.basicWord:
-											view.engine.cellRenderer = LifeConstants.shaderBasic;
-											view.defaultRenderer = LifeConstants.shaderBasic;
+											currentWaypoint.shader = LifeConstants.shaderBasic;
 											break;
 									}
-									currentWaypoint.shader = view.engine.cellRenderer;
 									currentWaypoint.shaderDefined = true;
 									view.initialShader = false;
 									suppressErrors.shader = false;
@@ -5438,8 +5414,7 @@ This file is part of LifeViewer
 						// rainbow word
 						case Keywords.rainbowWord:
 							if (!(view.engine.multiNumStates > 2 || view.engine.isHROT || view.engine.isPCA || view.engine.isLifeHistory || view.engine.isSuper || view.engine.isExtended || view.engine.isRuleTree)) {
-								view.engine.cellRenderer = LifeConstants.shaderRainbow;
-								view.defaultRenderer = LifeConstants.shaderRainbow;
+								view.waypointManager.setInitialShader(currentWaypoint, LifeConstants.shaderRainbow);
 							}
 							itemValid = true;
 							break;
@@ -5448,8 +5423,7 @@ This file is part of LifeViewer
 						case Keywords.neighbourCountWord:
 						case Keywords.neighborCountWord:
 							if (!(view.engine.multiNumStates > 2 || view.engine.isHROT || view.engine.isPCA || view.engine.isLifeHistory || view.engine.isSuper || view.engine.isExtended || view.engine.isRuleTree)) {
-								view.engine.cellRenderer = LifeConstants.shaderNeighbourCount;
-								view.defaultRenderer = LifeConstants.shaderNeighbourCount;
+								view.waypointManager.setInitialShader(currentWaypoint, LifeConstants.shaderNeighbourCount);
 							}
 							itemValid = true;
 							break;
@@ -5457,8 +5431,7 @@ This file is part of LifeViewer
 						// basic word
 						case Keywords.basicWord:
 							if (!(view.engine.multiNumStates > 2 || view.engine.isHROT || view.engine.isPCA || view.engine.isLifeHistory || view.engine.isSuper || view.engine.isExtended || view.engine.isRuleTree)) {
-								view.engine.cellRenderer = LifeConstants.shaderBasic;
-								view.defaultRenderer = LifeConstants.shaderBasic;
+								view.waypointManager.setInitialShader(currentWaypoint, LifeConstants.shaderBasic);
 							}
 							itemValid = true;
 							break;
@@ -6045,7 +6018,6 @@ This file is part of LifeViewer
 									currentWaypoint.stepDefined = true;
 									view.initialStep = false;
 									suppressErrors.step = false;
-									view.standardStep = false;
 									itemValid = true;
 								}
 							} else {
@@ -6328,6 +6300,22 @@ This file is part of LifeViewer
 							currentWaypoint.themeDefined = tempWaypoint.themeDefined;
 							currentWaypoint.theme = tempWaypoint.theme;
 						}
+						if (tempWaypoint.shaderDefined) {
+							currentWaypoint.shaderDefined = tempWaypoint.shaderDefined;
+							currentWaypoint.shader = tempWaypoint.shader;
+						}
+						if (tempWaypoint.gridDefined) {
+							currentWaypoint.gridDefined = tempWaypoint.gridDefined;
+							currentWaypoint.grid = tempWaypoint.grid;
+						}
+						if (tempWaypoint.starsDefined) {
+							currentWaypoint.starsDefined = tempWaypoint.starsDefined;
+							currentWaypoint.stars = tempWaypoint.stars;
+						}
+						if (tempWaypoint.snowDefined) {
+							currentWaypoint.snowDefined = tempWaypoint.snowDefined;
+							currentWaypoint.snow = tempWaypoint.snow;
+						}
 						if (tempWaypoint.gpsDefined) {
 							currentWaypoint.gpsDefined = tempWaypoint.gpsDefined;
 							currentWaypoint.gps = tempWaypoint.gps;
@@ -6363,24 +6351,24 @@ This file is part of LifeViewer
 									stringValue = "X " + -currentWaypoint.x;
 									if (currentWaypoint.yDefined) {
 										if (currentWaypoint.zoomDefined) {
-											stringValue += ", Y " + -currentWaypoint.y + " and ZOOM " + currentWaypoint.zoom;
+											stringValue += ", Y " + -currentWaypoint.y + " and ZOOM " + view.waypointManager.zoomAsText(currentWaypoint.zoom);
 										} else {
 											stringValue += " and Y " + -currentWaypoint.y;
 										}
 									} else {
 										if (currentWaypoint.zoomDefined) {
-											stringValue += " and ZOOM " + currentWaypoint.zoom;
+											stringValue += " and ZOOM " + view.waypointManager.zoomAsText(currentWaypoint.zoom);
 										}
 									}
 								} else {
 									if (currentWaypoint.yDefined) {
 										stringValue = "Y " + -currentWaypoint.y;
 										if (currentWaypoint.zoomDefined) {
-											stringValue += " and ZOOM " + currentWaypoint.zoom;
+											stringValue += " and ZOOM " + view.waypointManager.zoomAsText(currentWaypoint.zoom);
 										}
 									} else {
 										if (currentWaypoint.zoomDefined) {
-											stringValue = "ZOOM " + currentWaypoint.zoom;
+											stringValue = "ZOOM " + view.waypointManager.zoomAsText(currentWaypoint.zoom);
 										}
 									}
 								}
@@ -6451,6 +6439,12 @@ This file is part of LifeViewer
 			// set theme
 			if (currentWaypoint.themeDefined) {
 				view.themeRequested = currentWaypoint.theme;
+			}
+
+			// set shader
+			if (currentWaypoint.shaderDefined) {
+				view.engine.cellRenderer = currentWaypoint.shader;
+				view.defaultRenderer = currentWaypoint.shader;
 			}
 
 			// set gps
@@ -6540,13 +6534,6 @@ This file is part of LifeViewer
 						// mark state was not used
 						view.customColourUsed[i] = ViewConstants.stateNotUsed;
 					}
-				}
-
-				// change the colour set name
-				if (view.allCustom) {
-					view.colourSetName = "(custom)";
-				} else {
-					view.colourSetName += " (custom*)";
 				}
 			} else {
 				// clear custom colours

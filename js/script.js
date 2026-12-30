@@ -243,6 +243,23 @@ This file is part of LifeViewer
 		return result;
 	};
 
+	// get the text between the last token read and the one before it
+	// the characters discarded between tokens are part of the text when reading a string (a new line is replaced with a space)
+	/** @returns {string} */
+	Script.prototype.getSeparator = function() {
+		var	/** @const {number} */ last = this.current - 1,
+			/** @type {string} */ result = "";
+
+		if (last > 0) {
+			result = this.source.substring(this.starts[last - 1] + this.lengths[last - 1], this.starts[last]);
+			if (result.indexOf("\n") !== -1) {
+				result = " ";
+			}
+		}
+
+		return result.replace(/[\t\r]/g, " ");
+	};
+
 	// step back one token
 	Script.prototype.stepBack = function() {
 		if (this.current > 0) {

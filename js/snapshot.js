@@ -1006,6 +1006,18 @@ This file is part of LifeViewer
 		/** @type {Snapshot} */ this.resetSnapshot = null;
 	}
 
+	// scale the fixed point generation counter in every snapshot (used when the refresh rate changes)
+	SnapshotManager.prototype.scaleFixedCounters = function(/** @type {number} */ scale) {
+		var	/** @type {number} */ i = 0;
+
+		for (i = 0; i < this.snapshots.length; i += 1) {
+			this.snapshots[i].fixedCounter *= scale;
+		}
+		if (this.resetSnapshot) {
+			this.resetSnapshot.fixedCounter *= scale;
+		}
+	};
+
 	// return buffer size in bytes
 	/** @returns {number} */
 	SnapshotManager.prototype.bufferSize = function() {

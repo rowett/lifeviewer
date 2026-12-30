@@ -29,6 +29,7 @@ This file is part of LifeViewer
 
 		// whether using touch events (so ignore mouse events)
 		/** @type {boolean} */ this.usingTouch = false;
+		/** @type {number} */ this.lastTouchTime = 0;
 
 		// current touch id
 		/** @type {number} */ this.currentTouchId = -1;
@@ -63,12 +64,6 @@ This file is part of LifeViewer
 		/** @type {number} */ this.mouseLastX = -1;
 		/** @type {number} */ this.mouseLastY = -1;
 
-		// last touch coordinates
-		/** @type {number} */ this.lastScreenX = -1;
-		/** @type {number} */ this.lastScreenY = -1;
-		/** @type {number} */ this.lastClientX = -1;
-		/** @type {number} */ this.lastClientY = -1;
-
 		// element offset
 		/** @type {number} */ this.offsetLeft = 0;
 		/** @type {number} */ this.offsetTop = 0;
@@ -88,6 +83,7 @@ This file is part of LifeViewer
 		registerEvent(title, "touchstart", function(/** @type {TouchEvent} */ event) {me.touchHandler(me, event);}, false);
 		registerEvent(title, "touchmove", function(/** @type {TouchEvent} */ event) {me.touchHandler(me, event);}, false);
 		registerEvent(title, "touchend", function(/** @type {TouchEvent} */ event) {me.touchHandler(me, event);}, false);
+		registerEvent(title, "touchcancel", function(/** @type {TouchEvent} */ event) {me.touchHandler(me, event);}, false);
 
 		// register event listener for window resize
 		registerEvent(window, "resize", function() {me.resizeWindow(me);}, false);
@@ -124,6 +120,7 @@ This file is part of LifeViewer
 
 		// mark that touch events are being used (so ignore mouse events)
 		this.usingTouch = true;
+		this.lastTouchTime = performance.now();
 
 		// determine which event was received
 		switch (event.type) {
@@ -137,8 +134,9 @@ This file is part of LifeViewer
 			}
 			break;
 
-		// touch end
+		// touch end (or cancelled by the browser)
 		case "touchend":
+		case "touchcancel":
 			// find the change record for the current touch
 			thisChange = me.findChangeById(changes, me.currentTouchId);
 			if (thisChange !== null) {
@@ -226,7 +224,8 @@ This file is part of LifeViewer
 			/** @type {number} */ maxY = window.innerHeight - height - 6,
 
 			// scrollbar width
-			/** @type {number} */ scrollBarWidth = window.innerWidth - document.body.clientWidth;
+			// (the body can be narrower than the page so can't be used except in quirks mode)
+			/** @type {number} */ scrollBarWidth = window.innerWidth - (document.compatMode === "BackCompat" ? document.body : document.documentElement).clientWidth;
 
 		// check for scrollbar
 		maxX -= scrollBarWidth * this.windowZoom;
@@ -296,6 +295,11 @@ This file is part of LifeViewer
 		var	/** @type {number} */ x = 0,
 			/** @type {number} */ y = 0;
 
+		// the browser can send mouse events after a touch, but later ones are from a mouse
+		if (me.usingTouch && performance.now() - me.lastTouchTime > ViewConstants.touchMouseDelay) {
+			me.usingTouch = false;
+		}
+
 		// ignore if using touch
 		if (!me.usingTouch) {
 			// check for left button only
@@ -341,14 +345,14 @@ This file is part of LifeViewer
 
 				// update cursor position
 				me.performUp(me, x, y);
+
+				// stop event propagating
+				if (event.stopPropagation) {
+					event.stopPropagation();
+				}
+				event.preventDefault();
 			}
 		}
-
-		// stop event propagating
-		if (event.stopPropagation) {
-			event.stopPropagation();
-		}
-		event.preventDefault();
 	};
 
 	// mouse move event

@@ -837,8 +837,7 @@ This file is part of LifeViewer
 		if (DocConfig.multi) {
 			y = this.renderHelpLine(view, "Page Up", "previous universe", ctx, x, y, height, helpLine);
 			y = this.renderHelpLine(view, "Page Down", "next universe", ctx, x, y, height, helpLine);
-			y = this.renderHelpLine(view, "Home", "first universe", ctx, x, y, height, helpLine);
-			y = this.renderHelpLine(view, "End", "last universe", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, "Home", "show all universes", ctx, x, y, height, helpLine);
 		}
 		y = this.renderHelpLine(view, "Shift R", "reset all LifeViewers to generation 0", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "Z", "stop playback in all other LifeViewers", ctx, x, y, height, helpLine);
@@ -1087,18 +1086,31 @@ This file is part of LifeViewer
 		y = this.renderHelpLine(view, view.controlKeyText + "+" + view.altKeyText + " K", "clear current drawing state cells", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "Del", "clear cells in selection", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "Shift Del", "clear outside selection", ctx, x, y, height, helpLine);
-		if (view.engine.isLifeHistory) {
-			y = this.renderHelpLine(view, view.controlKeyText + " Del", "clear [R]History cells", ctx, x, y, height, helpLine);
-			y = this.renderHelpLine(view, view.altKeyText + " Del", "clear [R]History marked cells", ctx, x, y, height, helpLine);
+		if (view.engine.isLifeHistory || view.engine.isSuper) {
+			y = this.renderHelpLine(view, view.controlKeyText + " Del", "clear [R]" + (view.engine.isSuper ? "Super" : "History") + " cells", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, view.altKeyText + " Del", "clear [R]" + (view.engine.isSuper ? "Super" : "History") + " marked cells", ctx, x, y, height, helpLine);
 		}
 		y = this.renderHelpLine(view, ">", "rotate selection clockwise", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "<", "rotate selection counter-clockwise", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, view.altKeyText + " X", "flip selection horizontally", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, view.altKeyText + " Y", "flip selection vertically", ctx, x, y, height, helpLine);
-		y = this.renderHelpLine(view, view.altKeyText + " Left", "nudge selection " + (view.engine.isTriangular ? "2 cells" : "1 cell") + " left", ctx, x, y, height, helpLine);
-		y = this.renderHelpLine(view, view.altKeyText + " Right", "nudge selection " + (view.engine.isTriangular ? "2 cells" : "1 cell") + " right", ctx, x, y, height, helpLine);
-		y = this.renderHelpLine(view, view.altKeyText + " Up", "nudge selection " + (view.engine.isTriangular ? "2 cells" : "1 cell") + " up", ctx, x, y, height, helpLine);
-		y = this.renderHelpLine(view, view.altKeyText + " Down", "nudge selection " + (view.engine.isTriangular ? "2 cells" : "1 cell") + " down", ctx, x, y, height, helpLine);
+		if (view.engine.isHex || view.engine.isTriangular) {
+			y = this.renderHelpLine(view, view.altKeyText + " [", "flip selection in 60 degree line", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, view.altKeyText + " ]", "flip selection in 120 degree line", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, view.altKeyText + " Shift [", "flip selection in 30 degree line", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, view.altKeyText + " Shift ]", "flip selection in 150 degree line", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, view.altKeyText + " Left", "nudge selection left", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, view.altKeyText + " Right", "nudge selection right", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, view.altKeyText + " Up", "nudge selection up right", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, view.altKeyText + " Down", "nudge selection down left", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, view.altKeyText + " Shift Up", "nudge selection up left", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, view.altKeyText + " Shift Down", "nudge selection down right", ctx, x, y, height, helpLine);
+		} else {
+			y = this.renderHelpLine(view, view.altKeyText + " Left", "nudge selection 1 cell left", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, view.altKeyText + " Right", "nudge selection 1 cell right", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, view.altKeyText + " Up", "nudge selection 1 cell up", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, view.altKeyText + " Down", "nudge selection 1 cell down", ctx, x, y, height, helpLine);
+		}
 		y = this.renderHelpLine(view, "Esc", "hide paste", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "Enter", "perform paste", ctx, x, y, height, helpLine);
 		if (view.engine.isLifeHistory) {
@@ -1225,7 +1237,7 @@ This file is part of LifeViewer
 		}
 		y = this.renderHelpLine(view, Keywords.hardResetWord, "always use hard reset", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.autoIdentifyWord, "identify pattern automatically", ctx, x, y, height, helpLine);
-		y = this.renderHelpLine(view, Keywords.viewOnlyWord, "disable playback", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, Keywords.viewOnlyWord, "disable playback and editing", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.noHistoryWord, "disable step back", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.noReportWord, "disable stop messages", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.noPerfWarningWord, "disable performance warning", ctx, x, y, height, helpLine);
@@ -2860,7 +2872,6 @@ This file is part of LifeViewer
 	// render themes topic
 	Help.renderThemesTopic = function(/** @type {View} */ view, /** @type {CanvasRenderingContext2D} */ ctx, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ height, /** @type {number} */ helpLine) {
 		var	/** @type {number} */ i = 0,
-			/** @type {number} */ j = 0,
 			/** @type {number} */ k = 0,
 			/** @type {string} */ itemName = "",
 
@@ -2999,7 +3010,6 @@ This file is part of LifeViewer
 					this.renderColourBox(view, theme.unoccupied.red, theme.unoccupied.green, theme.unoccupied.blue, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
 					y = this.renderHelpLine(view, "BACKGROUND", this.rgbObjectString(theme.unoccupied), ctx, x, y, height, helpLine);
 					for (k = 1; k < 16; k += 1) {
-						j = k + view.historyStates;
 						this.renderColourBox(view, theme.pcaCols[k - 1].red, theme.pcaCols[k - 1].green, theme.pcaCols[k - 1].blue, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
 						itemName = "";
 						if (k & 1) {
@@ -3350,7 +3360,7 @@ This file is part of LifeViewer
 		view.tabs[0] = 128;
 		view.tabs[1] = 200;
 		view.tabs[2] = 290;
-		view.tabs[3] = 530;
+		view.tabs[3] = 570;
 		view.helpSections[sectionNum] = [view.lineNo, "Top"];
 		sectionNum += 1;
 		y = this.renderHelpLine(view, "", "Memory usage", ctx, x, y, height, helpLine);

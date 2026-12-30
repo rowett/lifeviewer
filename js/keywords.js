@@ -325,17 +325,11 @@ This file is part of LifeViewer
 
 		// custom UI elements
 		/** @const {string} */ uiFGWord : "UIFOREGROUND",
-		/** @const {string} */ uiFGAlphaWord : "UIFOREGROUNDA",
 		/** @const {string} */ uiBGWord : "UIBACKGROUND",
-		/** @const {string} */ uiBGAlphaWord : "UIBACKGROUNDA",
 		/** @const {string} */ uiHighlightWord : "UIHIGHLIGHT",
-		/** @const {string} */ uiHighlightAlphaWord : "UIHIGHTLIGHTA",
 		/** @const {string} */ uiSelectWord : "UISELECT",
-		/** @const {string} */ uiSelectAlphaWord : "UISELECTA",
 		/** @const {string} */ uiLockedWord : "UILOCKED",
-		/** @const {string} */ uiLockedAlphaWord : "UILOCKEDA",
 		/** @const {string} */ uiBorderWord : "UIBORDER",
-		/** @const {string} */ uiBorderWordAlpha : "UIBORDERA",
 		/** @const {string} */ titleFGWord : "TITLEFOREGROUND",
 		/** @const {string} */ titleBGWord : "TITLEBACKGROUND",
 		/** @const {string} */ fullScreenFGWord : "FULLSCREENFOREGROUND",

@@ -1,3 +1,44 @@
+Build 1410
+- added more Nudge and Flip controls for hexagonal and triangular grids: selections and pastes can now be nudged along, and flipped across, all three axes
+- Nudge up and down now move along an axis on hexagonal and triangular grids (up right and down left)
+- Flip icons now show the mirror line
+- [[ SHADER ]] can now be used at Waypoints and POIs to change the shader
+- VIEWONLY now disables editing as well as playback
+- improved refresh rate detection and added 90Hz, 100Hz, 180Hz, 200Hz and 360Hz
+- Go To Generation now accepts values like 1,000,000 and 1e6
+- colour names can now use grey or gray
+- tooltips now appear after the same delay at any refresh rate
+- ZOOM and THUMBZOOM now accept values up to 64 for triangular grids and use the maximum zoom available
+- fixed pastes on triangular grids being distorted at some positions
+- fixed notches and bumps at the corners of triangular cell period and frequency maps
+- fixed some cells not being drawn when zoomed out on triangular grids
+- fixed ZOOM sometimes being out of range when opening a pattern after a triangular pattern
+- fixed selections and pastes being slightly larger than the cells when zoomed out on hexagonal grids
+- fixed alignment of Refresh Rate in Advanced settings
+- fixed playback stalling or jumping to a later generation when the refresh rate is changed
+- fixed cancelling a random pattern changing the rule name of the current pattern
+- fixed Ctrl+Del with no selection clearing the pattern in rules other than [R]History and [R]Super
+- fixed Ctrl+Del and Alt+Del with no selection not clearing every [R]History or [R]Super cell they should
+- fixed Invert Selection leaving some dead cells dead in [R]History
+- fixed dropping a file on the viewer doing nothing after the pattern had been edited or saved
+- fixed pattern headers without spaces not working when changing the rule or creating a new pattern
+- fixed F7 copying the pattern when NOCOPY is used
+- fixed POIs changing angle, tilt, depth and layers for hexagonal and triangular grids
+- fixed moving to a POI being faster on displays with a high refresh rate
+- fixed F1 allowing drawing in the None rule
+- fixed the popup window not dragging with the mouse after using touch, or not reaching the right of the display on some pages
+- fixed POI INITIAL ignoring GRID, STARS and SNOW until the POI was selected, and ALL INITIAL ignoring SHADER
+- fixed only the first use of each variable in a label being replaced
+- fixed braces and multiple spaces being removed from labels, messages and titles
+- fixed semicolon and single quote keys on some browsers and keyboards
+- fixed quick clicks or taps being ignored when drawing, clearing a selection, or showing hidden controls
+- fixed ending a pinch zoom sometimes pressing a control, drawing a cell, pasting, or changing the selection
+- fixed cancelled touches being treated as clicks
+- fixed other mouse buttons ending a left button drag
+- fixed thumbnails continually updating after playback finished
+- fixed Depth slider sometimes displaying a value 0.01 too low
+- removed unused code
+
 Build 1409
 - added minimum and maximum outer-totalistic and isotropic non-totalistic rules to Identify for 2-state Moore and hexagonal rules
 - MAP rules now use the totalistic or isotropic non-totalistic name if there is one
