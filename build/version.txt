@@ -1,3 +1,18 @@
+Build 1413
+- Angle can now be used with hexagonal and triangular grids, from the Angle control, keyboard, script commands, waypoints and POIs
+- rotated hexagonal and triangular grids support grid lines, selections, paste, annotations, Stars, bounded grids and drawing cells as Rectangles
+- Identify now shows minimum and maximum rules for von Neumann patterns
+- Identify now shows minimum and maximum MAP rules for Moore, hexagonal and von Neumann patterns (including patterns with MAP rules)
+- Identify now shows the bounding box and still life density for triangular patterns (using all three directions, as hexagonal patterns do)
+- Identify now computes strict volatility for PCA patterns, with tables and maps showing each quarter of a cell
+- Identify no longer shows minimum and maximum rules for B0 rules since they were not correct
+- playback now pauses when every cell in a bounded grid becomes alive and will stay alive
+- Standard now supports steps up to 96 (as Pro does)
+- Max speed is now above step 96, so STEP 64 is no longer Max
+- icons are now always drawn with sharp pixels whatever the size of the viewer
+- fixed icons moving slightly compared to cells at some zoom levels
+- fixed zero size bounded grids (such as T0) not working with rules from the rule repository
+
 Build 1412
 - range 1 2-state LtL and HROT rules can now use every cell shader and run faster
 - icons are now drawn when Angle or Tilt is used

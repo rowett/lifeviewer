@@ -397,7 +397,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1412,
+		/** @const {number} */ versionBuild : 1413,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -478,8 +478,10 @@ This file is part of LifeViewer
 
 		// minimum and maximum steps
 		/** @const {number} */ minStepSpeed : 1,
-		/** @const {number} */ maxStepSpeed : 64,
-		/** @const {number} */ wasmMaxStepSpeed: 96,
+		/** @const {number} */ maxStepSpeed : 96,
+
+		// step that means as many generations per frame as possible (Max)
+		/** @const {number} */ unlimitedStepSpeed : 97,
 
 		// range of the TDIV script command (divisor for the #Q label variable)
 		/** @const {number} */ minTDiv : 1,
@@ -1078,8 +1080,8 @@ This file is part of LifeViewer
 		// pattern comments
 		/** @type {string} */ this.patternComments = "";
 
-		// current maximum step speed (is larger in Pro version)
-		/** @type {number} */ this.maxStepSpeed = Controller.useWASM ? ViewConstants.wasmMaxStepSpeed : ViewConstants.maxStepSpeed;
+		// current maximum step speed (Max)
+		/** @type {number} */ this.maxStepSpeed = ViewConstants.unlimitedStepSpeed;
 
 		// last go to generation input
 		/** @type {string} */ this.lastGoto = "";
@@ -1132,6 +1134,9 @@ This file is part of LifeViewer
 
 		// whether Life just died
 		/** @type {boolean} */ this.justDied = false;
+
+		// number of generations that every cell in a bounded grid has been alive
+		/** @type {number} */ this.fullGenerations = 0;
 
 		// whether playback duration displayed
 		/** @type {boolean} */ this.showPlayDuration = false;
@@ -6039,7 +6044,7 @@ This file is part of LifeViewer
 
 	// change zoom and pan so the cell displayed at one position is then displayed at another (or the same) position
 	View.prototype.zoomAtPoint = function(/** @type {number} */ fromX, /** @type {number} */ fromY, /** @type {number} */ toX, /** @type {number} */ toY, /** @type {number} */ currentZoom, /** @type {number} */ newZoom) {
-		// get the displayed angle (hexagonal and triangular grids are never rotated) and compute sin and cos
+		// get the displayed angle and compute sin and cos
 		var	/** @type {number} */ angle = -this.engine.camAngle,
 			/** @type {number} */ sinAngle = Math.sin(angle / 180 * Math.PI),
 			/** @type {number} */ cosAngle = Math.cos(angle / 180 * Math.PI),
@@ -6730,12 +6735,10 @@ This file is part of LifeViewer
 		if (oscillator) {
 			result[result.length] = [this.identifyActiveLabel, this.identifyActiveValueLabel];
 		}
-		if (!triangular) {
-			result[result.length] = [this.identifyBoxLabel, this.identifyBoxValueLabel];
-			if (this.engine.identifyMinBoxText !== "") {
-				result[result.length] = [this.identifyMinBoxLabel, this.identifyMinBoxValueLabel];
-				result[result.length] = [this.identifyMaxBoxLabel, this.identifyMaxBoxValueLabel];
-			}
+		result[result.length] = [this.identifyBoxLabel, this.identifyBoxValueLabel];
+		if (this.engine.identifyMinBoxText !== "") {
+			result[result.length] = [this.identifyMinBoxLabel, this.identifyMinBoxValueLabel];
+			result[result.length] = [this.identifyMaxBoxLabel, this.identifyMaxBoxValueLabel];
 		}
 		if (spaceship) {
 			result[result.length] = [this.identifyDirectionLabel, this.identifyDirectionValueLabel];
@@ -6745,9 +6748,7 @@ This file is part of LifeViewer
 		}
 
 		// (this is density for a Still Life)
-		if (!(triangular && stillLife)) {
-			result[result.length] = [this.identifyModLabel, this.identifyModValueLabel];
-		}
+		result[result.length] = [this.identifyModLabel, this.identifyModValueLabel];
 		if (spaceship) {
 			if (!(this.engine.isHex || triangular)) {
 				result[result.length] = [this.identifySlopeLabel, this.identifySlopeValueLabel];
@@ -7225,6 +7226,25 @@ This file is part of LifeViewer
 		return this.justDied && (!(this.pasteEvery || this.engine.counter < this.maxPasteGen));
 	};
 
+	// check if every cell in a bounded grid just became alive and will stay that way
+	/** @returns {boolean} */
+	View.prototype.gridJustFilled = function() {
+		var	/** @type {number} */ stays = 0,
+			/** @type {boolean} */ result = false;
+
+		if (this.fullGenerations > 0 && this.fullGenerations < 4 && !(this.pasteEvery || this.engine.counter < this.maxPasteGen)) {
+			stays = this.engine.fullGridStays();
+			if (stays === -1) {
+				// wait to see if the grid stays full (for both rules if they alternate)
+				result = this.fullGenerations === (this.engine.altSpecified ? 3 : 2);
+			} else {
+				result = stays === 1 && this.fullGenerations === 1;
+			}
+		}
+
+		return result;
+	};
+
 	// update view mode for normal processing
 	View.prototype.viewAnimateNormal = function(/** @type {number} */ timeSinceLastUpdate, /** @type {View} */ me) {
 		// get the current time and mouse wheel
@@ -7263,6 +7283,9 @@ This file is part of LifeViewer
 
 			// flag if Life was empty before step started
 			/** @type {boolean} */ wasEmpty = false,
+
+			// whether the whole of a bounded grid just became alive
+			/** @type {boolean} */ filled = false,
 
 			// whether playing at Max speed (as many generations as fit in the frame time budget)
 			/** @type {boolean} */ maxSpeed = false;
@@ -7418,12 +7441,15 @@ This file is part of LifeViewer
 					}
 
 					// set angle and update angle control
-					if (!(me.engine.isHex || me.engine.isTriangular || me.engine.isNone)) {
+					if (!me.engine.isNone) {
 						me.engine.angle = currentWaypoint.angle;
 						if (me.angleItem) {
 							me.angleItem.current = [me.engine.angle, me.engine.angle];
 						}
+					}
 
+					// tilt, layers and depth are not used for hexagonal or triangular grids
+					if (!(me.engine.isHex || me.engine.isTriangular || me.engine.isNone)) {
 						// set tilt and update tilt control
 						me.engine.tilt = currentWaypoint.tilt;
 						if (me.tiltItem) {
@@ -7587,6 +7613,12 @@ This file is part of LifeViewer
 				if (me.lifeEnded() && !wasEmpty) {
 					bailout = true;
 				}
+
+				// bail out if the whole of a bounded grid is now alive
+				if (me.gridJustFilled()) {
+					filled = true;
+					bailout = true;
+				}
 			}
 
 			// save elapsed time for each step actually taken
@@ -7616,6 +7648,14 @@ This file is part of LifeViewer
 						me.playList.current = me.viewPlayList(ViewConstants.modePause, true, me);
 					}
 				}
+			}
+
+			// check if the whole of a bounded grid became alive
+			if (filled && !(me.loopGeneration !== -1 && !me.loopDisabled)) {
+				if (me.genNotifications) {
+					me.menuManager.notification.notify("Grid filled at generation " + ((me.engine.isPCA || me.engine.isMargolus ? me.engine.counterMargolus : me.engine.counter) + me.genOffset - me.fullGenerations + 1), 15, 600, 15, false);
+				}
+				me.playList.current = me.viewPlayList(ViewConstants.modePause, true, me);
 			}
 
 			// remove steps not taken from target counter
@@ -7654,7 +7694,7 @@ This file is part of LifeViewer
 		}
 
 		// lock or unlock the controls
-		me.angleItem.locked = (me.controlsLocked && me.waypointsDefined) || me.engine.isHex || me.engine.isTriangular || me.engine.isNone;
+		me.angleItem.locked = (me.controlsLocked && me.waypointsDefined) || me.engine.isNone;
 		me.tiltItem.locked = (me.controlsLocked && me.waypointsDefined) || me.engine.isHex || me.engine.isTriangular || me.engine.isNone;
 		me.autoFitToggle.locked = me.controlsLocked && me.waypointsDefined;
 		me.fitButton.locked = me.controlsLocked || (me.autoFit && me.generationOn);
@@ -7664,7 +7704,7 @@ This file is part of LifeViewer
 		me.zoomItem.locked = me.controlsLocked || me.autoFit;
 		me.layersItem.locked = (me.controlsLocked && me.waypointsDefined) || me.engine.isHex || me.engine.isTriangular || me.engine.isNone;
 		me.depthItem.locked = (me.controlsLocked && me.waypointsDefined) || me.engine.isHex || me.engine.isTriangular || me.engine.isNone;
-		me.snapToNearest45Button.locked = me.engine.isHex || me.engine.isTriangular || me.engine.isNone;
+		me.snapToNearest45Button.locked = me.engine.isNone;
 
 		// check if the mouse wheel scrolled
 		if (me.wheelDelta) {
@@ -7699,7 +7739,6 @@ This file is part of LifeViewer
 			/** @type {number} */ saveZoom = me.engine.zoom,
 			/** @type {number} */ saveLayers = me.engine.layers,
 			/** @type {boolean} */ drawNow = true,
-			/** @type {number} */ camZoom = 1,
 			/** @type {ImageData} */ copyData,
 			/** @type {CanvasRenderingContext2D} */ ctx = me.engine.context;
 
@@ -7749,28 +7788,14 @@ This file is part of LifeViewer
 		me.engine.drawGrid(me.canTilt());
 
 		// check if hexagons or triangles should be drawn
-		camZoom = me.engine.getYZoom(me.engine.camZoom);
-
-		if (!me.engine.forceRectangles && me.engine.isHex && camZoom >= 4) {
+		if (me.engine.drawingPolygons()) {
 			if (drawNow) {
-				me.engine.drawHexagons();
+				me.engine.drawPolygonCells();
 
-				// if fast rendering is not allowed then copy the hexagons to the image buffer so it will render between frame updates
+				// if fast rendering is not allowed then copy the cells to the image buffer so it will render between frame updates
 				if (!me.allowFast && (me.generationOn || me.computeHistory || me.identify || me.startFrom !== -1)) {
 					copyData = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height);
 					me.engine.imageData.data.set(copyData.data);
-				}
-			}
-		} else {
-			if (!me.engine.forceRectangles && me.engine.isTriangular && camZoom >= 4) {
-				if (drawNow) {
-					me.engine.drawTriangles();
-
-					// if fast rendering is not allowed then copy the triangles to the image buffer so it will render between frame udpates
-					if (!me.allowFast && (me.generationOn || me.computeHistory || me.identify || me.startFrom !== -1)) {
-						copyData = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height);
-						me.engine.imageData.data.set(copyData.data);
-					}
 				}
 			}
 		}
@@ -7798,12 +7823,8 @@ This file is part of LifeViewer
 				me.engine.drawGrid(me.canTilt());
 
 				// check if hexagons or triangles should be drawn
-				if (!me.engine.forceRectangles && me.engine.isHex && camZoom >= 4) {
-					me.engine.drawHexagons();
-				} else {
-					if (!me.engine.forceRectangles && me.engine.isTriangular && camZoom >= 4) {
-						me.engine.drawTriangles();
-					}
+				if (me.engine.drawingPolygons()) {
+					me.engine.drawPolygonCells();
 				}
 			}
 
@@ -7833,12 +7854,8 @@ This file is part of LifeViewer
 				me.engine.drawGrid(me.canTilt());
 
 				// check if hexagons or triangles should be drawn
-				if (!me.engine.forceRectangles && me.engine.isHex && camZoom >= 4) {
-					me.engine.drawHexagons();
-				} else {
-					if (!me.engine.forceRectangles && me.engine.isTriangular && camZoom >= 4) {
-						me.engine.drawTriangles();
-					}
+				if (me.engine.drawingPolygons()) {
+					me.engine.drawPolygonCells();
 				}
 			}
 
@@ -8909,6 +8926,14 @@ This file is part of LifeViewer
 			this.justDied = false;
 		}
 
+		// count how many generations every cell in a bounded grid has been alive
+		if (this.engine.isGridFull()) {
+			// (ignore grids that started full)
+			this.fullGenerations = (this.fullGenerations === 0 && this.engine.population === initialPopulation) ? 4 : this.fullGenerations + 1;
+		} else {
+			this.fullGenerations = 0;
+		}
+
 		// if cells came back after everything died (for example a paste, or a reversible rule playing back past its
 		// start) then life can end again so it must be reported again
 		if (this.engine.population > 0 && initialPopulation === 0) {
@@ -9198,8 +9223,8 @@ This file is part of LifeViewer
 							}
 							me.identifyBoxValueLabel.preText = me.lastIdentifyBox;
 							me.identifyBoxValueLabel.toolTip = me.lastIdentifyType === "Still Life" ? "" : "all generations";
-							if (me.engine.isHex) {
-								me.identifyBoxValueLabel.toolTip = "width | height | diagonal" + (me.identifyBoxValueLabel.toolTip === "" ? "" : " for " + me.identifyBoxValueLabel.toolTip);
+							if (me.engine.isHex || me.engine.isTriangular) {
+								me.identifyBoxValueLabel.toolTip = (me.engine.isHex ? "width | height | diagonal" : "diagonal | height | diagonal") + (me.identifyBoxValueLabel.toolTip === "" ? "" : " for " + me.identifyBoxValueLabel.toolTip);
 							}
 							me.identifyMinBoxValueLabel.preText = me.engine.identifyMinBoxText;
 							me.identifyMaxBoxValueLabel.preText = me.engine.identifyMaxBoxText;
@@ -10264,6 +10289,7 @@ This file is part of LifeViewer
 
 		// clear just died flag
 		this.justDied = false;
+		this.fullGenerations = 0;
 
 		// reset snow if enabled
 		if (this.drawingSnow) {
@@ -12004,8 +12030,8 @@ This file is part of LifeViewer
 	View.prototype.dragPan = function(/** @type {View} */ me, /** @type {number} */ x, /** @type {number} */ y) {
 		// compute the movement
 		var	/** @type {number} */ dx = (me.lastDragX - x) / me.engine.camZoom,
-			/** @type {number} */ dy = ((me.lastDragY - y) / me.engine.camZoom) / me.engine.getYFactor(),
-			/** @type {number} */ angle = 0,
+			/** @type {number} */ dy = (me.lastDragY - y) / me.engine.camZoom,
+			/** @type {number} */ angle = -me.engine.angle,
 			/** @type {number} */ sinAngle = 0,
 			/** @type {number} */ cosAngle = 0;
 
@@ -12016,13 +12042,6 @@ This file is part of LifeViewer
 
 		// pan grid
 		if (me.lastDragY !== -1) {
-			// check for hex or triangular grid
-			if (me.engine.isHex || me.engine.isTriangular) {
-				angle = 0;
-			} else {
-				angle = -me.engine.angle;
-			}
-
 			// only update position if controls not locked
 			if (!me.controlsLocked) {
 				// compute x and y
@@ -12032,9 +12051,9 @@ This file is part of LifeViewer
 				// set manual change happened
 				me.manualChange = true;
 
-				// update position
+				// update position (rows on hexagonal and triangular grids are not the same height as cells are wide)
 				me.engine.xOff += dx * cosAngle + dy * (-sinAngle);
-				me.engine.yOff += dx * sinAngle + dy * cosAngle;
+				me.engine.yOff += (dx * sinAngle + dy * cosAngle) / me.engine.getYFactor();
 			} else {
 				// pause playback if controls locked because of Waypoint animation
 				if (me.waypointsDefined && !me.waypointsDisabled) {
@@ -14901,7 +14920,7 @@ This file is part of LifeViewer
 	View.prototype.setCameraFromPOI = function(/** @type {View} */ me, /** @type {number} */ poiNumber) {
 		// get the point of interest
 		var	/** @type {Waypoint} */ poi = me.waypointManager.poiList[poiNumber],
-			/** @const {boolean} */ canRotate = !(me.engine.isHex || me.engine.isTriangular);
+			/** @const {boolean} */ canTilt = !(me.engine.isHex || me.engine.isTriangular);
 
 		// save start point
 		me.startXPOI = me.engine.width / 2 - me.engine.xOff;
@@ -14910,7 +14929,7 @@ This file is part of LifeViewer
 		me.startAnglePOI = me.engine.angle;
 		me.startTiltPOI = me.engine.tilt;
 
-		// save end point (angle, tilt, depth and layers are not used for hexagonal or triangular grids, the same as the script commands)
+		// save end point (tilt, depth and layers are not used for hexagonal or triangular grids, the same as the script commands)
 		if (poi.xDefined) {
 			me.endXPOI = poi.x + me.hexCameraOffset();
 		} else {
@@ -14926,26 +14945,26 @@ This file is part of LifeViewer
 		} else {
 			me.endZoomPOI = me.startZoomPOI;
 		}
-		if (poi.angleDefined && canRotate) {
+		if (poi.angleDefined) {
 			me.endAnglePOI = poi.angle;
 		} else {
 			me.endAnglePOI = me.startAnglePOI;
 		}
-		if (poi.tiltDefined && canRotate) {
+		if (poi.tiltDefined && canTilt) {
 			me.endTiltPOI = poi.tilt;
 		} else {
 			me.endTiltPOI = me.startTiltPOI;
 		}
 
 		// check for depth
-		me.depthPOIused = poi.depthDefined && canRotate && !me.engine.isNone;
+		me.depthPOIused = poi.depthDefined && canTilt && !me.engine.isNone;
 		if (me.depthPOIused) {
 			me.startDepthPOI = me.engine.layerDepth;
 			me.endDepthPOI = poi.depth / ViewConstants.depthScale;
 		}
 
 		// check for layers
-		me.layersPOIused = poi.layersDefined && canRotate && !me.engine.isNone;
+		me.layersPOIused = poi.layersDefined && canTilt && !me.engine.isNone;
 		if (me.layersPOIused) {
 			me.startLayersPOI = me.engine.layers;
 			me.endLayersPOI = poi.layers;
@@ -15315,7 +15334,7 @@ This file is part of LifeViewer
 			/** @type {number} */ i = 0;
 
 		for (i = 0; i < this.engine.ruleRange.length; i += 1) {
-			result += (i < 2 ? "OT" : "INT") + ((i & 1) === 0 ? " min: " : " max: ") + (this.engine.ruleRange[i] === "" ? "none" : this.engine.ruleRange[i]) + "\n";
+			result += this.engine.getRuleRangeTypes()[i >> 1] + ((i & 1) === 0 ? " min: " : " max: ") + (this.engine.ruleRange[i] === "" ? "none" : this.engine.ruleRange[i]) + "\n";
 		}
 
 		return result;
@@ -22707,6 +22726,7 @@ This file is part of LifeViewer
 
 		// clear just died flag
 		this.justDied = false;
+		this.fullGenerations = 0;
 
 		// reset HROT range
 		this.engine.HROT.yrange = 1;

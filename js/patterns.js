@@ -901,6 +901,9 @@ This file is part of LifeViewer
 		// bounded grid definition
 		/** @type {string} */ this.boundedGridDef = "";
 
+		// whether the bounded grid definition had no size (so the grid isn't bounded)
+		/** @type {boolean} */ this.boundedGridZero = false;
+
 		// error message if the bounded grid definition was invalid
 		/** @type {string} */ this.boundedGridError = "";
 
@@ -3216,7 +3219,7 @@ This file is part of LifeViewer
 			/** @type {Uint8Array} */ cells = new Uint8Array(512),
 			/** @type {Array<string>} */ allLetters = isHex ? this.validHexLettersPerDigit : this.validLettersPerDigit,
 			/** @type {string} */ letters = "",
-			/** @type {number} */ mask = isHex ? 254 : (isVonNeumann ? 186 : 511),
+			/** @type {number} */ mask = this.getRuleMask(isHex, isVonNeumann),
 			/** @type {number} */ survival = 0,
 			/** @type {number} */ count = 0,
 			/** @type {number} */ letter = 0,
@@ -3309,11 +3312,45 @@ This file is part of LifeViewer
 		return result;
 	};
 
+	// get the MAP rule for a rule map
+	/** @returns {string} */
+	PatternManager.prototype.getMAPName = function(/** @type {Uint8Array} */ ruleArray, /** @type {number} */ mask) {
+		var	/** @type {string} */ result = "MAP",
+			/** @type {Array<number>} */ bits = [],
+			/** @type {number} */ last = 0,
+			/** @type {number} */ index = 0,
+			/** @type {number} */ value = 0,
+			/** @type {number} */ i = 0,
+			/** @type {number} */ j = 0;
+
+		// get the bits in MAP order
+		for (i = 0; i < 512; i += 1) {
+			// the order only includes cells in the neighbourhood
+			if ((i & ~mask) === 0) {
+				// hexagonal rules have the rows the other way up
+				index = (mask === 254) ? i : ((i & 448) >> 6 | i & 56 | (i & 7) << 6);
+				bits[last] = ruleArray[index] !== 0 ? 1 : 0;
+				last += 1;
+			}
+		}
+
+		// encode six bits at a time
+		for (i = 0; i < last; i += 6) {
+			value = 0;
+			for (j = 0; j < 6; j += 1) {
+				value = (value << 1) | (i + j < last ? bits[i + j] : 0);
+			}
+			result += this.base64Characters[value];
+		}
+
+		return result;
+	};
+
 	// get the smallest and largest rules in which a pattern evolves in the same way given which neighbourhoods it contains
-	// returns the outer-totalistic minimum and maximum (blank if there are none) then the isotropic non-totalistic minimum and maximum
+	// returns pairs (minimum then maximum, blank if there are none) for outer-totalistic, isotropic non-totalistic (not for von Neumann) and MAP rules
 	/** @returns {Array<string>} */
-	PatternManager.prototype.getRuleRange = function(/** @type {Uint8Array} */ ruleArray, /** @type {Uint8Array} */ seen, /** @type {boolean} */ isHex) {
-		var	/** @type {Uint16Array} */ conditions = this.getRuleConditions(isHex, false),
+	PatternManager.prototype.getRuleRange = function(/** @type {Uint8Array} */ ruleArray, /** @type {Uint8Array} */ seen, /** @type {boolean} */ isHex, /** @type {boolean} */ isVonNeumann) {
+		var	/** @type {Uint16Array} */ conditions = this.getRuleConditions(isHex, isVonNeumann),
 
 			// conditions that are needed and that must not happen, for each letter and for each count
 			/** @type {Uint8Array} */ required = new Uint8Array(512),
@@ -3324,20 +3361,30 @@ This file is part of LifeViewer
 			// conditions that are allowed (everything that is not forbidden)
 			/** @type {Uint8Array} */ allowed = new Uint8Array(512),
 			/** @type {Uint8Array} */ allowedCount = new Uint8Array(512),
+
+			// neighbourhoods that are needed and allowed
+			/** @type {Uint8Array} */ requiredMap = new Uint8Array(512),
+			/** @type {Uint8Array} */ allowedMap = new Uint8Array(512),
 			/** @type {Array<string>} */ result = [],
-			/** @type {string} */ postfix = isHex ? "H" : "",
+			/** @type {string} */ postfix = isHex ? "H" : (isVonNeumann ? "V" : ""),
+			/** @type {number} */ mask = this.getRuleMask(isHex, isVonNeumann),
 			/** @type {boolean} */ hasTotalistic = true,
+			/** @type {boolean} */ hasIsotropic = true,
 			/** @type {number} */ condition = 0,
 			/** @type {number} */ i = 0;
 
 		for (i = 0; i < 512; i += 1) {
 			condition = conditions[i];
+			allowedMap[i] = 1;
+
 			// (there are always empty neighbourhoods away from the pattern and they must stay empty)
-			if (seen[condition] !== 0 || condition === conditions[0]) {
+			if (seen[i & mask] !== 0 || (i & mask) === 0) {
 				if (ruleArray[i] !== 0) {
+					requiredMap[i] = 1;
 					required[condition] = 1;
 					requiredCount[condition & ~15] = 1;
 				} else {
+					allowedMap[i] = 0;
 					forbidden[condition] = 1;
 					forbiddenCount[condition & ~15] = 1;
 				}
@@ -3348,22 +3395,30 @@ This file is part of LifeViewer
 			condition = conditions[i];
 			allowed[condition] = 1 - forbidden[condition];
 			allowedCount[condition & ~15] = 1 - forbiddenCount[condition & ~15];
+			if (required[i] !== 0 && forbidden[i] !== 0) {
+				hasIsotropic = false;
+			}
 			if (requiredCount[i] !== 0 && forbiddenCount[i] !== 0) {
 				hasTotalistic = false;
 			}
 		}
 
-		if (hasTotalistic) {
-			result[0] = this.getTotalisticName(requiredCount, isHex) + postfix;
-			result[1] = this.getTotalisticName(allowedCount, isHex) + postfix;
-		} else {
-			result[0] = "";
-			result[1] = "";
+		result[0] = hasTotalistic ? this.getTotalisticName(requiredCount, isHex) + postfix : "";
+		result[1] = hasTotalistic ? this.getTotalisticName(allowedCount, isHex) + postfix : "";
+		if (!isVonNeumann) {
+			result[2] = hasIsotropic ? "B" + this.getRulePart(required, false, isHex, false) + "/S" + this.getRulePart(required, true, isHex, false) + postfix : "";
+			result[3] = hasIsotropic ? "B" + this.getRulePart(allowed, false, isHex, false) + "/S" + this.getRulePart(allowed, true, isHex, false) + postfix : "";
 		}
-		result[2] = "B" + this.getRulePart(required, false, isHex, false) + "/S" + this.getRulePart(required, true, isHex, false) + postfix;
-		result[3] = "B" + this.getRulePart(allowed, false, isHex, false) + "/S" + this.getRulePart(allowed, true, isHex, false) + postfix;
+		result[result.length] = this.getMAPName(requiredMap, mask);
+		result[result.length] = this.getMAPName(allowedMap, mask);
 
 		return result;
+	};
+
+	// get the mask for the cells in a neighbourhood (including the centre)
+	/** @returns {number} */
+	PatternManager.prototype.getRuleMask = function(/** @type {boolean} */ isHex, /** @type {boolean} */ isVonNeumann) {
+		return isHex ? 254 : (isVonNeumann ? 186 : 511);
 	};
 
 	// get the name of an outer-totalistic rule from the neighbour counts that are on
@@ -7617,6 +7672,7 @@ This file is part of LifeViewer
 		// if width and height are zero then removed bounded grid
 		if (width === 0 && height === 0) {
 			pattern.gridType = -1;
+			pattern.boundedGridZero = true;
 		}
 	};
 
@@ -7719,6 +7775,7 @@ This file is part of LifeViewer
 		// if width and height are zero then remove bounded grid
 		if (width === 0 && height === 0) {
 			pattern.gridType = -1;
+			pattern.boundedGridZero = true;
 		}
 
 		// if shift is specified with infinite width or height then make invalid
@@ -7857,6 +7914,7 @@ This file is part of LifeViewer
 		// if width and height are zero then removed bounded grid
 		if (width === 0 && height === 0) {
 			pattern.gridType = -1;
+			pattern.boundedGridZero = true;
 		} else {
 			// if width or height are zero then make invalid
 			if (width === 0 || height === 0) {
@@ -7917,6 +7975,7 @@ This file is part of LifeViewer
 		// if width and height are zero then removed bounded grid
 		if (width === 0 && height === 0) {
 			pattern.gridType = -1;
+			pattern.boundedGridZero = true;
 		} else {
 			// if width or height are zero then make invalid
 			if (width === 0 || height === 0) {
@@ -7959,6 +8018,7 @@ This file is part of LifeViewer
 		// if width and height are zero then make remove bounded grid
 		if (width === 0 && height === 0) {
 			pattern.gridType = -1;
+			pattern.boundedGridZero = true;
 		}
 
 		// save width and height
@@ -10978,6 +11038,14 @@ This file is part of LifeViewer
 						}
 					} else {
 						newPattern.boundedGridDef = "";
+
+						// remove the definition if it had no size so the rule can be found
+						if (newPattern.boundedGridZero) {
+							index = newPattern.ruleName.lastIndexOf(":");
+							if (index !== -1) {
+								newPattern.ruleName = newPattern.ruleName.substring(0, index);
+							}
+						}
 					}
 
 					// reset pattern after failed decode

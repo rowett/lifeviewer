@@ -6001,9 +6001,9 @@ This file is part of LifeViewer
 								// get the value
 								numberValue = scriptReader.getNextTokenAsInteger();
 
-								// if the value is valid for Pro edition and this is Standard then cap it
-								if (!Controller.useWASM && (numberValue > ViewConstants.maxStepSpeed && numberValue <= ViewConstants.wasmMaxStepSpeed)) {
-									numberValue = ViewConstants.maxStepSpeed;
+								// anything above the maximum is as fast as possible
+								if (numberValue > view.maxStepSpeed && numberValue <= 2147483647) {
+									numberValue = view.maxStepSpeed;
 								}
 
 								// check it is in range
@@ -6411,13 +6411,13 @@ This file is part of LifeViewer
 				view.engine.zoom = currentWaypoint.zoom;
 			}
 
-			// set angle, tilt, depth and layers
-			if (!(view.engine.isTriangular || view.engine.isHex)) {
-				// set angle
-				if (currentWaypoint.angleDefined) {
-					view.engine.angle = currentWaypoint.angle;
-				}
+			// set angle
+			if (currentWaypoint.angleDefined) {
+				view.engine.angle = currentWaypoint.angle;
+			}
 
+			// set tilt, depth and layers
+			if (!(view.engine.isTriangular || view.engine.isHex)) {
 				// set tilt
 				if (currentWaypoint.tiltDefined) {
 					view.engine.tilt = currentWaypoint.tilt;

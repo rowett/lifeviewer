@@ -1463,6 +1463,24 @@ This file is part of LifeViewer
 		return result;
 	};
 
+	// get the position of an annotation on the display relative to the middle given the position in cells relative to the camera
+	WaypointManager.prototype.placeAnnotation = function(/** @type {Life} */ engine, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ xZoom, /** @type {number} */ yZoom, /** @type {Array<number>} */ result) {
+		var	/** @const {number} */ sin = Math.sin(engine.camAngle / 180 * Math.PI),
+			/** @const {number} */ cos = Math.cos(engine.camAngle / 180 * Math.PI);
+
+		// adjust for hex
+		if (engine.isHex) {
+			x -= y / 2;
+			x += 0.27;
+		}
+
+		// rotate after the zoom since rows on hexagonal and triangular grids are not the same height as cells are wide
+		x *= xZoom;
+		y *= yZoom;
+		result[0] = x * cos - y * sin;
+		result[1] = x * sin + y * cos;
+	};
+
 	// draw label text at an offset from the label position
 	WaypointManager.prototype.drawLabelText = function(/** @type {CanvasRenderingContext2D} */ context, /** @type {string} */ text, /** @type {number} */ xOffset, /** @type {number} */ yOffset, /** @type {number} */ labelX, /** @type {number} */ labelY, /** @type {number} */ theta) {
 		var	/** @type {number} */ i = 0,
@@ -1585,7 +1603,7 @@ This file is part of LifeViewer
 			/** @type {number} */ distAlpha = 1,
 			/** @type {number} */ counter = view.engine.counter,
 			/** @type {boolean} */ inrange = false,
-			/** @type {number} */ radius = 0,
+			/** @type {Array<number>} */ position = [0, 0],
 			/** @type {number} */ theta = 0,
 			/** @type {number} */ rangeFromTarget = 0,
 			/** @type {number} */ hexAdjust = engine.isHex ? -(engine.height >> 2) : 0,
@@ -1727,31 +1745,12 @@ This file is part of LifeViewer
 							cy += current.dy * floatCounter;
 						}
 
-						// check for camera rotation
-						if (engine.camAngle !== 0) {
-							// compute radius
-							radius = Math.sqrt((cx * cx) + (cy * cy));
-
-							// apply angle
-							theta = Math.atan2(cy, cx) * (180 / Math.PI);
-
-							// add current rotation
-							theta += engine.camAngle;
-
-							// compute rotated position
-							cx = radius * Math.cos(theta * (Math.PI / 180));
-							cy = radius * Math.sin(theta * (Math.PI / 180));
-						}
-
-						// adjust for hex
-						if (engine.isHex) {
-							cx -= cy / 2;
-							cx += 0.27;
-						}
+						// get the position on the display
+						this.placeAnnotation(engine, cx, cy, xZoom, yZoom, position);
 
 						// draw the arrow
-						y = (cy * yZoom) + halfDisplayHeight;
-						x = (cx * xZoom) + halfDisplayWidth;
+						y = position[1] + halfDisplayHeight;
+						x = position[0] + halfDisplayWidth;
 						cx2 = (currentX2 - currentX1) * xZoom;
 						cy2 = (currentY2 - currentY1) * yZoom;
 						if (engine.isHex) {
@@ -1870,7 +1869,7 @@ This file is part of LifeViewer
 			/** @type {number} */ distAlpha = 1,
 			/** @type {number} */ counter = view.engine.counter,
 			/** @type {boolean} */ inrange = false,
-			/** @type {number} */ radius = 0,
+			/** @type {Array<number>} */ position = [0, 0],
 			/** @type {number} */ theta = 0,
 			/** @type {number} */ rangeFromTarget = 0,
 			/** @type {number} */ hexAdjust = engine.isHex ? -(engine.height >> 2) : 0,
@@ -2006,31 +2005,12 @@ This file is part of LifeViewer
 							cy += current.dy * floatCounter;
 						}
 
-						// check for camera rotation
-						if (engine.camAngle !== 0) {
-							// compute radius
-							radius = Math.sqrt((cx * cx) + (cy * cy));
-
-							// apply angle
-							theta = Math.atan2(cy, cx) * (180 / Math.PI);
-
-							// add current rotation
-							theta += engine.camAngle;
-
-							// compute rotated position
-							cx = radius * Math.cos(theta * (Math.PI / 180));
-							cy = radius * Math.sin(theta * (Math.PI / 180));
-						}
-
-						// adjust for hex
-						if (engine.isHex) {
-							cx -= cy / 2;
-							cx += 0.27;
-						}
+						// get the position on the display
+						this.placeAnnotation(engine, cx, cy, xZoom, yZoom, position);
 
 						// draw the polygon
-						y = (cy * yZoom) + halfDisplayHeight;
-						x = (cx * xZoom) + halfDisplayWidth;
+						y = position[1] + halfDisplayHeight;
+						x = position[0] + halfDisplayWidth;
 
 						// get the polygon angle
 						theta = current.angle;
@@ -2165,7 +2145,7 @@ This file is part of LifeViewer
 			/** @type {string} */ line = "",
 			/** @type {number} */ counter = view.engine.counter,
 			/** @type {boolean} */ inrange = false,
-			/** @type {number} */ radius = 0,
+			/** @type {Array<number>} */ position = [0, 0],
 			/** @type {number} */ theta = 0,
 			/** @type {number} */ shadowOffset = 0,
 			/** @type {number} */ rangeFromTarget = 0,
@@ -2290,27 +2270,8 @@ This file is part of LifeViewer
 							cy += current.dy * floatCounter;
 						}
 
-						// check for camera rotation
-						if (engine.camAngle !== 0) {
-							// compute radius
-							radius = Math.sqrt((cx * cx) + (cy * cy));
-
-							// apply angle
-							theta = Math.atan2(cy, cx) * (180 / Math.PI);
-
-							// add current rotation
-							theta += engine.camAngle;
-
-							// compute rotated position
-							cx = radius * Math.cos(theta * (Math.PI / 180));
-							cy = radius * Math.sin(theta * (Math.PI / 180));
-						}
-
-						// adjust for hex
-						if (engine.isHex) {
-							cx -= cy / 2;
-							cx += 0.27;
-						}
+						// get the position on the display
+						this.placeAnnotation(engine, cx, cy, xZoom, yZoom, position);
 
 						// draw each line of the label
 						message = current.message;
@@ -2352,8 +2313,8 @@ This file is part of LifeViewer
 						fullMessage = message;
 
 						index = message.indexOf("\\n");
-						y = (cy * yZoom) + halfDisplayHeight;
-						x = (cx * xZoom) + halfDisplayWidth;
+						y = position[1] + halfDisplayHeight;
+						x = position[0] + halfDisplayWidth;
 
 						// get the label angle
 						theta = current.angle;
