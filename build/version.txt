@@ -1,3 +1,22 @@
+Build 1412
+- range 1 2-state LtL and HROT rules can now use every cell shader and run faster
+- icons are now drawn when Angle or Tilt is used
+- 1D rules which need three states (such as W73) now support Themes
+- alternating 1D rules (such as W218|W164) now show every row, as W37 does
+- B0 rules which are the same for odd and even generations (such as B01245/S0125 and W105) no longer alternate internally, so can be used with Identify
+- AutoFit History is now locked for Bounded Grids since it has no effect
+- AGESTATES is now ignored for rules with more than two states
+- fixed alternating LtL and HROT rules using the second rule first
+- fixed odd 1D rules being allowed in alternating rules
+- fixed Kill Gliders sometimes removing a glider that was about to be hit by another glider
+- fixed Help staying on screen during playback when AutoHide UI is enabled
+- fixed TRACKLOOP jumping on triangular grids with major grid lines
+- fixed dying cells at the edge of the maximum grid being left behind or duplicated by Nudge, Cut and other edits for LtL and HROT rules
+- fixed some Bounded Grids that are too big opening the viewer instead of showing the error on the page
+- fixed missing pixels at the edges of selections when Tilt is used
+- fixed selections not always covering cells when zoomed out a long way
+- fixed names of some cells at the edges of triangular Bounded Grids
+
 Build 1411
 - added Flip controls for both diagonals on square grids (45 and 135 degrees)
 - Flip controls are now together on the top row for every grid type

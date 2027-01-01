@@ -6194,7 +6194,7 @@ This file is part of LifeViewer
 
 			// disable Theme if specified and not supported by the rule
 			if (currentWaypoint.themeDefined) {
-				if (view.engine.isSuper || view.engine.isExtended || view.engine.isRuleTree || view.engine.isNone) {
+				if (!view.canUseThemes()) {
 					currentWaypoint.themeDefined = false;
 				}
 			}

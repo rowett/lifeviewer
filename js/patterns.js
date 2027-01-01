@@ -1212,6 +1212,29 @@ This file is part of LifeViewer
 		this.altBmaxLTL = source.BmaxLTL;
 	};
 
+	// swap the multi-state settings with the alternates
+	Pattern.prototype.swapAlternate = function() {
+		var	/** @type {Uint8Array} */ survivals = this.survivalHROT,
+			/** @type {Uint8Array} */ births = this.birthHROT,
+			/** @type {number} */ Smin = this.SminLTL,
+			/** @type {number} */ Smax = this.SmaxLTL,
+			/** @type {number} */ Bmin = this.BminLTL,
+			/** @type {number} */ Bmax = this.BmaxLTL;
+
+		this.survivalHROT = this.altSurvivalHROT;
+		this.altSurvivalHROT = survivals;
+		this.birthHROT = this.altBirthHROT;
+		this.altBirthHROT = births;
+		this.SminLTL = this.altSminLTL;
+		this.altSminLTL = Smin;
+		this.SmaxLTL = this.altSmaxLTL;
+		this.altSmaxLTL = Smax;
+		this.BminLTL = this.altBminLTL;
+		this.altBminLTL = Bmin;
+		this.BmaxLTL = this.altBmaxLTL;
+		this.altBmaxLTL = Bmax;
+	};
+
 	// reset settings to defaults
 	Pattern.prototype.resetSettings = function() {
 		this.originalRuleName = "";
@@ -3404,8 +3427,24 @@ This file is part of LifeViewer
 		return result;
 	};
 
-	// generate WolframRuleTable
-	PatternManager.prototype.generateWolframRuleTable = function(/** @type {Pattern} */ pattern, /** @type {number} */ number) {
+	// reverse the bits in a Wolfram rule number
+	/** @returns {number} */
+	PatternManager.prototype.reverseWolfram = function(/** @type {number} */ number) {
+		var	/** @type {number} */ i = 0,
+			/** @type {number} */ result = 0;
+
+		for (i = 0; i < 8; i += 1) {
+			if ((number & (1 << i)) !== 0) {
+				result |= 1 << (7 - i);
+			}
+		}
+
+		return result;
+	};
+
+	// generate a 3-state RuleTable for a pair of alternating even Wolfram rules
+	// (rows written by the first rule use state 2 and rows written by the second rule use state 1 so the last row is always known)
+	PatternManager.prototype.generateWolframRuleTable = function(/** @type {Pattern} */ pattern, /** @type {number} */ first, /** @type {number} */ second) {
 		// create RuleTable header
 		var	/** @type {string} */ ruleTable = "n_states:3\nneighborhood:Moore\nsymmetries:none\n",
 			/** @type {number} */ i = 0,
@@ -3413,13 +3452,13 @@ This file is part of LifeViewer
 
 		// add the transitions
 		for (i = 0; i < 8; i += 1) {
-			if ((number & (1 << i)) === 0) {
+			if ((first & (1 << i)) !== 0) {
 				ruleTable += this.wolframTransition(i, 1, 2);
 			}
 		}
 
-		for (i = 7; i >= 0; i -= 1) {
-			if ((number & (1 << (7 - i))) !== 0) {
+		for (i = 0; i < 8; i += 1) {
+			if ((second & (1 << i)) !== 0) {
 				ruleTable += this.wolframTransition(i, 2, 1);
 			}
 		}
@@ -3446,10 +3485,8 @@ This file is part of LifeViewer
 			// rule number
 			/** @type {number} */ number = 0,
 
-			// new number
-			/** @type {number} */ newNumber = 0,
-
-			/** @type {number} */ originalNumber = 0,
+			// rule number with bits reversed
+			/** @type {number} */ reversed = 0,
 
 			// digit value
 			/** @type {number} */ digit = 0,
@@ -3478,36 +3515,22 @@ This file is part of LifeViewer
 			} else {
 				// check for odd rules
 				if ((number & 1) !== 0) {
-					// check for B0
+					// dead cells far from the pattern are born so swap live and dead cells in rows where that has happened
+					reversed = this.reverseWolfram(number);
 					if ((number & 128) !== 0) {
-						// save original number
-						originalNumber = number;
-
-						// reverse bits
-						newNumber = 0;
-						for (i = 0; i < 8; i += 1) {
-							if (number & (1 << i)) {
-								newNumber |= (1 << (7 - i));
-							}
-						}
-
-						// negate bits
-						number = 0;
-						for (i = 0; i < 8; i += 1) {
-							if ((newNumber & (1 << i)) === 0) {
-								number |= (1 << i);
-							}
-						}
-
-						// build the map
-						this.createWolframMap(ruleArray, number);
-
-						// save the rule number
-						number = originalNumber;
+						// every row is swapped: rule -> NOT(reverse(bits))
+						this.createWolframMap(ruleArray, 255 - reversed);
 						pattern.wolframRule = number;
 					} else {
-						// use RuleTable to emulate
-						this.generateWolframRuleTable(pattern, number);
+						// every other row is swapped so needs two rules: NOT(bits) then reverse(bits)
+						if (255 - number === reversed) {
+							// both rules are the same
+							this.createWolframMap(ruleArray, reversed);
+							pattern.wolframRule = number;
+						} else {
+							// use RuleTable to emulate
+							this.generateWolframRuleTable(pattern, 255 - number, reversed);
+						}
 					}
 				} else {
 					// build the map
@@ -5538,7 +5561,7 @@ This file is part of LifeViewer
 						this.failureReason = pattern.isSameFamilyAs(firstPattern);
 						if (this.failureReason === "") {
 							// check for B0 in either rule
-							if ((pattern.isHROT && ((pattern.birthHROT[0] !== 0) || (firstPattern.birthHROT[0] !== 0) || pattern.weightedB0 || firstPattern.weightedB0)) || (!pattern.isTriangular && (this.ruleArray[0] || this.ruleAltArray[0])) || (pattern.isTriangular && ((pattern.birthTriMask & 1) !== 0) || ((firstPattern.birthTriMask & 1) !== 0))) {
+							if ((pattern.wolframRule !== -1 && ((pattern.wolframRule | firstPattern.wolframRule) & 1) !== 0) || (pattern.isHROT && ((pattern.birthHROT[0] !== 0) || (firstPattern.birthHROT[0] !== 0) || pattern.weightedB0 || firstPattern.weightedB0)) || (!pattern.isTriangular && (this.ruleArray[0] || this.ruleAltArray[0])) || (pattern.isTriangular && ((pattern.birthTriMask & 1) !== 0) || ((firstPattern.birthTriMask & 1) !== 0))) {
 								this.failureReason = "Alternate not supported with B0";
 								if (pattern.isHROT) {
 									pattern.ruleName = firstPattern.originalRuleName;
@@ -5593,10 +5616,19 @@ This file is part of LifeViewer
 								// if HROT then copy arrays across
 								if (pattern.isHROT || pattern.isLTL) {
 									pattern.copyMultiSettingsFrom(firstPattern, allocator);
+
+									// the first rule is used for even generations
+									pattern.swapAlternate();
 								}
 
-								// flag that alternate rule specified
-								this.altSpecified = true;
+								// different 1D rules use a 3-state RuleTable so rows from earlier generations can be kept
+								if (pattern.wolframRule !== -1 && pattern.wolframRule !== firstPattern.wolframRule && !(pattern.isHistory || pattern.isSuper || pattern.isExtended)) {
+									this.generateWolframRuleTable(pattern, firstPattern.wolframRule, pattern.wolframRule);
+									pattern.wolframRule = -1;
+								} else {
+									// flag that alternate rule specified
+									this.altSpecified = true;
+								}
 							}
 						} else {
 							// rules were incompatible
@@ -8446,6 +8478,70 @@ This file is part of LifeViewer
 		}
 	};
 
+	// create a rule map from HROT births and survivals with the given neighbourhood mask
+	PatternManager.prototype.createMapFromHROT = function(/** @type {Uint8Array} */ ruleArray, /** @type {Uint8Array} */ births, /** @type {Uint8Array} */ survivals, /** @type {number} */ mask) {
+		var	/** @type {number} */ i = 0,
+			/** @type {number} */ count = 0;
+
+		for (i = 0; i < 512; i += 1) {
+			count = this.bitCount(i & mask);
+
+			// (survivals include the cell itself)
+			ruleArray[i] = ((i & 16) !== 0 ? survivals[count + 1] : births[count]) !== 0 ? 1 : 0;
+		}
+	};
+
+	// create rule maps for a 2-state range 1 HROT or LtL pattern so it can use the faster Life-like algorithms (which support every shader)
+	// returns false if the rule can't be converted
+	/** @returns {boolean} */
+	PatternManager.prototype.convertHROTToMap = function(/** @type {Pattern} */ pattern) {
+		var	/** @type {number} */ mask = 0,
+			/** @type {boolean} */ result = false;
+
+		// find the cells in the neighbourhood (bits are SW = 256, S = 128, SE = 64, W = 32, centre = 16, E = 8, NW = 4, N = 2, NE = 1)
+		if (pattern.isHROT && pattern.rangeHROT === 1 && pattern.multiNumStates === 2 && !pattern.probabilisticHROT) {
+			switch (pattern.neighborhoodHROT) {
+				case this.mooreHROT:
+				case this.circularHROT:
+				case this.starHROT:
+				case this.hashHROT:
+					mask = 495;
+					break;
+
+				case this.vonNeumannHROT:
+				case this.crossHROT:
+				case this.l2HROT:
+				case this.checkerHROT:
+					mask = 170;
+					break;
+
+				case this.saltireHROT:
+				case this.alignedCheckerHROT:
+					mask = 325;
+					break;
+
+				case this.hexHROT:
+				case this.asteriskHROT:
+					mask = 238;
+					break;
+			}
+		}
+
+		if (mask !== 0) {
+			result = true;
+
+			// (any B0 rule has already been converted to one or two rules without B0)
+			if (this.altSpecified) {
+				this.createMapFromHROT(this.ruleAltArray, pattern.birthHROT, pattern.survivalHROT, mask);
+				this.createMapFromHROT(this.ruleArray, pattern.altBirthHROT, pattern.altSurvivalHROT, mask);
+			} else {
+				this.createMapFromHROT(this.ruleArray, pattern.birthHROT, pattern.survivalHROT, mask);
+			}
+		}
+
+		return result;
+	};
+
 	// clear illegal states
 	PatternManager.prototype.clearIllegalStates = function(/** @type {Pattern} */ pattern, /** @type {number} */ maxStates) {
 		var	/** @type {number} */ y = 0,
@@ -8593,7 +8689,7 @@ This file is part of LifeViewer
 			/** @type {number} */ nCount = 0,
 
 			// border for bounded grid
-			/** @type {number} */ border = 4,
+			/** @type {number} */ border = 32,
 
 			// whether HROT pattern has B0
 			/** @type {boolean} */ hasHROTB0 = false,
@@ -8818,16 +8914,16 @@ This file is part of LifeViewer
 			pattern.isTriangular = true;
 		}
 
-		// check bounded grid size
+		// check bounded grid size (allowing for the same border that the viewer needs: see View.getSafeBorderSize)
 		if (pattern.gridType !== -1) {
 			// check for LtL or HROT rules
 			if (pattern.isHROT) {
-				border = pattern.rangeHROT * 6;
+				border = pattern.rangeHROT * 6 + 3;
 			}
 			if (pattern.isLTL) {
-				border = pattern.rangeLTL * 6;
+				border = pattern.rangeLTL * 6 + 3;
 			}
-			if (pattern.gridWidth >= this.maxWidth - border || pattern.gridHeight >= this.maxHeight - border) {
+			if (pattern.gridWidth > this.maxWidth - border || pattern.gridHeight > this.maxHeight - border) {
 				// make invalid
 				this.failureReason = "Bounded grid too big";
 				this.executable = false;

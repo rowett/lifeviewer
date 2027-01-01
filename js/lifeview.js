@@ -118,6 +118,31 @@ This file is part of LifeViewer
 		// Wolfram RuleTable emulation colours
 		/** @const {string} */ wolframEmulationColours : "0 0 0 0\n1 0 255 192\n2 0 192 255\n",
 
+		// Wolfram RuleTable emulation colours for states 0, 1 and 2 in each Theme
+		/** @const {Array<Array<number>>} */ wolframThemeColours : [
+			[0x000000, 0xc0c0c0, 0x909090], // Mono
+			[0x000000, 0x00ffc0, 0x00c0ff], // Blues
+			[0x000000, 0xf09000, 0xc06000], // Fire
+			[0x000000, 0x60f060, 0x00c0a0], // Poison
+			[0x002080, 0xffff80, 0xffa060], // Yellow
+			[0x000000, 0x808080, 0x606060], // Gray
+			[0xffffff, 0x3f3f3f, 0x6f6f6f], // Inverse
+			[0xffffff, 0x004080, 0x008040], // Day
+			[0x000000, 0xffffff, 0xffffff], // Occupied
+			[0x000000, 0xf0f0f0, 0xf0f0f0], // Red
+			[0x000000, 0x00f000, 0x00c090], // LifeHistory
+			[0x000000, 0xffff00, 0xff9000], // Generations
+			[0x000000, 0x00ff7f, 0x7f00ff], // Golly
+			[0x000000, 0xffff00, 0xffdb00], // MCell
+			[0xc0ffee, 0x000000, 0x008000], // Catagolue
+			[0x36393e, 0xffffff, 0xc0c0c0], // Caterer
+			[0xffffff, 0x000080, 0x0000fe], // Life32
+			[0x000000, 0xffc000, 0xc09000], // Margolus
+			[0x000000, 0xb0b0b0, 0x707070], // PCA
+			[0xffffff, 0x000000, 0x606060], // Book
+			[0x000000, 0x00ffc0, 0x00c0ff]  // Custom (states without a custom colour)
+		],
+
 		// control or command key text
 		/** @const {string} */ ctrlText : "Ctrl",
 		/** @const {string} */ cmdText : "Cmd",
@@ -372,7 +397,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1411,
+		/** @const {number} */ versionBuild : 1412,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -1339,6 +1364,9 @@ This file is part of LifeViewer
 
 		// whether to display icons
 		/** @type {boolean} */ this.useIcons = false;
+
+		// whether cells are being moved by Nudge (which can move dying cells at the edge of the maximum grid)
+		/** @type {boolean} */ this.movingCells = false;
 
 		// whether to sync copy with external clipboard
 		/** @type {boolean} */ this.copySyncExternal = false;
@@ -2845,7 +2873,7 @@ This file is part of LifeViewer
 		var	/** @type {number} */ major = this.engine.gridLineMajor;
 
 		if (this.trackLoopDefined && this.trackLoopPeriod > 0) {
-			if (major > 0 && !(this.engine.isHex || this.engine.isTriangular)) {
+			if (major > 0 && !this.engine.isHex) {
 				this.loopGeneration = this.trackLoopPeriod * major;
 			} else {
 				this.loopGeneration = this.trackLoopPeriod;
@@ -3013,13 +3041,21 @@ This file is part of LifeViewer
 				if (!(x - borderSize < 0 || x + borderSize >= this.engine.width || y - borderSize < 0 || y + borderSize >= this.engine.height)) {
 					// cell on expanded grid
 					result[0] = true;
-					result[1] = x;
-					result[2] = y;
 				}
+
+				// return the position in case the grid grew
+				result[1] = x;
+				result[2] = y;
 			}
 		}
 
 		return result;
+	};
+
+	// check whether a cell is in the current grid (including any border)
+	/** @returns {boolean} */
+	View.prototype.cellInGrid = function(/** @type {number} */ x, /** @type {number} */ y) {
+		return x >= 0 && x < this.engine.width && y >= 0 && y < this.engine.height;
 	};
 
 	// grow the grid if needed so a cell is on it, and update the camera and pattern position for any growth
@@ -3059,6 +3095,7 @@ This file is part of LifeViewer
 			/** @type {number} */ yOff = (this.engine.height >> 1) - (this.patternHeight >> 1),
 			/** @type {number} */ states = this.engine.multiNumStates,
 			/** @type {boolean} */ invertForGenerations = (states > 2 && !(this.engine.isNone || this.engine.isPCA || this.engine.isRuleTree || this.engine.isSuper || this.engine.isExtended)),
+			/** @const {number} */ aliveColour = invertForGenerations ? states - 1 : 1,
 			/** @type {number} */ newRecord = 0,
 			/** @type {boolean} */ addedToRun = false,
 			/** @type {number} */ runCount = 0,
@@ -3075,8 +3112,9 @@ This file is part of LifeViewer
 			/** @type {Array<Uint8Array>} */ colourGrid = this.engine.colourGrid;
 
 		// check if the cell is on the grid
+		// (dying cells can be in the HROT border after live cells were killed there so allow them to be moved or removed)
 		checkGridResult = this.cellOnGrid(x, y);
-		if (checkGridResult[0]) {
+		if (checkGridResult[0] || (this.engine.isHROT && (colour === 0 || (this.movingCells && colour !== aliveColour)) && this.engine.boundedGridType === -1 && this.cellInGrid(checkGridResult[1], checkGridResult[2]))) {
 			// cell is on grid so update x and y in case grid grew
 			x = checkGridResult[1];
 			y = checkGridResult[2];
@@ -3873,7 +3911,8 @@ This file is part of LifeViewer
 	// get neighbourhood name
 	/** @returns {string} */
 	View.prototype.getNeighbourhoodName = function() {
-		var	/** @type {string} */ itemName = "";
+		var	/** @const {boolean} */ isHROT = this.engine.isHROT || this.engine.wasHROT,
+			/** @type {string} */ itemName = "";
 
 		if (this.engine.isMargolus) {
 			itemName = "Margolus";
@@ -3883,17 +3922,17 @@ This file is part of LifeViewer
 			} else {
 				if (this.engine.patternDisplayMode) {
 					itemName = "Hexagonal";
-					if (this.engine.hexNeighbourhood === this.manager.hexTripod || this.engine.isHROT && this.engine.HROT.type === this.manager.tripodHROT) {
+					if (this.engine.hexNeighbourhood === this.manager.hexTripod || isHROT && this.engine.HROT.type === this.manager.tripodHROT) {
 						itemName = "Tripod";
 					}
-					if (this.engine.isHROT && this.engine.HROT.type === this.manager.asteriskHROT) {
+					if (isHROT && this.engine.HROT.type === this.manager.asteriskHROT) {
 						itemName = "Asterisk";
 					}
-					if (this.engine.HROT.yrange > 1) {
+					if (isHROT && this.engine.HROT.yrange > 1) {
 						itemName += " range " + this.engine.HROT.yrange;
 					}
 				} else {
-					if (this.engine.isHROT) {
+					if (isHROT) {
 						switch(this.engine.HROT.type) {
 						case this.manager.cornerEdgeHROT:
 							itemName = "Corner/Edge";
@@ -7005,11 +7044,7 @@ This file is part of LifeViewer
 						topY = this.engine.maxGridSize * 2;
 					}
 					if (this.cellX < leftX || this.cellX > rightX || this.cellY < bottomY || this.cellY > topY) {
-						if ((((this.cellX === leftX - 1 || this.cellX === rightX + 1) && (this.cellY >= bottomY - 1 && this.cellY <= topY + 1)) ||
-							((this.cellY === bottomY - 1 || this.cellY === topY + 1) && (this.cellX >= leftX - 1 && this.cellX <= rightX + 1)) ||
-							(this.engine.isTriangular && ((this.cellX === leftX - 2 || this.cellX === rightX + 2) && (this.cellY > bottomY - 1 && this.cellY < topY + 1))) ||
-							(this.engine.isTriangular && (this.cellY === bottomY - 1 || this.cellY === topY + 1) && (this.cellX === leftX - 2))) &&
-							!(this.engine.isHex && ((this.cellX === rightX + 1 && this.cellY === bottomY - 1) || (this.cellX === leftX - 1 && this.cellY === topY + 1)))) {
+						if (this.engine.isBoundedEdge(this.cellX, this.cellY)) {
 							cellName = "[bounded]";
 
 							// (the edge is not always drawn in the grid)
@@ -7859,9 +7894,11 @@ This file is part of LifeViewer
 			}
 		}
 
-		// display help if requested
+		// display help if requested (unless Hide GUI enabled with playback on)
 		if (me.displayHelp) {
-			Help.drawHelpText(me);
+			if (!(me.hideGUI && me.generationOn)) {
+				Help.drawHelpText(me);
+			}
 		} else {
 			// display script errors if present
 			if (me.displayErrors) {
@@ -8348,6 +8385,8 @@ This file is part of LifeViewer
 		shown = hide || !this.showPlaybackSettings;
 		this.goToGenButton.deleted = shown;
 		this.historyFitButton.deleted = shown;
+		// (AutoFit always fits the whole grid if it is bounded)
+		this.historyFitButton.locked = this.engine.boundedGridType !== -1;
 		this.throttleToggle.deleted = shown;
 		this.showLagToggle.deleted = shown;
 		// (Kill Gliders needs an unbounded grid and Show Density needs a bounded grid so they use the same position)
@@ -8410,7 +8449,7 @@ This file is part of LifeViewer
 		}
 
 		// lock theme button if mode doesn't support themes
-		this.themeButton.locked = this.multiStateView || this.engine.isNone || this.engine.isRuleTree || this.engine.isSuper || this.engine.isExtended;
+		this.themeButton.locked = this.multiStateView || !this.canUseThemes();
 
 		// lock major button if hex or triangular grid
 		this.majorButton.locked = this.engine.isHex || this.engine.gridLineMajor === 0;
@@ -8455,7 +8494,7 @@ This file is part of LifeViewer
 		this.helpKeysButton.deleted = showTopicButtons;
 		this.helpScriptsButton.deleted = showTopicButtons;
 		this.helpInfoButton.deleted = showTopicButtons;
-		this.helpThemesButton.deleted = showTopicButtons || (this.engine.isNone || this.engine.isSuper || this.engine.isExtended || this.engine.isRuleTree);
+		this.helpThemesButton.deleted = showTopicButtons || !this.canUseThemes();
 		this.helpColoursButton.deleted = showTopicButtons;
 		this.helpAliasesButton.deleted = showTopicButtons;
 		this.helpMemoryButton.deleted = showTopicButtons;
@@ -14546,7 +14585,7 @@ This file is part of LifeViewer
 						me.patternRuleName += "|" + me.createRandomMargolus(me.engine.isPCA);
 					}
 				} else {
-					if (me.engine.isHROT) {
+					if (me.engine.isHROT || me.engine.wasHROT) {
 						if (me.wasLtL) {
 							me.patternRuleName = me.createRandomLTL();
 							if (isAlternating) {
@@ -16816,6 +16855,7 @@ This file is part of LifeViewer
 
 					// paste to the new location
 					i = 0;
+					me.movingCells = true;
 					buffer = me.pasteBuffers[ViewConstants.numPasteBuffers].buffer;
 					mask = me.pasteBuffers[ViewConstants.numPasteBuffers].mask;
 					for (y = 0; y < height; y += 1) {
@@ -16828,6 +16868,7 @@ This file is part of LifeViewer
 						}
 					}
 					me.pasteBuffers[ViewConstants.numPasteBuffers] = null;
+					me.movingCells = false;
 
 					if ((me.engine.isLifeHistory || me.engine.isSuper) && wasState6) {
 						me.engine.populateState6MaskFromColGrid();
@@ -20441,11 +20482,17 @@ This file is part of LifeViewer
 		}
 	};
 
+	// check whether the pattern can use Themes (rules with their own colours can't)
+	/** @returns {boolean} */
+	View.prototype.canUseThemes = function() {
+		return !(this.engine.isNone || this.engine.isSuper || this.engine.isExtended || (this.engine.isRuleTree && !this.engine.isWolframEmulation));
+	};
+
 	// update help topic buttons position based on window height
 	View.prototype.updateTopicButtonsPosition = function() {
 		var	/** @type {number} */ y = 0,
 			/** @type {number} */ inc = 50,
-			/** @type {boolean} */ showThemes = !(this.engine.isNone || this.engine.isSuper || this.engine.isExtended|| this.engine.isRuleTree);
+			/** @type {boolean} */ showThemes = this.canUseThemes();
 
 		if (this.displayHeight < ViewConstants.preferredMenuHeight * this.viewMenu.xScale) {
 			y = 50;
@@ -22382,7 +22429,7 @@ This file is part of LifeViewer
 							themeRequested = 17;
 						} else {
 							// check for PCA
-							if (this.engine.isPCA || this.engine.isRuleTree) {
+							if (this.engine.isPCA || (this.engine.isRuleTree && !this.engine.isWolframEmulation)) {
 								themeRequested = 18;
 							} else {
 								// default to theme 1
@@ -22563,9 +22610,11 @@ This file is part of LifeViewer
 		this.engine.multiNumStates = -1;
 		this.engine.boundedGridType = -1;
 		this.engine.isHROT = false;
+		this.engine.wasHROT = false;
 		this.multiStateView = false;
 		this.executable = false;
 		this.engine.isRuleTree = false;
+		this.engine.isWolframEmulation = false;
 		this.engine.ruleTreeA = null;
 		this.engine.ruleTreeB = null;
 		this.engine.ruleTreeColours = null;
@@ -23054,6 +23103,7 @@ This file is part of LifeViewer
 			me.engine.ruleTableLUT = null;
 			me.stateNames = [];
 			me.engine.isRuleTree = false;
+			me.engine.isWolframEmulation = false;
 			me.engine.ruleTableB0 = false;
 
 			if (pattern.ruleTreeStates !== -1) {
@@ -23085,10 +23135,12 @@ This file is part of LifeViewer
 				me.stateNames = pattern.ruleTableNames;
 				me.engine.ruleTableB0 = me.manager.ruleTableB0;
 				me.engine.isRuleTree = true;
+				me.engine.isWolframEmulation = me.manager.wolframEmulation;
 			}
 
 			// check if the rule is HROT
 			me.engine.isHROT = pattern.isHROT;
+			me.engine.wasHROT = false;
 			if (pattern.isHROT) {
 				// cells born from the weights of dead cells bring an empty grid back to life
 				me.engine.ruleTableB0 = pattern.weightedB0;
@@ -23118,6 +23170,17 @@ This file is part of LifeViewer
 
 				// check if pattern was LtL
 				me.wasLtL = pattern.isLTL;
+
+				// use the Life-like algorithms for 2-state range 1 rules if possible
+				if (me.executable && me.manager.convertHROTToMap(pattern)) {
+					pattern.isHROT = false;
+					pattern.isLTL = false;
+					pattern.multiNumStates = -1;
+					pattern.isVonNeumann = pattern.neighborhoodHROT === me.manager.vonNeumannHROT;
+					me.engine.isHROT = false;
+					me.engine.multiNumStates = -1;
+					me.engine.wasHROT = true;
+				}
 			}
 
 			// check if the rule is _none_

@@ -2015,8 +2015,10 @@ This file is part of LifeViewer
 					// check for shift key
 					if (shiftKey) {
 						// toggle history fit mode
-						me.historyFitButton.current = me.viewHistoryFitToggle([!me.historyFit], true, me);
-						me.menuManager.notification.notify("AutoFit History Mode " + (me.historyFit ? "On" : "Off"), 15, 40, 15, true);
+						if (!me.historyFitButton.locked) {
+							me.historyFitButton.current = me.viewHistoryFitToggle([!me.historyFit], true, me);
+							me.menuManager.notification.notify("AutoFit History Mode " + (me.historyFit ? "On" : "Off"), 15, 40, 15, true);
+						}
 					} else {
 						// if errors then set script help page
 						if (me.scriptErrors.length) {

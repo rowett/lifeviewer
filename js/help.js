@@ -1394,7 +1394,9 @@ This file is part of LifeViewer
 		y = this.renderHelpLine(view, Keywords.depthWord + " <" + ViewConstants.minDepth.toFixed(1) + ".." + ViewConstants.maxDepth.toFixed(1) + ">", "set layer depth", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.gridWord + " (" + Keywords.offWord + ")", "display gridlines", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.gridMajorWord + " <0..16>", "set major grid line interval", ctx, x, y, height, helpLine);
-		y = this.renderHelpLine(view, Keywords.aliveStatesWord + " <0.." + ((view.engine.multiNumStates > 2) ? 1 : 63) + ">", "number of age states to draw", ctx, x, y, height, helpLine);
+		if (view.engine.multiNumStates <= 2) {
+			y = this.renderHelpLine(view, Keywords.aliveStatesWord + " <0..63>", "number of age states to draw", ctx, x, y, height, helpLine);
+		}
 		y = this.renderHelpLine(view, Keywords.historyStatesWord + " <0.." + ((view.engine.multiNumStates > 2) ? 1 : 63) + ">", "number of history states to draw", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.starfieldWord + " (" + Keywords.offWord + ")", "display stars", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.snowWord + " (" + Keywords.offWord + ")", "display snow", ctx, x, y, height, helpLine);
@@ -1447,6 +1449,9 @@ This file is part of LifeViewer
 		view.helpSections[sectionNum] = [view.lineNo, "Colours"];
 		sectionNum += 1;
 		y = this.renderHelpLine(view, "", "Colours:", ctx, x, y, height, helpLine);
+		if (view.engine.isWolframEmulation) {
+			y = this.renderHelpLine(view, Keywords.themeWord + " <0.." + (view.engine.numThemes - 1) + ">|name", "set theme", ctx, x, y, height, helpLine);
+		}
 		if (!(view.engine.isSuper || view.engine.isExtended || view.engine.isRuleTree || view.engine.isNone)) {
 			y = this.renderHelpLine(view, Keywords.themeWord + " <0.." + (view.engine.numThemes - 1) + ">|name", "set theme", ctx, x, y, height, helpLine);
 			y = this.renderHelpLine(view, " name = " + Keywords.themeCustomWord, "set custom theme", ctx, x, y, height, helpLine);
@@ -1591,7 +1596,7 @@ This file is part of LifeViewer
 			y = this.renderHelpLine(view, Keywords.randomReversibleWord, "only generate reversible rules", ctx, x, y, height, helpLine);
 			y = this.renderHelpLine(view, Keywords.randomSwapWord, "only generate fixed population rules", ctx, x, y, height, helpLine);
 		} else {
-			if (view.engine.isHROT) {
+			if (view.engine.isHROT || view.engine.wasHROT) {
 				// TBD
 			} else {
 				if (view.engine.wolframRule === -1) {
@@ -2277,6 +2282,12 @@ This file is part of LifeViewer
 				y = this.renderHelpLine(view, "Age", view.aliveStates, ctx, x, y, height, helpLine);
 			}
 			y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
+		} else if (view.engine.isWolframEmulation) {
+			view.helpSections[sectionNum] = [view.lineNo, "Theme"];
+			sectionNum += 1;
+			y = this.renderHelpLine(view, "", "Theme:", ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, "Name", view.engine.themes[view.engine.colourTheme].name, ctx, x, y, height, helpLine);
+			y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
 		}
 
 		view.helpSections[sectionNum] = [view.lineNo, "Cells"];
@@ -2400,7 +2411,7 @@ This file is part of LifeViewer
 					}
 				} else {
 					// normal theme
-					if (view.engine.colourTheme === 12 && view.engine.isHROT) {
+					if (view.engine.colourTheme === 12 && (view.engine.isHROT || view.engine.wasHROT)) {
 						theme = view.engine.themes[11];
 						this.renderColourBox(view, theme.aliveRange.startColour.red, theme.aliveRange.startColour.green, theme.aliveRange.startColour.blue, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
 						y = this.renderHelpLine(view, "Alive", this.rgbObjectString(theme.aliveRange.startColour), ctx, x, y, height, helpLine);
@@ -2728,7 +2739,7 @@ This file is part of LifeViewer
 				y = this.renderHelpLine(view, "Reversible", (view.randomReversible ? "Only" : "Any"), ctx, x, y, height, helpLine);
 				y = this.renderHelpLine(view, "FixedPop", (view.randomSwap ? "Yes" : "No"), ctx, x, y, height, helpLine);
 			} else {
-				if (view.engine.isHROT) {
+				if (view.engine.isHROT || view.engine.wasHROT) {
 					// TBD
 				} else {
 					if (view.engine.wolframRule === -1) {
@@ -2875,6 +2886,7 @@ This file is part of LifeViewer
 	Help.renderThemesTopic = function(/** @type {View} */ view, /** @type {CanvasRenderingContext2D} */ ctx, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ height, /** @type {number} */ helpLine) {
 		var	/** @type {number} */ i = 0,
 			/** @type {number} */ k = 0,
+			/** @type {number} */ colour = 0,
 			/** @type {string} */ itemName = "",
 
 			// get the current theme
@@ -2948,7 +2960,7 @@ This file is part of LifeViewer
 				y = this.renderHelpLine(view, "BACKGROUND", this.rgbObjectString(theme.unoccupied), ctx, x, y, height, helpLine);
 
 				// alive colour
-				if (i === 12 && view.engine.isHROT) {
+				if (i === 12 && (view.engine.isHROT || view.engine.wasHROT)) {
 					theme = view.engine.themes[11];
 					this.renderColourBox(view, theme.aliveRange.startColour.red, theme.aliveRange.startColour.green, theme.aliveRange.startColour.blue, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
 					y = this.renderHelpLine(view, "ALIVE", this.rgbObjectString(theme.aliveRange.startColour), ctx, x, y, height, helpLine);
@@ -2995,7 +3007,39 @@ This file is part of LifeViewer
 				}
 			}
 		} else {
-			if (view.engine.isPCA) {
+			if (view.engine.isWolframEmulation) {
+				y = this.renderHelpLine(view, "", "1D Themes:", ctx, x, y, height, helpLine);
+				y = this.renderHelpLine(view, "", "This rule uses a different state for alternate rows", ctx, x, y, height, helpLine);
+				for (i = 0; i < view.engine.themes.length - 1; i += 1) {
+					y = this.renderHelpLine(view, "", "", ctx, x, y, height, helpLine);
+					theme = view.engine.themes[i];
+					view.helpSections[sectionNum] = [view.lineNo, theme.name];
+					sectionNum += 1;
+
+					// draw theme name with a '*' if it is the current theme
+					y = this.renderHelpLine(view, "Name" + ((i === view.engine.colourTheme) ? "*" : ""), theme.name, ctx, x, y, height, helpLine);
+
+					// state colours
+					for (k = 0; k < 3; k += 1) {
+						colour = ViewConstants.wolframThemeColours[i][k];
+						this.renderColourBox(view, colour >> 16, (colour >> 8) & 255, colour & 255, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
+						y = this.renderHelpLine(view, "State " + k, this.rgbString(colour >> 16, (colour >> 8) & 255, colour & 255), ctx, x, y, height, helpLine);
+					}
+
+					// grid line colour
+					this.renderColourBox(view, theme.gridColour >> 16, (theme.gridColour >> 8) & 255, theme.gridColour & 255, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
+					y = this.renderHelpLine(view, "GRID", this.rgbString(theme.gridColour >> 16, (theme.gridColour >> 8) & 255, theme.gridColour & 255), ctx, x, y, height, helpLine);
+
+					// major grid line colour
+					if (theme.gridMajor > 0) {
+						this.renderColourBox(view, theme.gridMajorColour >> 16, (theme.gridMajorColour >> 8) & 255, theme.gridMajorColour & 255, ctx, x + (view.tabs[0] * xScale), y, height, helpLine);
+						y = this.renderHelpLine(view, "GRIDMAJOR", this.rgbString(theme.gridMajorColour >> 16, (theme.gridMajorColour >> 8) & 255, theme.gridMajorColour & 255), ctx, x, y, height, helpLine);
+					}
+
+					// major grid line interval
+					y = this.renderHelpLine(view, "GRIDMAJOR", theme.gridMajor, ctx, x, y, height, helpLine);
+				}
+			} else if (view.engine.isPCA) {
 				y = this.renderHelpLine(view, "", "PCA Themes:", ctx, x, y, height, helpLine);
 				y = this.renderHelpLine(view, "BACKGROUND", "cell never occupied", ctx, x, y, height, helpLine);
 				y = this.renderDeadThemeHelp(view, ctx, x, y, height, helpLine);
@@ -3087,7 +3131,7 @@ This file is part of LifeViewer
 					y = this.renderHelpLine(view, "BACKGROUND", this.rgbObjectString(theme.unoccupiedGen), ctx, x, y, height, helpLine);
 
 					// for multi-state HROT rules use Generations Theme for Golly Theme for Alive and Dying colours
-					if (i === 12 && view.engine.isHROT) {
+					if (i === 12 && (view.engine.isHROT || view.engine.wasHROT)) {
 						theme = view.engine.themes[11];
 					}
 
@@ -3114,7 +3158,7 @@ This file is part of LifeViewer
 					}
 
 					// restore Golly Theme for remaining colours
-					if (i === 12 && view.engine.isHROT) {
+					if (i === 12 && (view.engine.isHROT || view.engine.wasHROT)) {
 						theme = view.engine.themes[12];
 					}
 

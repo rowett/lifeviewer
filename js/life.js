@@ -465,10 +465,34 @@ This file is part of LifeViewer
 		}
 	};
 
+	// check whether history cells can be seen for PCA, Generations and multi-state HROT patterns
+	/** @returns {boolean} */
+	Theme.prototype.hasVisibleHistory = function(/** @type {View} */ view) {
+		var	/** @type {Life} */ engine = view.engine,
+			/** @type {boolean} */ result = false;
+
+		if (view.historyStates > 0) {
+			// history can be seen unless every history colour is the same as the background
+			result = !(this.deadRangeGen.startColour.isSameColour(this.deadRangeGen.endColour) && this.deadRangeGen.startColour.isSameColour(this.unoccupiedGen));
+
+			// check for custom background
+			if (engine.customColours && engine.customColours.length > 0 && engine.customColours[0] !== -1 && this === engine.themes[engine.numThemes]) {
+				result = true;
+			}
+		}
+
+		return result;
+	};
+
 	// check if theme has colour history
 	/** @returns {boolean} */
 	Theme.prototype.hasHistory = function(/** @type {boolean} */ isLifeHistory, /** @type {View} */ view) {
 		var	/** @type {boolean} */ result = true;
+
+		// live cells don't age in multi-state patterns so only the history states matter
+		if (view.engine.multiNumStates > 2) {
+			return this.hasVisibleHistory(view);
+		}
 
 		// always return true if the pattern is [R]History since history states are saved in RLE
 		if (!isLifeHistory) {
@@ -772,6 +796,12 @@ This file is part of LifeViewer
 
 		// whether current rule is RuleTree
 		/** @type {boolean} */ this.isRuleTree = false;
+
+		// whether the RuleTable is emulating a 1D rule (so Themes can be used)
+		/** @type {boolean} */ this.isWolframEmulation = false;
+
+		// state colours to fade from when the Theme changes for 1D rule emulation
+		/** @type {Array<number>} */ this.wolframColoursFrom = [0, 0, 0];
 		/** @type {number} */ this.ruleTreeNeighbours = 8;
 		/** @type {number} */ this.ruleTreeStates = 2;
 		/** @type {number} */ this.ruleTreeNodes = 0;
@@ -1021,6 +1051,9 @@ This file is part of LifeViewer
 
 		// whether pattern is HROT
 		/** @type {boolean} */ this.isHROT = false;
+
+		// whether the pattern has a 2-state range 1 HROT or LtL rule which was converted to use the Life-like algorithms
+		/** @type {boolean} */ this.wasHROT = false;
 
 		// whether to draw overlay
 		/** @type {boolean} */ this.drawOverlay = false;
@@ -10948,6 +10981,7 @@ This file is part of LifeViewer
 			/** @type {number} */ cellAsBit = 0,
 			/** @type {number} */ cellAsTileBit = 0,
 			/** @type {number} */ initialState = state,
+			/** @type {number} */ safeBorder = 0,
 
 			// multi-state alive cell
 			/** @type {number} */ aliveState = 0,
@@ -11302,6 +11336,19 @@ This file is part of LifeViewer
 						this.population -= 1;
 					}
 				}
+			}
+		}
+
+		// dying HROT cells can be at the boundary of a maximum size grid but the bounding box must stay away from it (as in doShrink)
+		if (this.isHROT && this.boundedGridType === -1 && initialState > 0) {
+			safeBorder = this.view.getSafeBorderSize() >> 1;
+			if (this.width === this.maxGridSize && (x < safeBorder || x >= this.width - safeBorder)) {
+				x = Math.max(safeBorder, Math.min(this.width - 1 - safeBorder, x));
+				this.HRBoundaryHistory = 256;
+			}
+			if (this.height === this.maxGridSize && (y < safeBorder || y >= this.height - safeBorder)) {
+				y = Math.max(safeBorder, Math.min(this.height - 1 - safeBorder, y));
+				this.HRBoundaryHistory = 256;
 			}
 		}
 
@@ -13592,6 +13639,14 @@ This file is part of LifeViewer
 		this.colourTheme = theme;
 		this.createColourIndex();
 
+		// set the state colours for 1D rule emulation
+		if (this.isWolframEmulation) {
+			for (i = 0; i < 3; i += 1) {
+				this.wolframColoursFrom[i] = this.ruleTreeColours[i];
+				this.ruleTreeColours[i] = ViewConstants.wolframThemeColours[theme][i];
+			}
+		}
+
 		// set current point to the target
 		this.aliveColCurrent.set(this.aliveColTarget);
 		this.deadColCurrent.set(this.deadColTarget);
@@ -13605,7 +13660,7 @@ This file is part of LifeViewer
 		}
 
 		// set the colour target to the theme
-		if (theme === 12 && this.isHROT) {
+		if (theme === 12 && (this.isHROT || this.wasHROT)) {
 			this.aliveColTarget.set(this.themes[11].aliveRange);
 		} else {
 			this.aliveColTarget.set(newTheme.aliveRange);
@@ -13621,7 +13676,7 @@ This file is part of LifeViewer
 		this.deadGenColTarget.set(newTheme.deadRangeGen);
 
 		// for multi-state HROT rules use Generations Theme for Golly Theme for Alive and Dying colours
-		if (theme === 12 && this.isHROT) {
+		if (theme === 12 && (this.isHROT || this.wasHROT)) {
 			newTheme = this.themes[11];
 		}
 
@@ -13872,6 +13927,18 @@ This file is part of LifeViewer
 		}
 	};
 
+	// get the colour for a RuleTree or RuleTable state (weight is the proportion of the previous Theme during a change)
+	/** @returns {number} */
+	Life.prototype.getRuleTreeColour = function(/** @type {number} */ state, /** @type {number} */ weight) {
+		var	/** @type {number} */ result = this.ruleTreeColours[state];
+
+		if (this.isWolframEmulation && weight > 0) {
+			result = this.mixRGB(this.wolframColoursFrom[state], result, weight);
+		}
+
+		return result;
+	};
+
 	// create the colours
 	Life.prototype.createColours = function() {
 		var	/** @type {number} */ i,
@@ -13928,9 +13995,10 @@ This file is part of LifeViewer
 						// set unoccupied colour
 						i = 0;
 						if (this.isRuleTree) {
-							this.redChannel[i] = this.ruleTreeColours[i] >> 16;
-							this.greenChannel[i] = (this.ruleTreeColours[i] >> 8) & 255;
-							this.blueChannel[i] = this.ruleTreeColours[i] & 255;
+							current = this.getRuleTreeColour(i, mixWeight);
+							this.redChannel[i] = current >> 16;
+							this.greenChannel[i] = (current >> 8) & 255;
+							this.blueChannel[i] = current & 255;
 						} else {
 							this.redChannel[i] = Math.round(this.unoccupiedGenCurrent.red * mixWeight + this.unoccupiedGenTarget.red * (1 - mixWeight));
 							this.greenChannel[i] = Math.round(this.unoccupiedGenCurrent.green * mixWeight + this.unoccupiedGenTarget.green * (1 - mixWeight));
@@ -13953,9 +14021,10 @@ This file is part of LifeViewer
 								this.blueChannel[i + this.historyStates] = Math.round(this.pcaColsCurrent[i - 1].blue * mixWeight + this.pcaColsTarget[i - 1].blue * (1 - mixWeight));
 							} else {
 								if (this.isRuleTree) {
-									this.redChannel[i] = this.ruleTreeColours[i] >> 16;
-									this.greenChannel[i] = (this.ruleTreeColours[i] >> 8) & 255;
-									this.blueChannel[i] = this.ruleTreeColours[i] & 255;
+									current = this.getRuleTreeColour(i, mixWeight);
+									this.redChannel[i] = current >> 16;
+									this.greenChannel[i] = (current >> 8) & 255;
+									this.blueChannel[i] = current & 255;
 								} else {
 									// compute the red component of the current and target colour
 									currentComponent = Math.round(this.dyingGenColCurrent.endColour.red * weight + this.dyingGenColCurrent.startColour.red * (1 - weight));
@@ -13997,9 +14066,10 @@ This file is part of LifeViewer
 							this.blueChannel[i + this.historyStates] = Math.round(this.pcaColsCurrent[i - 1].blue * mixWeight + this.pcaColsTarget[i - 1].blue * (1 - mixWeight));
 						} else {
 							if (this.isRuleTree) {
-								this.redChannel[i] = this.ruleTreeColours[i] >> 16;
-								this.greenChannel[i] = (this.ruleTreeColours[i] >> 8) & 255;
-								this.blueChannel[i] = this.ruleTreeColours[i] & 255;
+								current = this.getRuleTreeColour(i, mixWeight);
+								this.redChannel[i] = current >> 16;
+								this.greenChannel[i] = (current >> 8) & 255;
+								this.blueChannel[i] = current & 255;
 							} else {
 								this.redChannel[i + this.historyStates] = Math.round(this.aliveGenColCurrent.red * mixWeight + this.aliveGenColTarget.red * (1 - mixWeight));
 								this.greenChannel[i + this.historyStates] = Math.round(this.aliveGenColCurrent.green * mixWeight + this.aliveGenColTarget.green * (1 - mixWeight));
@@ -15762,6 +15832,19 @@ This file is part of LifeViewer
 		return result;
 	};
 
+	// check whether a rule map is the inverse of itself reversed
+	/** @returns {boolean} */
+	Life.prototype.isInvertedReverse = function(/** @type {Uint8Array} */ ruleArray) {
+		var	/** @const {number} */ last = ruleArray.length - 1,
+			/** @type {number} */ i = 0;
+
+		while (i <= last && ruleArray[i] !== ruleArray[last - i]) {
+			i += 1;
+		}
+
+		return i > last;
+	};
+
 	// update the Life rule
 	Life.prototype.updateLifeRule = function(/** @type {View} */ view) {
 		var	/** @type {number} */ i = 0,
@@ -15997,6 +16080,9 @@ This file is part of LifeViewer
 									ruleArray[i] = 1 - ruleArray[hashSize - i - 1];
 									ruleArray[hashSize - i - 1] = 1 - tmp;
 								}
+							} else if (this.isInvertedReverse(ruleArray)) {
+								// B0 without Smax where both rules below are the same so only one is needed: rule -> reverse(bits)
+								ruleArray.reverse();
 							} else {
 								// B0 without Smax needs two rules
 								// odd rule -> reverse(bits)
@@ -19058,165 +19144,59 @@ This file is part of LifeViewer
 		return found;
 	};
 
-	// check if a single glider is near the bounding box edge
+	// check if a glider at the edge of the bounding box could still be hit by something beside it
+	// a glider leaving over one edge moves along that edge at the same speed as gliders in one of the two directions at
+	// right angles to it so will hit any of those that are ahead of it and close to the same edge
 	/** @returns {boolean} */
 	Life.prototype.nearEdge = function(/** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ orientation, /** @type {number} */ edge) {
 		var	/** @type {boolean} */ result = false,
 			/** @type {BoundingBox} */ box = (this.isHROT ? this.HROTBox : this.zoomBox),
+
+			// how far back from the edge to check
+			/** @const {number} */ depth = 7,
 			/** @type {number} */ leftX = box.leftX,
 			/** @type {number} */ rightX = box.rightX,
 			/** @type {number} */ bottomY = box.bottomY,
 			/** @type {number} */ topY = box.topY,
 			/** @type {Array<Uint8Array>} */ colourGrid = this.colourGrid,
-			/** @type {number} */ aliveStart = this.aliveStart,
+			/** @type {Uint8Array} */ colourRow = null,
+			/** @const {number} */ aliveStart = this.aliveStart,
 			/** @type {number} */ i = 0,
-
-			// /** @type {number} */ mark = ViewConstants.stateMap[4] + 128,
-
 			/** @type {number} */ j = 0;
 
-		switch (orientation) {
-			case LifeConstants.gliderNE:
-				// glider is going NE
-				if (edge === LifeConstants.gliderE) {
-					// glider is at E boundary
-					i = y + 1;
-					j = x + 1;
-					while (i >= bottomY && !result) {
+		if (edge === LifeConstants.gliderE || edge === LifeConstants.gliderW) {
+			// check the columns near the edge ahead of the glider
+			if (edge === LifeConstants.gliderE) {
+				leftX = Math.max(leftX, x + 3 - depth);
+			} else {
+				rightX = Math.min(rightX, x + 3 + depth);
+			}
+			if (orientation === LifeConstants.gliderNE || orientation === LifeConstants.gliderNW) {
+				topY = Math.min(topY, y + 1);
+			} else {
+				bottomY = Math.max(bottomY, y + 5);
+			}
+		} else {
+			// check the rows near the edge ahead of the glider
+			if (orientation === LifeConstants.gliderNE || orientation === LifeConstants.gliderNW) {
+				topY = Math.min(topY, y + 3 + depth);
+			} else {
+				bottomY = Math.max(bottomY, y + 3 - depth);
+			}
+			if (orientation === LifeConstants.gliderNE || orientation === LifeConstants.gliderSE) {
+				leftX = Math.max(leftX, x + 5);
+			} else {
+				rightX = Math.min(rightX, x + 1);
+			}
+		}
 
-						//this.overlayGrid[i][j] = mark;
-						//this.overlayGrid[i][j + 1] = mark;
-						//this.overlayGrid[i][j + 2] = mark;
-
-						if (colourGrid[i][j] >= aliveStart || colourGrid[i][j + 1] >= aliveStart || colourGrid[i][j + 2] >= aliveStart) {
-							result = true;
-						}
-						i -= 1;
-					}
-				} else {
-					// glider is at N boundary
-					i = y + 5;
-					j = x + 5;
-					while (j <= rightX && !result) {
-
-						//this.overlayGrid[i][j] = mark;
-						//this.overlayGrid[i - 1][j] = mark;
-						//this.overlayGrid[i - 2][j] = mark;
-
-						if (colourGrid[i][j] >= aliveStart || colourGrid[i - 1][j] >= aliveStart || colourGrid[i - 2][j] >= aliveStart) {
-							result = true;
-						}
-						j += 1;
-					}
+		for (i = bottomY; i <= topY && !result; i += 1) {
+			colourRow = colourGrid[i];
+			for (j = leftX; j <= rightX && !result; j += 1) {
+				if (colourRow[j] >= aliveStart && !this.isParallelGliderCell(j, i, orientation)) {
+					result = true;
 				}
-				break;
-
-			case LifeConstants.gliderSE:
-				// glider is going SE
-				if (edge === LifeConstants.gliderE) {
-					// glider is at E boundary
-					i = y + 5;
-					j = x + 1;
-					while (i <= topY && !result) {
-
-						//this.overlayGrid[i][j] = mark;
-						//this.overlayGrid[i][j + 1] = mark;
-						//this.overlayGrid[i][j + 2] = mark;
-
-						if (colourGrid[i][j] >= aliveStart || colourGrid[i][j + 1] >= aliveStart || colourGrid[i][j + 2] >= aliveStart) {
-							result = true;
-						}
-						i += 1;
-					}
-				} else {
-					// glider is at S boundary
-					i = y + 1;
-					j = x + 5;
-					while (j <= rightX && !result) {
-
-						//this.overlayGrid[i][j] = mark;
-						//this.overlayGrid[i + 1][j] = mark;
-						//this.overlayGrid[i + 2][j] = mark;
-
-						if (colourGrid[i][j] >= aliveStart || colourGrid[i + 1][j] >= aliveStart || colourGrid[i + 2][j] >= aliveStart) {
-							result = true;
-						}
-						j += 1;
-					}
-
-				}
-				break;
-
-			case LifeConstants.gliderSW:
-				// glider is going SW
-				if (edge === LifeConstants.gliderW) {
-					// glider is at W boundary
-					i = y + 5;
-					j = x + 5;
-					while (i <= topY && !result) {
-
-						//this.overlayGrid[i][j] = mark;
-						//this.overlayGrid[i][j - 1] = mark;
-						//this.overlayGrid[i][j - 2] = mark;
-
-						if (colourGrid[i][j] >= aliveStart || colourGrid[i][j - 1] >= aliveStart || colourGrid[i][j - 2] >= aliveStart) {
-							result = true;
-						}
-						i += 1;
-					}
-				} else {
-					// glider is at S boundary
-					i = y + 1;
-					j = x + 1;
-					while (j >= leftX && !result) {
-
-						//this.overlayGrid[i][j] = mark;
-						//this.overlayGrid[i + 1][j] = mark;
-						//this.overlayGrid[i + 2][j] = mark;
-
-						if (colourGrid[i][j] >= aliveStart || colourGrid[i + 1][j] >= aliveStart || colourGrid[i + 2][j] >= aliveStart) {
-							result = true;
-						}
-						j -= 1;
-					}
-
-				}
-				break;
-
-			case LifeConstants.gliderNW:
-				// glider is going NW
-				if (edge === LifeConstants.gliderW) {
-					// glider is at W boundary
-					i = y + 1;
-					j = x + 5;
-					while (i >= bottomY && !result) {
-
-						//this.overlayGrid[i][j] = mark;
-						//this.overlayGrid[i][j - 1] = mark;
-						//this.overlayGrid[i][j - 2] = mark;
-
-						if (colourGrid[i][j] >= aliveStart || colourGrid[i][j - 1] >= aliveStart || colourGrid[i][j - 2] >= aliveStart) {
-							result = true;
-						}
-						i -= 1;
-					}
-				} else {
-					// glider is at N boundary
-					i = y + 5;
-					j = x + 1;
-					while (j >= leftX && !result) {
-
-						//this.overlayGrid[i][j] = mark;
-						//this.overlayGrid[i - 1][j] = mark;
-						//this.overlayGrid[i - 2][j] = mark;
-
-						if (colourGrid[i][j] >= aliveStart || colourGrid[i - 1][j] >= aliveStart || colourGrid[i - 2][j] >= aliveStart) {
-							result = true;
-						}
-						j -= 1;
-					}
-				}
-				break;
+			}
 		}
 
 		return result;
@@ -53085,6 +53065,23 @@ This file is part of LifeViewer
 		result[1] = x * sin + y * cos + this.displayHeight / 2 + 0.5;
 	};
 
+	// get the first pixel in a tilted row that shows the given column (or a later one) of the image before it was tilted
+	/** @returns {number} */
+	Life.prototype.tiltedPixel = function(/** @type {number} */ column, /** @type {number} */ pz) {
+		var	/** @const {number} */ half = this.displayWidth >> 1,
+			/** @const {number} */ dx = 1 / pz,
+			/** @type {number} */ result = Math.ceil((column - half) * pz + half);
+
+		// check the pixels either side since rounding must match drawGrid
+		if ((result - 1 - half) * dx + half >= column) {
+			result -= 1;
+		} else if ((result - half) * dx + half < column) {
+			result += 1;
+		}
+
+		return result;
+	};
+
 	// fill a box of cells when the camera is rotated or tilted using exactly the pixels the renderer uses for the cells
 	// (a pixel at x, y shows the cell at floor(ux), floor(uy) where ux = x * dx + y * dy + sx and uy = y * dx - x * dy + sy)
 	Life.prototype.fillRotatedBox = function(/** @type {CanvasRenderingContext2D} */ ctx, /** @type {number} */ leftX, /** @type {number} */ bottomY, /** @type {number} */ width, /** @type {number} */ height) {
@@ -53100,7 +53097,6 @@ This file is part of LifeViewer
 
 			// tilt is around the middle of the display and must match drawGrid
 			/** @const {number} */ tilt = this.view.canTilt() ? this.tilt : 0,
-			/** @const {number} */ halfWidth = this.displayWidth >> 1,
 			/** @const {number} */ halfHeight = this.displayHeight >> 1,
 			/** @type {Array<number>} */ range = [0, 0],
 			/** @type {number} */ pz = 1,
@@ -53123,8 +53119,8 @@ This file is part of LifeViewer
 				this.clipRotatedRow(range, -dy, row * dx + sy, boxHeight);
 				if (range[1] > range[0]) {
 					if (tilt !== 0) {
-						range[0] = Math.max(0, Math.ceil((range[0] - halfWidth) * pz + halfWidth));
-						range[1] = Math.min(this.displayWidth, Math.ceil((range[1] - halfWidth) * pz + halfWidth));
+						range[0] = Math.max(0, this.tiltedPixel(range[0], pz));
+						range[1] = Math.min(this.displayWidth, this.tiltedPixel(range[1], pz));
 					}
 					if (range[1] > range[0]) {
 						ctx.fillRect(range[0], y, range[1] - range[0], 1);
@@ -53226,6 +53222,8 @@ This file is part of LifeViewer
 			/** @type {Array<number>} */ offsets = view.getSelectionOffsets(),
 			/** @type {number} */ xOff = offsets[0],
 			/** @type {number} */ yOff = offsets[1],
+			/** @type {number} */ gridX = 0,
+			/** @type {number} */ gridY = 0,
 			/** @type {number} */ swap = 0,
 			/** @type {number} */ engineY = yOff - this.yOff - this.originY,
 			/** @type {number} */ engineX = xOff - this.xOff - this.originX - (this.isHex ? this.yOff / 2 : 0),
@@ -53243,6 +53241,16 @@ This file is part of LifeViewer
 			y1 = y2;
 			y2 = swap;
 		}
+
+		// square cells are drawn in blocks when zoomed out so expand the box to whole blocks
+		if (!this.isHex && mask === null && this.edgeMask !== 0) {
+			x1 = ((x1 + xOff) & ~this.edgeMask) - xOff;
+			x2 = ((x2 + xOff) | this.edgeMask) - xOff;
+			y1 = ((y1 + yOff) & ~this.edgeMask) - yOff;
+			y2 = ((y2 + yOff) | this.edgeMask) - yOff;
+		}
+		gridX = x1 + xOff;
+		gridY = y1 + yOff;
 		width = x2 - x1 + 1;
 		height = y2 - y1 + 1;
 
@@ -53271,7 +53279,7 @@ This file is part of LifeViewer
 				ctx.fill();
 			} else {
 				if (this.camAngle !== 0 || (this.tilt !== 0 && view.canTilt())) {
-					this.fillRotatedBox(ctx, Math.min(box.leftX, box.rightX) + xOff, Math.min(box.bottomY, box.topY) + yOff, width, height);
+					this.fillRotatedBox(ctx, gridX, gridY, width, height);
 				} else {
 					// fill exactly the pixels the renderer uses for the cells (cell edges map to the next whole pixel), or at least one if zoomed out
 					x1 = this.cellEdgePixel(x1);
@@ -53686,6 +53694,53 @@ This file is part of LifeViewer
 		}
 	};
 
+	// check whether a cell just outside the corner of a triangular bounded grid touches the grid
+	// (the row before the grid touches it with triangles that point up and the row after it with ones that point down)
+	/** @returns {boolean} */
+	Life.prototype.isTriangularCorner = function(/** @type {number} */ x, /** @type {boolean} */ bottom) {
+		var	/** @const {Array<number>} */ edges = this.getBoundedEdges();
+
+		return bottom ? (((x + edges[2]) & 1) !== 0) : (((x + edges[3]) & 1) === 0);
+	};
+
+	// check whether a cell is on the edge of a bounded grid (see drawBoundedGridBorder)
+	/** @returns {boolean} */
+	Life.prototype.isBoundedEdge = function(/** @type {number} */ x, /** @type {number} */ y) {
+		var	/** @const {Array<number>} */ edges = this.getBoundedEdges(),
+			/** @const {number} */ leftX = edges[0],
+			/** @const {number} */ rightX = edges[1],
+			/** @const {number} */ bottomY = edges[2],
+			/** @const {number} */ topY = edges[3],
+
+			// triangular grids have two columns each side
+			/** @const {number} */ extra = this.isTriangular ? 1 : 0,
+			/** @type {boolean} */ result = false;
+
+		if (this.boundedGridWidth !== 0 && ((x >= leftX - extra && x <= leftX) || (x >= rightX && x <= rightX + extra))) {
+			// left and right columns
+			result = this.boundedGridHeight === 0 || (y > bottomY && y < topY);
+		}
+
+		if (this.boundedGridHeight !== 0 && (y === bottomY || y === topY)) {
+			// bottom and top rows
+			if (this.boundedGridWidth === 0) {
+				result = true;
+			} else {
+				if (this.isHex) {
+					// two corner cells don't touch the grid
+					result = (y === bottomY) ? (x >= leftX && x < rightX) : (x > leftX && x <= rightX);
+				} else {
+					result = x >= leftX && x <= rightX;
+					if (!result && this.isTriangular && (x === leftX - 1 || x === rightX + 1)) {
+						result = this.isTriangularCorner(x, y === bottomY);
+					}
+				}
+			}
+		}
+
+		return result;
+	};
+
 	// draw the bounded grid border
 	Life.prototype.drawBoundedGridBorder = function(/** @type {Array<Uint8Array>} */ colourGrid, /** @type {number} */ border) {
 		// get width and height
@@ -53740,13 +53795,23 @@ This file is part of LifeViewer
 					topRow.fill(border, leftX, rightX + 1);
 				}
 
-				if (this.isTriangular && leftX > 0) {
-					if ((width & 3) !== (height & 3)) {
-						bottomRow[rightX + 1] = border;
-						topRow[rightX + 1] = border;
-					} else{
-						bottomRow[leftX - 1] = border;
-						topRow[leftX - 1] = border;
+				if (this.isTriangular) {
+					// some corner cells only touch the grid if they point the right way
+					if (leftX > 0) {
+						if (this.isTriangularCorner(leftX - 1, true)) {
+							bottomRow[leftX - 1] = border;
+						}
+						if (this.isTriangularCorner(leftX - 1, false)) {
+							topRow[leftX - 1] = border;
+						}
+					}
+					if (rightX < this.width - 1) {
+						if (this.isTriangularCorner(rightX + 1, true)) {
+							bottomRow[rightX + 1] = border;
+						}
+						if (this.isTriangularCorner(rightX + 1, false)) {
+							topRow[rightX + 1] = border;
+						}
 					}
 				}
 
@@ -53770,20 +53835,7 @@ This file is part of LifeViewer
 	// check whether history cells can be seen for PCA, Generations and multi-state HROT patterns
 	/** @returns {boolean} */
 	Life.prototype.hasVisibleHistory = function() {
-		var	/** @type {Theme} */ theme = this.themes[this.colourTheme],
-			/** @type {boolean} */ result = false;
-
-		if (this.view.historyStates > 0) {
-			// history can be seen unless every history colour is the same as the background
-			result = !(theme.deadRangeGen.startColour.isSameColour(theme.deadRangeGen.endColour) && theme.deadRangeGen.startColour.isSameColour(theme.unoccupiedGen));
-
-			// check for custom background
-			if (this.customColours && this.customColours.length > 0 && this.customColours[0] !== -1 && this.colourTheme === this.numThemes) {
-				result = true;
-			}
-		}
-
-		return result;
+		return this.themes[this.colourTheme].hasVisibleHistory(this.view);
 	};
 
 	// check whether live cells don't age and dead cells have no history when drawing 2-state patterns
@@ -54344,7 +54396,7 @@ This file is part of LifeViewer
 		camZoom = this.getYZoom(this.camZoom);
 
 		// check for hex
-		if (this.isHex || this.isTriangular || this.view.useIcons) {
+		if (this.isHex || this.isTriangular) {
 			// zero angle
 			this.camAngle = 0;
 		} else {
@@ -54578,8 +54630,89 @@ This file is part of LifeViewer
 		}
 	};
 
+	// draw icons when the camera is rotated or tilted (which the icon renderer doesn't support) over the cells already drawn
+	// (a pixel at x, y shows the cell at floor(ux), floor(uy) where ux = x * dx + y * dy + sx and uy = y * dx - x * dy + sy)
+	Life.prototype.drawRotatedIcons = function() {
+		var	/** @const {number} */ w = this.displayWidth,
+			/** @const {number} */ h = this.displayHeight,
+			/** @const {number} */ zoom = this.camZoom,
+			/** @const {number} */ dy = Math.sin(this.camAngle / 180 * Math.PI) / zoom,
+			/** @const {number} */ dx = Math.cos(this.camAngle / 180 * Math.PI) / zoom,
+			/** @const {number} */ sx = this.camXOff - (w / 2) * dx - (h / 2) * dy,
+			/** @const {number} */ sy = this.camYOff + (w / 2) * dy - (h / 2) * dx,
+			/** @type {Array<Uint8Array>} */ grid = this.colourGrid,
+			/** @type {Uint32Array} */ data32 = this.data32,
+			/** @type {Uint32Array} */ icons = null,
+			/** @type {number} */ iconSize = 31,
+			/** @type {number} */ cellSize = 0,
+			/** @type {number} */ numIcons = 0,
+			/** @type {number} */ borderColour = 0,
+			/** @type {number} */ ux = 0,
+			/** @type {number} */ uy = 0,
+			/** @type {number} */ cx = 0,
+			/** @type {number} */ cy = 0,
+			/** @type {number} */ ix = 0,
+			/** @type {number} */ iy = 0,
+			/** @type {number} */ state = 0,
+			/** @type {number} */ idx = 0,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0;
+
+		// swap grids every generation
+		if ((this.isPCA || this.isRuleTree || this.isSuper || this.isExtended) && (this.counter & 1) !== 0) {
+			grid = this.nextColourGrid;
+		}
+
+		// update the icon colours for PCA rules
+		if (this.isPCA) {
+			this.createPixelColours(1);
+			this.createPCAIcons(null);
+		}
+
+		// select the same icons as the icon renderer
+		if (zoom < 16) {
+			icons = new Uint32Array(this.cellIconImageData7.data.buffer);
+			iconSize = 7;
+		} else if (zoom < 32) {
+			icons = new Uint32Array(this.cellIconImageData15.data.buffer);
+			iconSize = 15;
+		} else {
+			icons = new Uint32Array(this.cellIconImageData31.data.buffer);
+		}
+		cellSize = iconSize + 1;
+		numIcons = icons.length / (iconSize * iconSize);
+		borderColour = this.pixelColours[this.isPCA ? this.historyStates : 0];
+
+		for (y = 0; y < h; y += 1) {
+			for (x = 0; x < w; x += 1) {
+				ux = x * dx + y * dy + sx;
+				uy = y * dx - x * dy + sy;
+				cx = Math.floor(ux);
+				cy = Math.floor(uy);
+				if (cx >= 0 && cx < this.width && cy >= 0 && cy < this.height) {
+					state = grid[cy][cx];
+					if (!(this.boundedGridType !== -1 && state === this.boundedBorderColour)) {
+						state -= this.historyStates;
+						if (state > 0 && state <= numIcons) {
+							// icons have a border on the right and bottom
+							ix = ((ux - cx) * cellSize) | 0;
+							iy = ((uy - cy) * cellSize) | 0;
+							data32[idx] = (ix < iconSize && iy < iconSize) ? icons[((state - 1) * iconSize + iy) * iconSize + ix] : borderColour;
+						}
+					}
+				}
+				idx += 1;
+			}
+		}
+	};
+
 	// draw grid lines and snow
 	Life.prototype.drawGridLinesAndSnow = function(/** @type {boolean} */ drawingSnow) {
+		// draw icons if the icon renderer could not be used
+		if (this.camZoom >= 8 && this.iconsAvailable && this.view.useIcons && (this.camAngle !== 0 || (this.tilt !== 0 && this.view.canTilt()))) {
+			this.drawRotatedIcons();
+		}
+
 		// draw the edges of bounded grids with an infinite dimension
 		if (this.hasInfiniteEdges()) {
 			this.drawInfiniteEdges();
@@ -55927,7 +56060,7 @@ This file is part of LifeViewer
 			// check angle
 			if (this.camAngle === 0) {
 				// check for icons
-				if (this.camZoom >= 8 && this.iconsAvailable && this.view.useIcons) {
+				if (this.camZoom >= 8 && this.iconsAvailable && this.view.useIcons && !(this.tilt !== 0 && this.view.canTilt())) {
 					this.renderGridProjectionIcons(bottomGrid, boundLeft, boundBottom, boundRight, boundTop, drawingSnow, drawingStars);
 				} else {
 					// render with clipping and no rotation
@@ -55980,7 +56113,7 @@ This file is part of LifeViewer
 			// check angle
 			if (this.camAngle === 0) {
 				// check for icons
-				if (this.camZoom >= 8 && this.iconsAvailable && this.view.useIcons) {
+				if (this.camZoom >= 8 && this.iconsAvailable && this.view.useIcons && !(this.tilt !== 0 && this.view.canTilt())) {
 					this.renderGridProjectionIcons(bottomGrid, boundLeft, boundBottom, boundRight, boundTop, drawingSnow, drawingStars);
 				} else {
 					// render with no clipping and rotation
@@ -58478,7 +58611,6 @@ This file is part of LifeViewer
 					/** @type {number} */ x,
 					/** @type {number} */ px,
 					/** @type {number} */ sx,
-					/** @type {number} */ ex,
 					/** @type {number} */ pz,
 					/** @type {number} */ width = this.context.canvas.width,
 					/** @type {number} */ height = this.context.canvas.height,
@@ -58520,18 +58652,16 @@ This file is part of LifeViewer
 					} else {
 						// on the image so project row
 						projrowoffset = sy * width;
-						sx = ((-halfwidth / pz) + halfwidth);
-						ex = ((halfwidth / pz) + halfwidth);
-						dx = (ex - sx) / width;
+						dx = 1 / pz;
 						for (x = 0; x < width; x += 1) {
-							// check if pixel is on the image
+							// check if pixel is on the image (this must match tiltedPixel)
+							sx = (x - halfwidth) * dx + halfwidth;
 							px = sx | 0;
-							if (px < 0 || px >= width) {
+							if (sx < 0 || px >= width) {
 								mode7[rowoffset + x] = offGrid;
 							} else {
 								mode7[rowoffset + x] = data32[projrowoffset + px];
 							}
-							sx += dx;
 						}
 					}
 				}
