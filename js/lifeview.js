@@ -397,7 +397,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1413,
+		/** @const {number} */ versionBuild : 1414,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -3039,7 +3039,7 @@ This file is part of LifeViewer
 
 				// at the maximum grid size cells can be used up to the boundary where they are killed
 				if (this.engine.boundedGridType === -1) {
-					borderSize = this.engine.HROT.xrange * 2 + 1;
+					borderSize = this.engine.HROT.xrange * 2;
 				}
 
 				// check if the cell is on the expanded grid
@@ -9059,6 +9059,11 @@ This file is part of LifeViewer
 			me.menuManager.notification.clear(false, false);
 		}
 		me.afterEdit("");
+
+		// if all cells died then AutoFit stopped moving the camera so complete the move
+		if (me.autoFit && me.engine.population === 0) {
+			me.fitZoomDisplay(true, true, ViewConstants.fitZoomPattern);
+		}
 		me.startFrom = -1;
 		me.startFromTiming = -1;
 	};
@@ -23782,6 +23787,13 @@ This file is part of LifeViewer
 
 		// allocate graph data unless graph disabled
 		me.engine.allocateGraphData(!me.graphDisabled);
+
+		// LtL and HROT rules can't use cells near the edge of the grid so increase the maximum grid size if most of it would be lost
+		if (me.engine.isHROT && me.engine.boundedGridType === -1) {
+			while (me.engine.maxGridSize < me.engine.HROT.xrange * 8 && me.engine.maxGridSize < (1 << ViewConstants.maxGridPower)) {
+				me.engine.maxGridSize <<= 1;
+			}
+		}
 
 		// reduce the maximum grid size if there is not enough memory for the rule
 		if (me.engine.limitGridSizeToMemory(Math.max(0, window.screen.width * window.screen.height * window.devicePixelRatio * window.devicePixelRatio - me.mainCanvas.width * me.mainCanvas.height) * 4)) {

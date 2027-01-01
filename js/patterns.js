@@ -9514,8 +9514,8 @@ This file is part of LifeViewer
 
 		// save icons if valid
 		if (valid) {
-			// save last section
-			if (lineNo === height + numColours) {
+			// save last section (there is no icon data if the icons are not a known built-in set)
+			if (lineNo === height + numColours && iconData !== null) {
 				// save xpm section
 				xpmSections[xpmSections.length] = {builtIn: builtIn, width: width, height: height, numColours: numColours, colours: colourValues.slice(), iconData: iconData.slice(), greyScale: isGreyScale};
 				pattern.ruleTableIcons = xpmSections;

@@ -251,6 +251,49 @@ This file is part of LifeViewer
 		return result;
 	};
 
+	// draw a line of help text split over several lines if needed
+	/** @returns {number} */
+	Help.renderWrappedLine = function(/** @type {View} */ view, /** @type {string} */ fixed, /** @type {string} */ text, /** @type {CanvasRenderingContext2D} */ ctx, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ height, /** @type {number} */ helpLine) {
+		var	/** @type {number} */ available = 0,
+			/** @type {number} */ length = 0,
+			/** @type {number} */ low = 0,
+			/** @type {number} */ space = 0;
+
+		// don't split the text when copying
+		if (!Help.copying) {
+			// leave space for the right hand menus as comments do
+			ctx.font = view.helpFixedFont;
+			available = ctx.canvas.width - x - view.tabs[0] * view.viewMenu.xScale - ctx.measureText("M").width * 5;
+			ctx.font = view.helpVariableFont;
+
+			while (text.length > 1 && ctx.measureText(text).width > available) {
+				// find how many characters fit
+				low = 1;
+				length = text.length;
+				while (length - low > 1) {
+					space = (low + length) >> 1;
+					if (ctx.measureText(text.substring(0, space)).width > available) {
+						length = space;
+					} else {
+						low = space;
+					}
+				}
+
+				// split at a space if there is one
+				space = text.lastIndexOf(" ", low);
+				if (space > 0) {
+					low = space;
+				}
+				y = this.renderHelpLine(view, fixed, text.substring(0, low), ctx, x, y, height, helpLine);
+				ctx.font = view.helpVariableFont;
+				text = text.substring(low + (space > 0 ? 1 : 0));
+				fixed = " ";
+			}
+		}
+
+		return this.renderHelpLine(view, fixed, text, ctx, x, y, height, helpLine);
+	};
+
 	// draw a line of help text
 	/** @returns {number} */
 	Help.renderHelpLine = function(/** @type {View} */ view, /** @type {string} */ fixed, /** @type {string} */ text, /** @type {CanvasRenderingContext2D} */ ctx, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ height, /** @type {number} */ startLine) {
@@ -1738,10 +1781,10 @@ This file is part of LifeViewer
 
 		// check name and originator
 		if (view.patternName !== "") {
-			y = this.renderHelpLine(view, "Name", view.patternName, ctx, x, y, height, helpLine);
+			y = this.renderWrappedLine(view, "Name", view.patternName, ctx, x, y, height, helpLine);
 		}
 		if (view.patternOriginator !== "") {
-			y = this.renderHelpLine(view, "Originator", view.patternOriginator, ctx, x, y, height, helpLine);
+			y = this.renderWrappedLine(view, "Originator", view.patternOriginator, ctx, x, y, height, helpLine);
 		}
 
 		y = this.renderHelpLine(view, "Actual Size", view.patternWidth + " \u00D7 " + view.patternHeight, ctx, x, y, height, helpLine);
@@ -1903,6 +1946,8 @@ This file is part of LifeViewer
 			// check for built in icons
 			if (view.engine.ruleTableIcons[0].builtIn !== PatternConstants.ruleTableIconNone) {
 				y = this.renderHelpLine(view, "Icons", PatternConstants.ruleTableIconNames[view.engine.ruleTableIcons[0].builtIn], ctx, x, y, height, helpLine);
+				iconWidth = 1;
+				iconHeight = view.engine.multiNumStates - 1;
 			} else {
 				// draw the @ICONS information
 				y = this.renderHelpLine(view, "Icons", "Size\tNumber\tColours\tGrayScale", ctx, x, y, height, helpLine);
@@ -1914,14 +1959,14 @@ This file is part of LifeViewer
 					itemName = iconWidth + "\u00D7" + iconWidth + "\t" + iconHeight / iconWidth + "\t" + view.engine.ruleTableIcons[j].numColours + "\t" + (view.engine.ruleTableIcons[j].greyScale ? "Yes" : "No");
 					y = this.renderHelpLine(view, " ", itemName, ctx, x, y, height, helpLine);
 				}
+			}
 
-				// draw the icons
-				if (view.engine.iconsAvailable) {
-					for (j = 0; (j < iconHeight / iconWidth) && j < view.engine.multiNumStates - 1; j += 1) {
-						this.renderIcon(view, j, view.engine.cellIconCanvas31.width, ctx, x + view.tabs[0] * xScale, y, height, helpLine);
-						itemName = view.getStateName(j + 1);
-						y = this.renderHelpLine(view, "Icon " + String(j + 1), "      " + itemName, ctx, x, y, height, helpLine);
-					}
+			// draw the icons
+			if (view.engine.iconsAvailable) {
+				for (j = 0; (j < iconHeight / iconWidth) && j < view.engine.multiNumStates - 1; j += 1) {
+					this.renderIcon(view, j, view.engine.cellIconCanvas31.width, ctx, x + view.tabs[0] * xScale, y, height, helpLine);
+					itemName = view.getStateName(j + 1);
+					y = this.renderHelpLine(view, "Icon " + String(j + 1), "      " + itemName, ctx, x, y, height, helpLine);
 				}
 			}
 		}
@@ -3321,10 +3366,10 @@ This file is part of LifeViewer
 
 		// check name and originator
 		if (view.patternName !== "") {
-			y = this.renderHelpLine(view, "Name", view.patternName, ctx, x, y, height, helpLine);
+			y = this.renderWrappedLine(view, "Name", view.patternName, ctx, x, y, height, helpLine);
 		}
 		if (view.patternOriginator !== "") {
-			y = this.renderHelpLine(view, "Originator", view.patternOriginator, ctx, x, y, height, helpLine);
+			y = this.renderWrappedLine(view, "Originator", view.patternOriginator, ctx, x, y, height, helpLine);
 		}
 
 		if (view.patternName !== "" || view.patternOriginator !== "") {

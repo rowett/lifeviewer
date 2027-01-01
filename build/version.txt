@@ -1,3 +1,12 @@
+Build 1414
+- added support for the circles, diamonds, hexagons and triangles icon sets in rule tables
+- fixed rule tables with an unknown icon set name not loading
+- long pattern names and originators now wrap in Help
+- increased small maximum grid sizes for LtL and HROT rules with a large range so there are enough cells to edit
+- fixed AutoFit including history cells for LtL and HROT rules after stepping, editing or STARTFROM
+- fixed LtL and HROT patterns evolving differently at the edge of the grid after stepping with AutoFit or editing
+- fixed AutoFit not reaching its target if all cells died during STARTFROM
+
 Build 1413
 - Angle can now be used with hexagonal and triangular grids, from the Angle control, keyboard, script commands, waypoints and POIs
 - rotated hexagonal and triangular grids support grid lines, selections, paste, annotations, Stars, bounded grids and drawing cells as Rectangles

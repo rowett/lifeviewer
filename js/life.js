@@ -2040,6 +2040,93 @@ This file is part of LifeViewer
 		return result;
 	};
 
+	// get how much of a pixel is covered by a built-in icon (0 to 255)
+	/** @returns {number} */
+	Life.prototype.builtInIconPixel = function(/** @type {number} */ builtIn, /** @type {number} */ state, /** @type {number} */ size, /** @type {number} */ x, /** @type {number} */ y) {
+		var	/** @type {number} */ result = 0,
+
+			// circles and diamonds have a border unless they are the smallest size
+			/** @const {number} */ border = (size === 31) ? 2 : (size === 15 ? 1 : 0),
+			/** @const {number} */ middle = size / 2,
+			/** @const {number} */ samples = 8,
+			/** @type {number} */ count = 0,
+			/** @type {number} */ dx = 0,
+			/** @type {number} */ dy = 0,
+			/** @type {number} */ i = 0,
+			/** @type {number} */ j = 0;
+
+		switch (builtIn) {
+			case PatternConstants.ruleTableIconDiamonds:
+				result = (Math.abs(x + 0.5 - middle) + Math.abs(y + 0.5 - middle) < middle - border) ? 255 : 0;
+				break;
+
+			case PatternConstants.ruleTableIconTriangles:
+				// state 1 is below the diagonal, state 2 is above it and state 3 is both
+				result = ((x < y && (state & 1) !== 0) || (x > y && (state & 2) !== 0)) ? 255 : 0;
+				break;
+
+			default:
+				// circles and hexagons have smooth edges
+				for (j = 0; j < samples; j += 1) {
+					dy = y + (j + 0.5) / samples - middle;
+					for (i = 0; i < samples; i += 1) {
+						dx = x + (i + 0.5) / samples - middle;
+						if (builtIn === PatternConstants.ruleTableIconCircles) {
+							if (dx * dx + dy * dy < (middle - border) * (middle - border)) {
+								count += 1;
+							}
+						} else {
+							// hexagonal cells on a square grid are stretched from top left to bottom right
+							// (each pair of edges is the same distance from the middle)
+							if (Math.abs(dx + dy) < size * 5 / 6 && Math.abs(7 * dy - 3 * dx) < size * 2.5 && Math.abs(7 * dx - 3 * dy) < size * 2.5) {
+								count += 1;
+							}
+						}
+					}
+				}
+				result = (count / (samples * samples) * 255) | 0;
+				break;
+		}
+
+		return result;
+	};
+
+	// create a set of built-in icons at each size (these are greyscale so they use the colour of each state)
+	/** @returns {Array} */
+	Life.prototype.createBuiltInIcons = function(/** @type {number} */ builtIn, /** @type {number} */ numIcons) {
+		var	/** @const {Array} */ result = [],
+			/** @const {Array<number>} */ sizes = [31, 15, 7],
+			/** @const {Uint32Array} */ colours = new Uint32Array(256),
+			/** @type {Uint16Array} */ iconData = null,
+			/** @type {number} */ size = 0,
+			/** @type {number} */ dest = 0,
+			/** @type {number} */ i = 0,
+			/** @type {number} */ state = 0,
+			/** @type {number} */ x = 0,
+			/** @type {number} */ y = 0;
+
+		for (i = 0; i < 256; i += 1) {
+			colours[i] = (i << 16) | (i << 8) | i;
+		}
+
+		for (i = 0; i < sizes.length; i += 1) {
+			size = sizes[i];
+			iconData = new Uint16Array(size * size * numIcons);
+			dest = 0;
+			for (state = 1; state <= numIcons; state += 1) {
+				for (y = 0; y < size; y += 1) {
+					for (x = 0; x < size; x += 1) {
+						iconData[dest] = this.builtInIconPixel(builtIn, state, size, x, y);
+						dest += 1;
+					}
+				}
+			}
+			result[i] = {builtIn: builtIn, width: size, height: size * numIcons, numColours: 256, colours: colours, iconData: iconData, greyScale: true};
+		}
+
+		return result;
+	};
+
 	// process icons
 	Life.prototype.processIcons = function(/** @type {Array} */ icons) {
 		var	/** @type {number} */ i = 0,
@@ -2070,8 +2157,17 @@ This file is part of LifeViewer
 		// get the icon definitions
 		this.ruleTableIcons = icons;
 
+		// create built-in icons (triangles are only for 4 state rules)
+		if (icons.length > 0 && icons[0].builtIn !== PatternConstants.ruleTableIconNone) {
+			if (icons[0].builtIn === PatternConstants.ruleTableIconTriangles && this.multiNumStates !== 4) {
+				icons = [];
+			} else {
+				icons = this.createBuiltInIcons(icons[0].builtIn, this.multiNumStates - 1);
+			}
+		}
+
 		// if no icons are specified then disable icons
-		if (icons.length === 0 || this.isHex || this.isTriangular) {
+		if (icons.length === 0 || icons[0].width === 0 || this.isHex || this.isTriangular) {
 			this.iconsAvailable = false;
 		} else {
 			// create the canvases
@@ -11576,7 +11672,7 @@ This file is part of LifeViewer
 
 		// dying HROT cells can be at the boundary of a maximum size grid but the bounding box must stay away from it (as in doShrink)
 		if (this.isHROT && this.boundedGridType === -1 && initialState > 0) {
-			safeBorder = this.view.getSafeBorderSize() >> 1;
+			safeBorder = this.getHROTBorderSize();
 			if (this.width === this.maxGridSize && (x < safeBorder || x >= this.width - safeBorder)) {
 				x = Math.max(safeBorder, Math.min(this.width - 1 - safeBorder, x));
 				this.HRBoundaryHistory = 256;
@@ -17623,6 +17719,13 @@ This file is part of LifeViewer
 		selBox.rightX = newRightX;
 	};
 
+	// get the number of cells at each edge of the grid that LtL and HROT bounding boxes must not use
+	// (at the maximum grid size this must match the check for clearing the boundary in processNextGen otherwise edits would change how patterns evolve)
+	/** @returns {number} */
+	Life.prototype.getHROTBorderSize = function() {
+		return (this.boundedGridType === -1) ? this.HROT.xrange * 2 : (this.view.getSafeBorderSize() >> 1);
+	};
+
 	// shrink grid (after major edit)
 	Life.prototype.doShrink = function() {
 		var	/** @type {number} */ w = 0,
@@ -17673,7 +17776,7 @@ This file is part of LifeViewer
 			/** @type {number} */ rowAlive = 0,
 
 			// safe border size
-			/** @type {number} */ safeBorder = this.isHROT ? (this.view.getSafeBorderSize() >> 1) : 0,
+			/** @type {number} */ safeBorder = this.isHROT ? this.getHROTBorderSize() : 0,
 
 			// number of history states to ignore
 			/** @type {number} */ historyStates = 0,
@@ -17795,7 +17898,11 @@ This file is part of LifeViewer
 			} else {
 				if (this.multiNumStates !== -1) {
 					// ignore history (trail) states so the box matches the one computed during playback
-					historyStates = (this.multiNumStates > 2 && !this.isNone && !this.isHROT) ? this.historyStates : 0;
+					if (this.multiNumStates > 2) {
+						historyStates = this.isNone ? 0 : this.historyStates;
+					} else {
+						historyStates = this.isHROT ? LifeConstants.aliveStart - 1 : 0;
+					}
 
 					// check each row
 					for (h = 0; h < height; h += 1) {
@@ -17946,11 +18053,31 @@ This file is part of LifeViewer
 			}
 
 			// save new grid box
-			if (!(this.isHROT && this.multiNumStates === 2)) {
+			if (!this.isHROT) {
 				zoomBox.topY = newTopY;
 				zoomBox.bottomY = newBottomY;
 				zoomBox.leftX = newLeftX;
 				zoomBox.rightX = newRightX;
+			} else {
+				// the iterator for multi-state rules processes the cells in the box so it needs to include history
+				if (this.multiNumStates !== 2) {
+					if (fullTopY === -1) {
+						zoomBox.topY = newTopY;
+						zoomBox.bottomY = newBottomY;
+						zoomBox.leftX = newLeftX;
+						zoomBox.rightX = newRightX;
+					} else {
+						zoomBox.topY = Math.max(safeBorder, Math.min(this.height - 1 - safeBorder, fullTopY));
+						zoomBox.bottomY = Math.max(safeBorder, Math.min(this.height - 1 - safeBorder, fullBottomY));
+						zoomBox.leftX = Math.max(safeBorder, Math.min(this.width - 1 - safeBorder, fullLeftX));
+						zoomBox.rightX = Math.max(safeBorder, Math.min(this.width - 1 - safeBorder, fullRightX));
+
+						// cells outside the box still need to fade
+						if (zoomBox.topY < fullTopY || zoomBox.bottomY > fullBottomY || zoomBox.leftX > fullLeftX || zoomBox.rightX < fullRightX) {
+							this.HRBoundaryHistory = 256;
+						}
+					}
+				}
 			}
 
 			// copy to HROT alive state box
