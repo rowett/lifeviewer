@@ -1440,7 +1440,8 @@ void renderGridClipNoRotate(
 	const uint32_t gridWidth,
 	const double camZoom,
 	const double yFactor,
-	const uint32_t maxGridSize,
+	const uint32_t maxGridWidth,
+	const uint32_t maxGridHeight,
 	uint32_t xg,
 	uint32_t yg,
 	const uint32_t offMaxGrid,
@@ -1462,13 +1463,13 @@ void renderGridClipNoRotate(
 	const uint32_t ht = ~mask;
 
 	uint32_t xadj = 0;
-	while (xg < maxGridSize) {
+	while (xg < maxGridWidth) {
 		xadj += xg >> 1;
 		xg <<= 1;
 	}
 
 	uint32_t yadj = 0;
-	while (yg < maxGridSize) {
+	while (yg < maxGridHeight) {
 		yadj += yg >> 1;
 		yg <<= 1;
 	}
@@ -1481,7 +1482,7 @@ void renderGridClipNoRotate(
 		int32_t xi = (int32_t)floor(x);
 		int32_t xi_adj = xi + xadj;
 
-		int32_t onMaxGrid = (xi_adj >= 0 && xi_adj < (int32_t)maxGridSize);
+		int32_t onMaxGrid = (xi_adj >= 0 && xi_adj < (int32_t)maxGridWidth);
 
 		if (x >= 0 && ((xi & wt) == (xi & wm))) {
 			xOffsets[i] = xi & wm;
@@ -1570,7 +1571,7 @@ void renderGridClipNoRotate(
 				out32 += 8;
 			}
 		} else {
-			if (yi + yadj >= 0 && yi + yadj < maxGridSize) {
+			if (yi + yadj >= 0 && yi + yadj < maxGridHeight) {
 				// on max grid
 				const int32_t *restrict xMaxPtr = xMaxOffsets;
 
@@ -1779,7 +1780,8 @@ void renderOverlayClipNoRotate(
 	const uint32_t state5,
 	const uint32_t state6,
 	const uint32_t aliveStart,
-	const uint32_t maxGridSize,
+	const uint32_t maxGridWidth,
+	const uint32_t maxGridHeight,
 	uint32_t xg,
 	uint32_t yg,
 	const uint32_t offMaxGrid,
@@ -1803,13 +1805,13 @@ void renderOverlayClipNoRotate(
 
 	// compute the x and y adjustments for full grid size
 	uint32_t xadj = 0;
-	while (xg < maxGridSize) {
+	while (xg < maxGridWidth) {
 		xadj += xg >> 1;
 		xg <<= 1;
 	}
 
 	uint32_t yadj = 0;
-	while (yg < maxGridSize) {
+	while (yg < maxGridHeight) {
 		yadj += yg >> 1;
 		yg <<= 1;
 	}
@@ -1827,7 +1829,7 @@ void renderOverlayClipNoRotate(
 		if (x >= 0 && ((xi & wt) == (xi & wm))) {
 			xOffsets[i] = xi & wm;
 		} else {
-			if (xi + xadj >= 0 && xi + xadj < maxGridSize) {
+			if (xi + xadj >= 0 && xi + xadj < maxGridWidth) {
 				xOffsets[i] = offGridValue;
 			} else {
 				xOffsets[i] = offMaxGridValue;
@@ -1839,7 +1841,7 @@ void renderOverlayClipNoRotate(
 	x = sx;
 	for (uint32_t i = 0; i < displayWidth; i++) {
 		int32_t xi = (int32_t)floor(x);
-		if (xi + xadj >= 0 && xi + xadj < maxGridSize) {
+		if (xi + xadj >= 0 && xi + xadj < maxGridWidth) {
 			xMaxOffsets[i] = 0;
 		} else {
 			xMaxOffsets[i] = offMaxGridValue;
@@ -2000,7 +2002,7 @@ void renderOverlayClipNoRotate(
 			}
 		} else {
 			// check if this row is off the grid or the max grid
-			if (yi + yadj >= 0 && yi + yadj < maxGridSize) {
+			if (yi + yadj >= 0 && yi + yadj < maxGridHeight) {
 				// off the grid so need to display both grid and max grid colours
 				for (uint32_t w = 0; w < w8; w++) {
 					// load 8 pixel indices indicating off grid or off max grid

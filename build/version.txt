@@ -1,3 +1,23 @@
+Build 1417
+- Tilt can now be used with hexagonal and triangular grids, from the Tilt control, keyboard, script commands, waypoints and POIs
+- 1D patterns now age down the pattern: cells that stay alive go from ALIVE to ALIVERAMP, and cells that die leave history below them
+- the playback speed slider now gets wider in wide viewers
+- Snap Angle now snaps to the nearest 15 degrees (previously 45 degrees)
+- cell maps for PCA patterns now have lines between the four parts of each cell
+- fixed the parts of PCA cells being in the wrong positions in cell maps
+- fixed gaps between hexagons in different states when rotated
+- fixed hexagons, triangles and squares moving slightly when rotated by multiples of 60 or 90 degrees
+- fixed Tilt being applied repeatedly during playback when high-speed rendering is disabled
+- fixed the zoom slider being too wide in scaled popup windows
+- changed the Golly theme background to grey for 1D rules that use a RuleTable, to match Golly
+
+Build 1416
+- the minimum zoom is now -64 (previously -32) so wide patterns fit in smaller viewers
+
+Build 1415
+- MAXGRIDSIZE can now set the width and height separately (width 9 to 15, height 8 to 15 and a total of up to 28, such as 15 13 for 32768 x 8192)
+- patterns up to 32768 cells wide or high can now be used
+
 Build 1414
 - added support for the circles, diamonds, hexagons and triangles icon sets in rule tables
 - fixed rule tables with an unknown icon set name not loading

@@ -952,7 +952,7 @@ This file is part of LifeViewer
 		y = this.renderHelpLine(view, view.altKeyText + " <", "rotate left 45 degrees", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, view.altKeyText + " >", "rotate right 45 degrees", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "5", "reset angle", ctx, x, y, height, helpLine);
-		y = this.renderHelpLine(view, view.altKeyText + " /", "snap angle to nearest 45 degrees", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, view.altKeyText + " /", "snap angle to nearest 15 degrees", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "'", "tilt down", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "/", "tilt up", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "@", "reset tilt", ctx, x, y, height, helpLine);
@@ -1297,8 +1297,8 @@ This file is part of LifeViewer
 		y = this.renderHelpLine(view, "", "Camera:", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.angleWord + " <0..359>", "set camera angle", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.tiltWord + " <0.0..5.0>", "set camera tilt", ctx, x, y, height, helpLine);
-		y = this.renderHelpLine(view, Keywords.xWord + " <-" + (view.engine.maxGridSize >> 1) + ".." + (view.engine.maxGridSize >> 1) + ">", "set camera x position", ctx, x, y, height, helpLine);
-		y = this.renderHelpLine(view, Keywords.yWord + " <-" + (view.engine.maxGridSize >> 1) + ".." + (view.engine.maxGridSize >> 1) + ">", "set camera y position", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, Keywords.xWord + " <-" + (view.engine.maxGridWidth >> 1) + ".." + (view.engine.maxGridWidth >> 1) + ">", "set camera x position", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, Keywords.yWord + " <-" + (view.engine.maxGridHeight >> 1) + ".." + (view.engine.maxGridHeight >> 1) + ">", "set camera y position", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.zoomWord + " <" + Number(-1 / ViewConstants.minZoom).toFixed(1) + ".." + (view.maxZoom).toFixed(1) + ">", "set camera zoom", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.alternateZoomWord, "same as " + Keywords.zoomWord, ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.autoFitWord + " (" + Keywords.offWord + ")", "fit pattern to display", ctx, x, y, height, helpLine);
@@ -1580,12 +1580,13 @@ This file is part of LifeViewer
 		view.helpSections[sectionNum] = [view.lineNo, "Pattern"];
 		sectionNum += 1;
 		y = this.renderHelpLine(view, "", "Pattern:", ctx, x, y, height, helpLine);
-		y = this.renderHelpLine(view, Keywords.xOffsetWord + " <-" + (view.engine.maxGridSize >> 1) + ".." + (view.engine.maxGridSize >> 1) + ">", "set pattern x offset", ctx, x, y, height, helpLine);
-		y = this.renderHelpLine(view, Keywords.yOffsetWord + " <-" + (view.engine.maxGridSize >> 1) + ".." + (view.engine.maxGridSize >> 1) + ">", "set pattern y offset", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, Keywords.xOffsetWord + " <-" + (view.engine.maxGridWidth >> 1) + ".." + (view.engine.maxGridWidth >> 1) + ">", "set pattern x offset", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, Keywords.yOffsetWord + " <-" + (view.engine.maxGridHeight >> 1) + ".." + (view.engine.maxGridHeight >> 1) + ">", "set pattern y offset", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.deleteRangeWord + " <" + ViewConstants.minDeleteRadius + ".." + ViewConstants.maxDeleteRadius + ">", "set boundary delete range", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.noCopyWord, "disable pattern source copy", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.noSourceWord, "hide pattern source", ctx, x, y, height, helpLine);
-		y = this.renderHelpLine(view, Keywords.maxGridSizeWord + " <" + ViewConstants.minGridPower + ".." + ViewConstants.maxGridPower + ">", "set maximum grid size 2^n", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, Keywords.maxGridSizeWord + " <" + ViewConstants.minGridPower + ".." + (ViewConstants.maxGridCellsPower >> 1) + ">", "set maximum grid size 2^n", ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, Keywords.maxGridSizeWord + " <" + ViewConstants.minGridPower + ".." + ViewConstants.maxGridPower + "> <" + ViewConstants.minGridHeightPower + ".." + ViewConstants.maxGridPower + ">", "set maximum width and height (sum up to " + ViewConstants.maxGridCellsPower + ")", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.recipeWord + " name X Y (<1..>)+", "create a named recipe", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, Keywords.rleWord + " name rle|" + Keywords.randomCellsWord + " W H", "create a named set of cells", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, " (X Y) (TRANS)", "... X Y and transformation", ctx, x, y, height, helpLine);
@@ -2104,7 +2105,7 @@ This file is part of LifeViewer
 		sectionNum += 1;
 		y = this.renderHelpLine(view, "", "Grid:", ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "Size", view.engine.width + " \u00D7 " + view.engine.height, ctx, x, y, height, helpLine);
-		y = this.renderHelpLine(view, "Maximum", view.engine.maxGridSize + " \u00D7 " + view.engine.maxGridSize, ctx, x, y, height, helpLine);
+		y = this.renderHelpLine(view, "Maximum", view.engine.maxGridWidth + " \u00D7 " + view.engine.maxGridHeight, ctx, x, y, height, helpLine);
 		y = this.renderHelpLine(view, "Area", this.areaString(view), ctx, x, y, height, helpLine);
 		if (view.engine.isRuleTree || view.engine.isExtended) {
 			if ((view.engine.counter & 1) !== 0) {

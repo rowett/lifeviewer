@@ -634,10 +634,10 @@ This file is part of LifeViewer
 						}
 						break;
 
-					// '/' for snap angle to nearest 45 degrees
+					// '/' for snap angle to nearest 15 degrees
 					case 191:
 						if (!me.angleItem.locked) {
-							me.snapToNearest45Pressed(me);
+							me.snapToNearest15Pressed(me);
 						}
 						break;
 

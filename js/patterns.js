@@ -568,8 +568,11 @@ This file is part of LifeViewer
 		/** @const {number} */ this.negativeBit = 13;
 
 		// maximum width and height of patterns
-		/** @const {number} */ this.maxWidth = 16384;
-		/** @const {number} */ this.maxHeight = 16384;
+		/** @const {number} */ this.maxWidth = 32768;
+		/** @const {number} */ this.maxHeight = 32768;
+
+		// maximum number of cells in the grid
+		/** @const {number} */ this.maxCells = 16384 * 16384;
 
 		// state count
 		/** @type {Uint32Array} */ this.stateCount = new Uint32Array(256);
@@ -1685,7 +1688,7 @@ This file is part of LifeViewer
 			pattern.width = maxX - minX + 1;
 
 			// check if the pattern is too big
-			if (pattern.width > this.maxWidth || pattern.height > this.maxHeight) {
+			if (this.isTooBig(pattern.width, pattern.height)) {
 				pattern.tooBig = true;
 				pattern.patternFormat = "Life 1.06";
 				return;
@@ -2055,7 +2058,7 @@ This file is part of LifeViewer
 			pattern.width = endX - startX + 1;
 
 			// check if the pattern is too big
-			if (pattern.width > this.maxWidth || pattern.height > this.maxHeight) {
+			if (this.isTooBig(pattern.width, pattern.height)) {
 				pattern.tooBig = true;
 				pattern.patternFormat = "Life 1.05";
 				return;
@@ -7161,7 +7164,7 @@ This file is part of LifeViewer
 		pattern.height = y;
 
 		// check if small enough to save
-		if (width > this.maxWidth || y > this.maxHeight) {
+		if (this.isTooBig(width, y)) {
 			// flag pattern too large
 			pattern.tooBig = true;
 			pattern.patternFormat = "RLE";
@@ -8983,7 +8986,7 @@ This file is part of LifeViewer
 			if (pattern.isLTL) {
 				border = pattern.rangeLTL * 6 + 3;
 			}
-			if (pattern.gridWidth > this.maxWidth - border || pattern.gridHeight > this.maxHeight - border) {
+			if (this.isTooBig(pattern.gridWidth + border, pattern.gridHeight + border)) {
 				// make invalid
 				this.failureReason = "Bounded grid too big";
 				this.executable = false;
@@ -9270,6 +9273,22 @@ This file is part of LifeViewer
 				this.clearIllegalStates(pattern, maxStates);
 			}
 		}
+	};
+
+	// check whether a pattern or bounded grid is too big for any grid (which has a power of two width and height)
+	/** @returns {boolean} */
+	PatternManager.prototype.isTooBig = function(/** @type {number} */ width, /** @type {number} */ height) {
+		var	/** @type {number} */ gridWidth = 1,
+			/** @type {number} */ gridHeight = 1;
+
+		while (gridWidth < width) {
+			gridWidth *= 2;
+		}
+		while (gridHeight < height) {
+			gridHeight *= 2;
+		}
+
+		return width > this.maxWidth || height > this.maxHeight || gridWidth * gridHeight > this.maxCells;
 	};
 
 	// decode rule table icons

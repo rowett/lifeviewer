@@ -132,7 +132,7 @@ This file is part of LifeViewer
 			[0x000000, 0xf0f0f0, 0xf0f0f0], // Red
 			[0x000000, 0x00f000, 0x00c090], // LifeHistory
 			[0x000000, 0xffff00, 0xff9000], // Generations
-			[0x000000, 0x00ff7f, 0x7f00ff], // Golly
+			[0x303030, 0x00ff7f, 0x7f00ff], // Golly
 			[0x000000, 0xffff00, 0xffdb00], // MCell
 			[0xc0ffee, 0x000000, 0x008000], // Catagolue
 			[0x36393e, 0xffffff, 0xc0c0c0], // Caterer
@@ -268,7 +268,7 @@ This file is part of LifeViewer
 
 		// horizontal offset of hexagons from the cell position so the edges match rectangular cells: a quarter of a cell plus half of the
 		// height of the first corner (since columns slant by half a cell for each row)
-		/** @const {number} */ hexOffsetX : 0.25 + 1.16 / (4 * Math.sqrt(3)),
+		/** @const {number} */ hexOffsetX : 0.25 + 1 / 6,
 
 		// triangular y zoom factor
 		/** @const {number} */ triangularYFactor : Math.sqrt(3),
@@ -314,7 +314,9 @@ This file is part of LifeViewer
 
 		// minimum and maximum grid size 2^n
 		/** @const {number} */ minGridPower : 9,  // 2^9 = 512
-		/** @const {number} */ maxGridPower : 14,  // 2^14 = 16384
+		/** @const {number} */ minGridHeightPower : 8,  // 2^8 = 256
+		/** @const {number} */ maxGridPower : 15,  // 2^15 = 32768
+		/** @const {number} */ maxGridCellsPower : 28,  // 2^28 = 16384 x 16384 or 32768 x 8192
 		/** @const {number} */ defaultGridPower : 13,  // 2^13 = 8192
 
 		// icons
@@ -397,7 +399,7 @@ This file is part of LifeViewer
 		/** @const {string} */ externalViewerTitle : "LifeViewer",
 
 		// build version
-		/** @const {number} */ versionBuild : 1414,
+		/** @const {number} */ versionBuild : 1417,
 
 		// standard edition name
 		/** @const {string} */ standardEdition : "Standard",
@@ -452,7 +454,7 @@ This file is part of LifeViewer
 		/** @const {number} */ maxDefaultZoom : 32,
 
 		// minimum and maximum zoom
-		/** @const {number} */ minZoom : 1 / 32,
+		/** @const {number} */ minZoom : 1 / 64,
 		/** @const {number} */ maxZoom : 64,
 
 		// minimum and maximum tilt
@@ -460,7 +462,7 @@ This file is part of LifeViewer
 		/** @const {number} */ maxTilt : 5,
 
 		// minimum and maximum negative zoom
-		/** @const {number} */ minNegZoom : -32,
+		/** @const {number} */ minNegZoom : -64,
 		/** @const {number} */ maxNegZoom : -1,
 
 		// minimum and maximum zoom for annotations (so they won't fade at min or max camera zoom)
@@ -585,6 +587,10 @@ This file is part of LifeViewer
 
 		// maximum width for the zoom slider (gets wider if the window is wider than the default)
 		/** @const {number} */ zoomSliderMaxWidth : 292,
+
+		// default and maximum width for the playback speed slider (gets wider if the window is wider than the default)
+		/** @const {number} */ speedSliderDefaultWidth : 105,
+		/** @const {number} */ speedSliderMaxWidth : 420,
 
 		// custom colour usage states
 		/** @const {number} */ stateNotUsed : 0,
@@ -2505,8 +2511,8 @@ This file is part of LifeViewer
 		// fit to selection button
 		/** @type {MenuItem} */ this.fitSelectionButton = null;
 
-		// snap to nearest 45 angle button
-		/** @type {MenuItem} */ this.snapToNearest45Button = null;
+		// snap to nearest 15 angle button
+		/** @type {MenuItem} */ this.snapToNearest15Button = null;
 
 		// timing button
 		/** @type {MenuItem} */ this.fpsButton = null;
@@ -2966,7 +2972,8 @@ This file is part of LifeViewer
 		var	/** @type {Array} */ result = [true, x, y],
 			/** @type {number} */ wm = this.engine.widthMask,
 			/** @type {number} */ hm = this.engine.heightMask,
-			/** @type {number} */ maxGridSize = this.engine.maxGridSize,
+			/** @type {number} */ maxGridWidth = this.engine.maxGridWidth,
+			/** @type {number} */ maxGridHeight = this.engine.maxGridHeight,
 			/** @type {boolean} */ growX = false,
 			/** @type {boolean} */ growY = false,
 			/** @type {number} */ borderSize = 0;
@@ -2976,8 +2983,8 @@ This file is part of LifeViewer
 			result[0] = false;
 
 			// check if grid can grow in the required direction
-			growX = (this.engine.width < this.engine.maxGridSize) && (x !== (x & wm));
-			growY = (this.engine.height < this.engine.maxGridSize) && (y !== (y & hm));
+			growX = (this.engine.width < this.engine.maxGridWidth) && (x !== (x & wm));
+			growY = (this.engine.height < this.engine.maxGridHeight) && (y !== (y & hm));
 
 			// attempt to grow the grid
 			while (growX || growY) {
@@ -2994,8 +3001,8 @@ This file is part of LifeViewer
 				wm = this.engine.widthMask;
 				hm = this.engine.heightMask;
 
-				growX = (this.engine.width < maxGridSize) && (x !== (x & wm));
-				growY = (this.engine.height < maxGridSize) && (y !== (y & hm));
+				growX = (this.engine.width < maxGridWidth) && (x !== (x & wm));
+				growY = (this.engine.height < maxGridHeight) && (y !== (y & hm));
 			}
 
 			// check if the cell is on the expanded grid
@@ -3018,8 +3025,8 @@ This file is part of LifeViewer
 				result[0] = false;
 
 				// check if grid can grow in the required direction
-				growX = (this.engine.width < maxGridSize) && ((x - borderSize < 0 || x + borderSize >= this.engine.width));
-				growY = (this.engine.height < maxGridSize) && ((y - borderSize < 0 || y + borderSize >= this.engine.height));
+				growX = (this.engine.width < maxGridWidth) && ((x - borderSize < 0 || x + borderSize >= this.engine.width));
+				growY = (this.engine.height < maxGridHeight) && ((y - borderSize < 0 || y + borderSize >= this.engine.height));
 
 				// attempt to grow the grid
 				while (growX || growY) {
@@ -3033,8 +3040,8 @@ This file is part of LifeViewer
 						y += this.engine.height >> 2;
 					}
 
-					growX = (this.engine.width < maxGridSize) && ((x - borderSize < 0 || x + borderSize >= this.engine.width));
-					growY = (this.engine.height < maxGridSize) && ((y - borderSize < 0 || y + borderSize >= this.engine.height));
+					growX = (this.engine.width < maxGridWidth) && ((x - borderSize < 0 || x + borderSize >= this.engine.width));
+					growY = (this.engine.height < maxGridHeight) && ((y - borderSize < 0 || y + borderSize >= this.engine.height));
 				}
 
 				// at the maximum grid size cells can be used up to the boundary where they are killed
@@ -6373,14 +6380,17 @@ This file is part of LifeViewer
 
 			// check for positions with no cells: over the horizon or beyond the edge of the projected display
 			if (pz <= 0 || Math.abs(displayX) > this.displayWidth / 2 || Math.abs(displayY) > this.displayHeight / 2) {
-				result[0] = -this.engine.maxGridSize;
-				result[1] = -this.engine.maxGridSize;
+				result[0] = -this.engine.maxGridWidth;
+				result[1] = -this.engine.maxGridHeight;
 				return;
 			}
 		}
 
 		// apply rotation to the display position
 		if (this.engine.camAngle !== 0) {
+			// allow for rounding so positions at a right angle are in the same cells as the renderer uses
+			displayX += LifeConstants.cellEdgeAdjust * xZoom;
+			displayY += LifeConstants.cellEdgeAdjust * yZoom;
 			radius = Math.sqrt((displayX * displayX) + (displayY * displayY));
 			theta = Math.atan2(displayY, displayX) * (180 / Math.PI);
 			theta -= this.engine.camAngle;
@@ -6976,7 +6986,7 @@ This file is part of LifeViewer
 			/** @type {number} */ gridOffY = 0,
 
 			// display limit
-			/** @type {number} */ displayLimit = this.engine.maxGridSize > 9999 ? 99999 : 9999,
+			/** @type {number} */ displayLimit = Math.max(this.engine.maxGridWidth, this.engine.maxGridHeight) > 9999 ? 99999 : 9999,
 
 			// bounded grid top left
 			/** @type {number} */ boxOffset = this.engine.margolusOffsetX(),
@@ -6992,7 +7002,7 @@ This file is part of LifeViewer
 		this.updateCellLocation(this.viewMenu.mouseX, this.viewMenu.mouseY);
 
 		// check if there are mouse coordinates (or if the mouse is off the edge of a tilted display)
-		if (this.viewMenu.mouseX === -1 || this.cellX === -this.engine.maxGridSize) {
+		if (this.viewMenu.mouseX === -1 || this.cellX === -this.engine.maxGridWidth) {
 			// no coordinates to display
 			this.xyLabel.preText = "";
 
@@ -7029,20 +7039,20 @@ This file is part of LifeViewer
 			}
 
 			// check whether the cell is in the grid
-			gridOffX = (this.engine.maxGridSize - this.engine.width) / 2;
-			gridOffY = (this.engine.maxGridSize - this.engine.height) / 2;
+			gridOffX = (this.engine.maxGridWidth - this.engine.width) / 2;
+			gridOffY = (this.engine.maxGridHeight - this.engine.height) / 2;
 			if (this.cellX < -gridOffX || this.cellX >= this.engine.width + gridOffX || this.cellY < -gridOffY || this.cellY >= this.engine.height + gridOffY) {
 				cellName = "[boundary]";
 			} else {
 				cellName = stateDisplay + " (" + this.getStateName(stateDisplay) + ")";
 				if (this.engine.boundedGridType !== -1) {
 					if (this.engine.boundedGridWidth === 0) {
-						leftX = -this.engine.maxGridSize;
-						rightX = this.engine.maxGridSize * 2;
+						leftX = -this.engine.maxGridWidth;
+						rightX = this.engine.maxGridWidth * 2;
 					}
 					if (this.engine.boundedGridHeight === 0) {
-						bottomY = -this.engine.maxGridSize;
-						topY = this.engine.maxGridSize * 2;
+						bottomY = -this.engine.maxGridHeight;
+						topY = this.engine.maxGridHeight * 2;
 					}
 					if (this.cellX < leftX || this.cellX > rightX || this.cellY < bottomY || this.cellY > topY) {
 						if (this.engine.isBoundedEdge(this.cellX, this.cellY)) {
@@ -7448,14 +7458,16 @@ This file is part of LifeViewer
 						}
 					}
 
-					// tilt, layers and depth are not used for hexagonal or triangular grids
-					if (!(me.engine.isHex || me.engine.isTriangular || me.engine.isNone)) {
-						// set tilt and update tilt control
+					// set tilt and update tilt control
+					if (!me.engine.isNone) {
 						me.engine.tilt = currentWaypoint.tilt;
 						if (me.tiltItem) {
 							me.tiltItem.current = [me.convertFromTilt(me.engine.tilt), me.engine.tilt];
 						}
+					}
 
+					// layers and depth are not used for hexagonal or triangular grids
+					if (!(me.engine.isHex || me.engine.isTriangular || me.engine.isNone)) {
 						// set layers
 						me.engine.layers = currentWaypoint.layers;
 						if (me.layersItem) {
@@ -7695,7 +7707,7 @@ This file is part of LifeViewer
 
 		// lock or unlock the controls
 		me.angleItem.locked = (me.controlsLocked && me.waypointsDefined) || me.engine.isNone;
-		me.tiltItem.locked = (me.controlsLocked && me.waypointsDefined) || me.engine.isHex || me.engine.isTriangular || me.engine.isNone;
+		me.tiltItem.locked = (me.controlsLocked && me.waypointsDefined) || me.engine.isNone;
 		me.autoFitToggle.locked = me.controlsLocked && me.waypointsDefined;
 		me.fitButton.locked = me.controlsLocked || (me.autoFit && me.generationOn);
 		me.speedRange.locked = (me.controlsLocked && me.waypointsDefined) || me.scriptSpeed;
@@ -7704,7 +7716,7 @@ This file is part of LifeViewer
 		me.zoomItem.locked = me.controlsLocked || me.autoFit;
 		me.layersItem.locked = (me.controlsLocked && me.waypointsDefined) || me.engine.isHex || me.engine.isTriangular || me.engine.isNone;
 		me.depthItem.locked = (me.controlsLocked && me.waypointsDefined) || me.engine.isHex || me.engine.isTriangular || me.engine.isNone;
-		me.snapToNearest45Button.locked = me.engine.isNone;
+		me.snapToNearest15Button.locked = me.engine.isNone;
 
 		// check if the mouse wheel scrolled
 		if (me.wheelDelta) {
@@ -7774,8 +7786,8 @@ This file is part of LifeViewer
 			me.menuManager.updateCount = 2;
 		}
 
-		// draw stars if switched on
-		if (me.starsOn) {
+		// draw stars if switched on (they are already in the image between updates)
+		if (me.starsOn && drawNow) {
 			me.drawStars();
 		}
 
@@ -7784,8 +7796,8 @@ This file is part of LifeViewer
 			me.menuManager.setAutoUpdate(true);
 		}
 
-		// draw grid (disable tilt if editing)
-		me.engine.drawGrid(me.canTilt());
+		// draw grid (disable tilt if editing, or between updates since the image is already tilted)
+		me.engine.drawGrid(me.canTilt() && drawNow);
 
 		// check if hexagons or triangles should be drawn
 		if (me.engine.drawingPolygons()) {
@@ -7871,7 +7883,7 @@ This file is part of LifeViewer
 			me.middleBox.leftX = me.engine.zoomBox.leftX;
 			me.middleBox.bottomY = me.engine.zoomBox.bottomY;
 			me.middleBox.rightX = me.engine.zoomBox.rightX;
-			me.middleBox.topY = me.engine.zoomBox.topY;
+			me.middleBox.topY = me.engine.getWolframLastRow();
 			me.checkGridSize(me, me.middleBox);
 		}
 
@@ -8389,7 +8401,7 @@ This file is part of LifeViewer
 		shown = hide || !this.showActionsSettings;
 		this.centerPatternButton.deleted = shown;
 		this.clearDrawingStateButton.deleted = shown;
-		this.snapToNearest45Button.deleted = shown;
+		this.snapToNearest15Button.deleted = shown;
 		this.saveViewButton.deleted = shown;
 		this.restoreViewButton.deleted = shown;
 		this.fitSelectionButton.deleted = shown;
@@ -8945,7 +8957,7 @@ This file is part of LifeViewer
 			this.middleBox.leftX = this.engine.zoomBox.leftX;
 			this.middleBox.bottomY = this.engine.zoomBox.bottomY;
 			this.middleBox.rightX = this.engine.zoomBox.rightX;
-			this.middleBox.topY = this.engine.zoomBox.topY;
+			this.middleBox.topY = this.engine.getWolframLastRow();
 			this.checkGridSize(this, this.middleBox);
 		}
 	};
@@ -14925,7 +14937,7 @@ This file is part of LifeViewer
 	View.prototype.setCameraFromPOI = function(/** @type {View} */ me, /** @type {number} */ poiNumber) {
 		// get the point of interest
 		var	/** @type {Waypoint} */ poi = me.waypointManager.poiList[poiNumber],
-			/** @const {boolean} */ canTilt = !(me.engine.isHex || me.engine.isTriangular);
+			/** @const {boolean} */ canLayer = !(me.engine.isHex || me.engine.isTriangular);
 
 		// save start point
 		me.startXPOI = me.engine.width / 2 - me.engine.xOff;
@@ -14934,7 +14946,7 @@ This file is part of LifeViewer
 		me.startAnglePOI = me.engine.angle;
 		me.startTiltPOI = me.engine.tilt;
 
-		// save end point (tilt, depth and layers are not used for hexagonal or triangular grids, the same as the script commands)
+		// save end point (depth and layers are not used for hexagonal or triangular grids, the same as the script commands)
 		if (poi.xDefined) {
 			me.endXPOI = poi.x + me.hexCameraOffset();
 		} else {
@@ -14955,21 +14967,21 @@ This file is part of LifeViewer
 		} else {
 			me.endAnglePOI = me.startAnglePOI;
 		}
-		if (poi.tiltDefined && canTilt) {
+		if (poi.tiltDefined) {
 			me.endTiltPOI = poi.tilt;
 		} else {
 			me.endTiltPOI = me.startTiltPOI;
 		}
 
 		// check for depth
-		me.depthPOIused = poi.depthDefined && canTilt && !me.engine.isNone;
+		me.depthPOIused = poi.depthDefined && canLayer && !me.engine.isNone;
 		if (me.depthPOIused) {
 			me.startDepthPOI = me.engine.layerDepth;
 			me.endDepthPOI = poi.depth / ViewConstants.depthScale;
 		}
 
 		// check for layers
-		me.layersPOIused = poi.layersDefined && canTilt && !me.engine.isNone;
+		me.layersPOIused = poi.layersDefined && canLayer && !me.engine.isNone;
 		if (me.layersPOIused) {
 			me.startLayersPOI = me.engine.layers;
 			me.endLayersPOI = poi.layers;
@@ -19762,11 +19774,11 @@ This file is part of LifeViewer
 		me.displayLastIdentifyResults(me);
 	};
 
-	// snap angle to nearest 45 degrees
-	View.prototype.snapToNearest45Pressed = function(/** @type {View} */ me) {
+	// snap angle to nearest 15 degrees
+	View.prototype.snapToNearest15Pressed = function(/** @type {View} */ me) {
 		var	/** @type {number} */ value = me.angleItem.current[0];
 
-		value = Math.floor((value + 45 / 2) / 45) * 45;
+		value = Math.floor((value + 15 / 2) / 15) * 15;
 
 		// wrap if required
 		if (value >= 360) {
@@ -21360,9 +21372,9 @@ This file is part of LifeViewer
 		this.clearDrawingStateButton = this.viewMenu.addButtonItem(this.clearDrawingCellsPressed, Menu.middle, -100, -50, 180, 40, "Clear Drawing");
 		this.clearDrawingStateButton.toolTip = "clear drawing state cells [" + this.controlKeyText + " " + this.altKeyText + " K]";
 
-		// snap angle to nearest 45 degrees
-		this.snapToNearest45Button = this.viewMenu.addButtonItem(this.snapToNearest45Pressed, Menu.middle, 100, -50, 180, 40, "Snap Angle");
-		this.snapToNearest45Button.toolTip = "snap angle to nearest 45 degrees [" + this.altKeyText + " /]";
+		// snap angle to nearest 15 degrees
+		this.snapToNearest15Button = this.viewMenu.addButtonItem(this.snapToNearest15Pressed, Menu.middle, 100, -50, 180, 40, "Snap Angle");
+		this.snapToNearest15Button.toolTip = "snap angle to nearest 15 degrees [" + this.altKeyText + " /]";
 
 		// save view
 		this.saveViewButton = this.viewMenu.addButtonItem(this.saveViewPressed, Menu.middle, -100, 0, 180, 40, "Save View");
@@ -21473,7 +21485,7 @@ This file is part of LifeViewer
 		this.speed1Button.toolTip = "set 1\u00D7 playback speed [0]";
 
 		// add the speed range
-		this.speedRange = this.viewMenu.addRangeItem(this.viewSpeedRange, Menu.southEast, -360, -40, 105, 40, 0, 2, 1, true, "", "", -1);
+		this.speedRange = this.viewMenu.addRangeItem(this.viewSpeedRange, Menu.southEast, -360, -40, ViewConstants.speedSliderDefaultWidth, 40, 0, 2, 1, true, "", "", -1);
 		this.speedRange.toolTip = "playback speed [+ / -]";
 
 		// add the actual step label
@@ -21708,7 +21720,7 @@ This file is part of LifeViewer
 			this.patternButton, this.clipboardButton, this.infoButton, this.displayButton, this.playbackButton, this.throttleToggle, this.showLagToggle, this.shrinkButton,
 			this.escButton, this.autoHideButton, this.densityButton, this.autoGridButton, this.altGridButton, this.integerZoomButton, this.centerPatternButton, this.hexCellButton, this.bordersButton,
 			this.labelButton, this.killButton, this.graphButton, this.fpsButton, this.clearDrawingStateButton, this.timingDetailButton, this.infoBarButton, this.starsButton,
-			this.resetAllButton, this.stopAllButton, this.stopOthersButton, this.snapToNearest45Button, this.historyFitButton, this.majorButton, this.prevUniverseButton,
+			this.resetAllButton, this.stopAllButton, this.stopOthersButton, this.snapToNearest15Button, this.historyFitButton, this.majorButton, this.prevUniverseButton,
 			this.nextUniverseButton, this.multiverseButton, this.actionsButton, this.saveViewButton, this.restoreViewButton, this.lastIdentifyResultsButton, this.photosensitivityButton], []);
 
 		// add statistics items to the toggle
@@ -22027,7 +22039,8 @@ This file is part of LifeViewer
 		this.ignorePauseRequests = false;
 
 		// reset maximum grid size
-		this.engine.maxGridSize = 1 << ViewConstants.defaultGridPower;
+		this.engine.maxGridWidth = 1 << ViewConstants.defaultGridPower;
+		this.engine.maxGridHeight = 1 << ViewConstants.defaultGridPower;
 
 		// clear theme requested
 		this.themeRequested = -1;
@@ -22212,6 +22225,21 @@ This file is part of LifeViewer
 		}
 	};
 
+	// resize the zoom and playback speed sliders to use the extra space if the viewer is wider than the default
+	View.prototype.resizeSliders = function() {
+		var	/** @const {number} */ extra = Math.max(0, Math.floor(this.displayWidth / this.viewMenu.xScale) - ViewConstants.minViewerWidth),
+			/** @const {number} */ speedExtra = Math.min(extra, ViewConstants.speedSliderMaxWidth - ViewConstants.speedSliderDefaultWidth);
+
+		this.zoomItem.setWidth(Math.min(ViewConstants.zoomSliderDefaultWidth + extra, ViewConstants.zoomSliderMaxWidth));
+
+		// the speed slider gets wider to the left so move the buttons beside it
+		this.speedRange.setWidth(ViewConstants.speedSliderDefaultWidth + speedExtra);
+		this.speedRange.setX(-360 - speedExtra);
+		this.speed1Button.setX(-405 - speedExtra);
+		this.redoButton.setX(-450 - speedExtra);
+		this.undoButton.setX(-495 - speedExtra);
+	};
+
 	// resize viewer
 	View.prototype.resize = function() {
 		// resize the canvases
@@ -22220,17 +22248,6 @@ This file is part of LifeViewer
 			Controller.popupWindow.resizeDx = this.lastPopupWidth - this.displayWidth;
 			this.lastPopupWidth = this.displayWidth;
 			this.popupWidthChanged = false;
-
-			// resize the zoom slider
-			if (this.displayWidth > ViewConstants.minViewerWidth * this.viewMenu.xScale) {
-				i = (this.displayWidth - ViewConstants.minViewerWidth) + ViewConstants.zoomSliderDefaultWidth;
-				if (i > ViewConstants.zoomSliderMaxWidth) {
-					i = ViewConstants.zoomSliderMaxWidth;
-				}
-				this.zoomItem.setWidth(i);
-			} else {
-				this.zoomItem.setWidth(ViewConstants.zoomSliderDefaultWidth);
-			}
 		}
 
 		// ensure minimum size
@@ -22240,6 +22257,9 @@ This file is part of LifeViewer
 		if (this.displayHeight < 4) {
 			this.displayHeight = 4;
 		}
+
+		// use any extra space for the sliders
+		this.resizeSliders();
 
 		this.mainCanvas.width = this.displayWidth;
 		this.mainCanvas.height = this.displayHeight;
@@ -23790,22 +23810,25 @@ This file is part of LifeViewer
 
 		// LtL and HROT rules can't use cells near the edge of the grid so increase the maximum grid size if most of it would be lost
 		if (me.engine.isHROT && me.engine.boundedGridType === -1) {
-			while (me.engine.maxGridSize < me.engine.HROT.xrange * 8 && me.engine.maxGridSize < (1 << ViewConstants.maxGridPower)) {
-				me.engine.maxGridSize <<= 1;
+			while (me.engine.maxGridWidth < me.engine.HROT.xrange * 8 && me.engine.maxGridWidth * me.engine.maxGridHeight < (1 << ViewConstants.maxGridCellsPower)) {
+				me.engine.maxGridWidth <<= 1;
+			}
+			while (me.engine.maxGridHeight < me.engine.HROT.xrange * 8 && me.engine.maxGridWidth * me.engine.maxGridHeight < (1 << ViewConstants.maxGridCellsPower)) {
+				me.engine.maxGridHeight <<= 1;
 			}
 		}
 
 		// reduce the maximum grid size if there is not enough memory for the rule
 		if (me.engine.limitGridSizeToMemory(Math.max(0, window.screen.width * window.screen.height * window.devicePixelRatio * window.devicePixelRatio - me.mainCanvas.width * me.mainCanvas.height) * 4)) {
-			console.warn("Maximum grid size limited to " + me.engine.maxGridSize + " by available memory");
+			console.warn("Maximum grid size limited to " + me.engine.maxGridWidth + " x " + me.engine.maxGridHeight + " by available memory");
 		}
 
 		// check pattern size (script command may have increased maximum allowed size)
 		borderSize = me.getSafeBorderSize();
 
-		if (pattern && ((pattern.width > (me.engine.maxGridSize - borderSize - (Math.abs(me.xOffset + me.posXOffset) * 2)) || (pattern.height > (me.engine.maxGridSize - borderSize - Math.abs(me.yOffset + me.posYOffset) * 2))))) {
+		if (pattern && ((pattern.width > (me.engine.maxGridWidth - borderSize - (Math.abs(me.xOffset + me.posXOffset) * 2)) || (pattern.height > (me.engine.maxGridHeight - borderSize - Math.abs(me.yOffset + me.posYOffset) * 2))))) {
 			// check if pattern would fit in the middle
-			if (!((pattern.width > me.engine.maxGridSize - borderSize) || (pattern.height > me.engine.maxGridSize - borderSize))) {
+			if (!((pattern.width > me.engine.maxGridWidth - borderSize) || (pattern.height > me.engine.maxGridHeight - borderSize))) {
 				me.failureReason = "Pattern too big at specified location";
 			} else {
 				me.failureReason = "Pattern too big";
@@ -23818,7 +23841,7 @@ This file is part of LifeViewer
 		if (pattern && (pattern.gridType !== -1)) {
 			borderSize = me.getSafeBorderSize();
 
-			if (pattern.gridWidth > me.engine.maxGridSize - borderSize || pattern.gridHeight > me.engine.maxGridSize - borderSize) {
+			if (pattern.gridWidth > me.engine.maxGridWidth - borderSize || pattern.gridHeight > me.engine.maxGridHeight - borderSize) {
 				// make invalid
 				me.failureReason = "Bounded grid too big";
 				me.executable = false;
@@ -23908,8 +23931,8 @@ This file is part of LifeViewer
 		}
 
 		// grow the grid if the pattern is too big to fit
-		growX = (me.engine.width < me.engine.maxGridSize) && ((neededWidth + borderSize + Math.abs(me.xOffset) * 2) >= me.engine.width);
-		growY = (me.engine.height < me.engine.maxGridSize) && ((neededHeight + borderSize + Math.abs(me.yOffset) * 2) >= me.engine.height);
+		growX = (me.engine.width < me.engine.maxGridWidth) && ((neededWidth + borderSize + Math.abs(me.xOffset) * 2) >= me.engine.width);
+		growY = (me.engine.height < me.engine.maxGridHeight) && ((neededHeight + borderSize + Math.abs(me.yOffset) * 2) >= me.engine.height);
 
 		while (growX || growY) {
 			// mark that grid needs to grow
@@ -23981,15 +24004,15 @@ This file is part of LifeViewer
 			if (me.engine.oscLength > 0) {
 				for (i = 0; i < me.engine.oscLength; i += 1) {
 					idCurrent = me.engine.boxList[(i << 1) + 1];
-					idLeft = (idCurrent >> 16) + xOffset;
+					idLeft = (idCurrent >>> 16) + xOffset;
 					idBottom = (idCurrent & 65535) + yOffset;
 					me.engine.boxList[(i << 1) + 1] = (idLeft << 16) | idBottom;
 				}
 			}
 
 			// see if the grid needs to grow further
-			growX = (me.engine.width < me.engine.maxGridSize) && ((neededWidth + borderSize + Math.abs(me.xOffset) * 2) >= me.engine.width);
-			growY = (me.engine.height < me.engine.maxGridSize) && ((neededHeight + borderSize + Math.abs(me.yOffset) * 2) >= me.engine.height);
+			growX = (me.engine.width < me.engine.maxGridWidth) && ((neededWidth + borderSize + Math.abs(me.xOffset) * 2) >= me.engine.width);
+			growY = (me.engine.height < me.engine.maxGridHeight) && ((neededHeight + borderSize + Math.abs(me.yOffset) * 2) >= me.engine.height);
 		}
 
 		if (gridGrew) {
@@ -24486,16 +24509,8 @@ This file is part of LifeViewer
 		// set the pause button
 		me.setPauseIcon(me.generationOn);
 
-		// resize the zoom slider
-		if (me.displayWidth > ViewConstants.minViewerWidth && !me.isInPopup) {
-			i = (me.displayWidth - ViewConstants.minViewerWidth) + ViewConstants.zoomSliderDefaultWidth;
-			if (i > ViewConstants.zoomSliderMaxWidth) {
-				i = ViewConstants.zoomSliderMaxWidth;
-			}
-			me.zoomItem.setWidth(i);
-		} else {
-			me.zoomItem.setWidth(ViewConstants.zoomSliderDefaultWidth);
-		}
+		// resize the zoom and playback speed sliders
+		me.resizeSliders();
 
 		// check whether to resize the canvas
 		if (resizeRequired || me.thumbnail) {
@@ -24746,8 +24761,8 @@ This file is part of LifeViewer
 		// check for chrome bug
 		me.checkForChromeBug();
 
-		// disable thumb launch if in safe mode and pattern size is MAXGRIDSIZE 14
-		me.menuManager.disableLaunch = me.safeMode && (me.engine.maxGridSize === (1 << ViewConstants.maxGridPower));
+		// disable thumb launch if in safe mode and the maximum grid size is the largest allowed (such as MAXGRIDSIZE 14)
+		me.menuManager.disableLaunch = me.safeMode && (me.engine.maxGridWidth * me.engine.maxGridHeight >= (1 << ViewConstants.maxGridCellsPower));
 
 		// schedule window resize
 		setTimeout(resizeWindow);
@@ -25533,6 +25548,22 @@ This file is part of LifeViewer
 		}
 	}
 
+	// check whether a pattern sets the maximum grid size to the largest allowed
+	/** @returns {boolean} */
+	function isLargestGrid(/** @type {string} */ text) {
+		var	/** @const {RegExp} */ regexp = new RegExp("\\s" + Keywords.maxGridSizeWord + "\\s+(\\d+)(?:\\s+(\\d+))?", "g"),
+			/** @type {Array<string>} */ match = regexp.exec(text),
+			/** @type {boolean} */ result = false;
+
+		while (match !== null && !result) {
+			// one number sets both the width and height
+			result = Number(match[1]) + Number(match[2] === undefined ? match[1] : match[2]) >= ViewConstants.maxGridCellsPower;
+			match = regexp.exec(text);
+		}
+
+		return result;
+	}
+
 	// check if a string is a valid pattern
 	function isPattern(/** @type {string} */ patternString, /** @type {Allocator} */ allocator, /** @type {PatternManager} */ manager, rleItem, textItem, canvasItem) {
 		var	/** @type {Pattern} */ pattern = null;
@@ -25602,16 +25633,8 @@ This file is part of LifeViewer
 				view.displayHeight = ViewConstants.preferredMenuHeight;
 			}
 
-			// resize the zoom slider
-			if (view.displayWidth > ViewConstants.minViewerWidth && !view.isInPopup) {
-				i = (view.displayWidth - ViewConstants.minViewerWidth) + ViewConstants.zoomSliderDefaultWidth;
-				if (i > ViewConstants.zoomSliderMaxWidth) {
-					i = ViewConstants.zoomSliderMaxWidth;
-				}
-				view.zoomItem.setWidth(i);
-			} else {
-				view.zoomItem.setWidth(ViewConstants.zoomSliderDefaultWidth);
-			}
+			// resize the zoom and playback speed sliders
+			view.resizeSliders();
 
 			// setup drawing states list
 			i = view.drawState;
@@ -25791,7 +25814,7 @@ This file is part of LifeViewer
 								console.time("read popup");
 
 								// check for safe mode
-								if (safeMode && textItem.innerHTML.indexOf(" " + Keywords.maxGridSizeWord + " 14") !== -1) {
+								if (safeMode && isLargestGrid(textItem.innerHTML)) {
 									unsafe += 1;
 								} else {
 									// remove any html tags from the text item and trim

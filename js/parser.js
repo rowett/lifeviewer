@@ -810,7 +810,8 @@ This file is part of LifeViewer
 			/** @type {Watch} */ watch = null,
 			/** @type {number} */ x = 0,
 			/** @type {number} */ y = 0,
-			/** @type {number} */ limit = view.engine.maxGridSize,
+			/** @const {number} */ limitX = view.engine.maxGridWidth,
+			/** @const {number} */ limitY = view.engine.maxGridHeight,
 			/** @type {boolean} */ more = true;
 
 		// check the name (the cells are still read if it is invalid so they do not cause more errors)
@@ -830,7 +831,7 @@ This file is part of LifeViewer
 				x = scriptReader.getNextTokenAsNumber();
 				if (scriptReader.nextTokenIsNumeric()) {
 					y = scriptReader.getNextTokenAsNumber();
-					if (error === "" && (x !== Math.floor(x) || y !== Math.floor(y) || x < -limit || x >= 2 * limit || y < -limit || y >= 2 * limit)) {
+					if (error === "" && (x !== Math.floor(x) || y !== Math.floor(y) || x < -limitX || x >= 2 * limitX || y < -limitY || y >= 2 * limitY)) {
 						error = "invalid coordinates " + x + " " + y;
 					}
 					watch.addCell(x, y);
@@ -1954,7 +1955,7 @@ This file is part of LifeViewer
 								numberValue = scriptReader.getNextTokenAsNumber();
 
 								// check it is in range
-								if (numberValue >= 0 && numberValue <= view.engine.maxGridSize / 2) {
+								if (numberValue >= 0 && numberValue <= Math.max(view.engine.maxGridWidth, view.engine.maxGridHeight) / 2) {
 									currentPolygonVDistance = numberValue;
 									itemValid = true;
 								}
@@ -2083,7 +2084,7 @@ This file is part of LifeViewer
 									y = scriptReader.getNextTokenAsNumber();
 
 									// check x and y are in range
-									if (x >= -view.engine.maxGridSize && x < (2 * view.engine.maxGridSize) && y >= -view.engine.maxGridSize && y < (2 * view.engine.maxGridSize)) {
+									if (x >= -view.engine.maxGridWidth && x < (2 * view.engine.maxGridWidth) && y >= -view.engine.maxGridHeight && y < (2 * view.engine.maxGridHeight)) {
 										coords[coords.length] = x;
 										coords[coords.length] = y;
 									} else {
@@ -2234,7 +2235,7 @@ This file is part of LifeViewer
 								numberValue = scriptReader.getNextTokenAsNumber();
 
 								// check it is in range
-								if (numberValue >= 0 && numberValue <= view.engine.maxGridSize / 2) {
+								if (numberValue >= 0 && numberValue <= Math.max(view.engine.maxGridWidth, view.engine.maxGridHeight) / 2) {
 									currentArrowVDistance = numberValue;
 									itemValid = true;
 								}
@@ -2370,7 +2371,7 @@ This file is part of LifeViewer
 								numberValue = scriptReader.getNextTokenAsNumber();
 
 								// check it is in range
-								if (numberValue >= -view.engine.maxGridSize && numberValue < (2 * view.engine.maxGridSize)) {
+								if (numberValue >= -view.engine.maxGridWidth && numberValue < (2 * view.engine.maxGridWidth)) {
 									isNumeric = false;
 									x = numberValue;
 
@@ -2382,7 +2383,7 @@ This file is part of LifeViewer
 										numberValue = scriptReader.getNextTokenAsNumber();
 
 										// check it is in range
-										if (numberValue >= -view.engine.maxGridSize && numberValue < (2 * view.engine.maxGridSize)) {
+										if (numberValue >= -view.engine.maxGridHeight && numberValue < (2 * view.engine.maxGridHeight)) {
 											isNumeric = false;
 											y = numberValue;
 
@@ -2394,7 +2395,7 @@ This file is part of LifeViewer
 												numberValue = scriptReader.getNextTokenAsNumber();
 
 												// check it is in range
-												if (numberValue >= -view.engine.maxGridSize && numberValue < (2 * view.engine.maxGridSize)) {
+												if (numberValue >= -view.engine.maxGridWidth && numberValue < (2 * view.engine.maxGridWidth)) {
 													isNumeric = false;
 													x2 = numberValue;
 
@@ -2406,7 +2407,7 @@ This file is part of LifeViewer
 														numberValue = scriptReader.getNextTokenAsNumber();
 
 														// check it is in range
-														if (numberValue >= -view.engine.maxGridSize && numberValue < (2 * view.engine.maxGridSize)) {
+														if (numberValue >= -view.engine.maxGridHeight && numberValue < (2 * view.engine.maxGridHeight)) {
 															isNumeric = false;
 															y2 = numberValue;
 
@@ -2537,7 +2538,7 @@ This file is part of LifeViewer
 								numberValue = scriptReader.getNextTokenAsNumber();
 
 								// check it is in range
-								if (numberValue >= 0 && numberValue <= view.engine.maxGridSize / 2) {
+								if (numberValue >= 0 && numberValue <= Math.max(view.engine.maxGridWidth, view.engine.maxGridHeight) / 2) {
 									currentLabelVDistance = numberValue;
 									itemValid = true;
 								}
@@ -2952,7 +2953,7 @@ This file is part of LifeViewer
 								numberValue = scriptReader.getNextTokenAsNumber();
 
 								// check it is in range
-								if (numberValue >= -view.engine.maxGridSize && numberValue < (2 * view.engine.maxGridSize)) {
+								if (numberValue >= -view.engine.maxGridWidth && numberValue < (2 * view.engine.maxGridWidth)) {
 									isNumeric = false;
 									x = numberValue;
 
@@ -2964,7 +2965,7 @@ This file is part of LifeViewer
 										numberValue = scriptReader.getNextTokenAsNumber();
 
 										// check it is in range
-										if (numberValue >= -view.engine.maxGridSize && numberValue < (2 * view.engine.maxGridSize)) {
+										if (numberValue >= -view.engine.maxGridHeight && numberValue < (2 * view.engine.maxGridHeight)) {
 											isNumeric = false;
 											y = numberValue;
 
@@ -3607,9 +3608,26 @@ This file is part of LifeViewer
 								// get the value
 								numberValue = scriptReader.getNextTokenAsInteger();
 
-								// check it is in range
-								if (numberValue >= ViewConstants.minGridPower && numberValue <= ViewConstants.maxGridPower) {
-									view.engine.maxGridSize = 1 << numberValue;
+								// check for height
+								if (scriptReader.nextTokenIsNumeric()) {
+									y = scriptReader.getNextTokenAsInteger();
+
+									// check they are in range and the grid would not have too many cells
+									if (numberValue < ViewConstants.minGridPower || numberValue > ViewConstants.maxGridPower) {
+										scriptErrors[scriptErrors.length] = [Keywords.maxGridSizeWord + " " + numberValue + " " + y, "width must be from " + ViewConstants.minGridPower + " to " + ViewConstants.maxGridPower];
+									} else if (y < ViewConstants.minGridHeightPower || y > ViewConstants.maxGridPower) {
+										scriptErrors[scriptErrors.length] = [Keywords.maxGridSizeWord + " " + numberValue + " " + y, "height must be from " + ViewConstants.minGridHeightPower + " to " + ViewConstants.maxGridPower];
+									} else if (numberValue + y > ViewConstants.maxGridCellsPower) {
+										scriptErrors[scriptErrors.length] = [Keywords.maxGridSizeWord + " " + numberValue + " " + y, "sum must be at most " + ViewConstants.maxGridCellsPower];
+									} else {
+										view.engine.maxGridWidth = 1 << numberValue;
+										view.engine.maxGridHeight = 1 << y;
+									}
+									itemValid = true;
+								} else if (numberValue >= ViewConstants.minGridPower && numberValue * 2 <= ViewConstants.maxGridCellsPower) {
+									// use the same width and height
+									view.engine.maxGridWidth = 1 << numberValue;
+									view.engine.maxGridHeight = 1 << numberValue;
 									itemValid = true;
 								}
 							}
@@ -4926,7 +4944,7 @@ This file is part of LifeViewer
 								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
-								if (numberValue >= -view.engine.maxGridSize / 2 && numberValue <= view.engine.maxGridSize / 2) {
+								if (numberValue >= -view.engine.maxGridWidth / 2 && numberValue <= view.engine.maxGridWidth / 2) {
 									// set x offset
 									view.xOffset = numberValue;
 									itemValid = true;
@@ -4944,7 +4962,7 @@ This file is part of LifeViewer
 								numberValue = scriptReader.getNextTokenAsInteger();
 
 								// check it is in range
-								if (numberValue >= -view.engine.maxGridSize / 2 && numberValue <= view.engine.maxGridSize / 2) {
+								if (numberValue >= -view.engine.maxGridHeight / 2 && numberValue <= view.engine.maxGridHeight / 2) {
 									// set y offset
 									view.yOffset = numberValue;
 									itemValid = true;
@@ -4962,7 +4980,7 @@ This file is part of LifeViewer
 								numberValue = scriptReader.getNextTokenAsNumber();
 
 								// check it is in range
-								if (numberValue >= -view.engine.maxGridSize / 2 && numberValue <= view.engine.maxGridSize / 2) {
+								if (numberValue >= -view.engine.maxGridWidth / 2 && numberValue <= view.engine.maxGridWidth / 2) {
 									// check if x already defined
 									if (currentWaypoint.xDefined && !view.initialX && !suppressErrors.x) {
 										scriptErrors[scriptErrors.length] = [Keywords.xWord + " " + numberValue, "overwrites " + -currentWaypoint.x];
@@ -5000,7 +5018,7 @@ This file is part of LifeViewer
 								numberValue = scriptReader.getNextTokenAsNumber();
 
 								// check it is in range
-								if (numberValue >= -view.engine.maxGridSize / 2 && numberValue <= view.engine.maxGridSize / 2) {
+								if (numberValue >= -view.engine.maxGridHeight / 2 && numberValue <= view.engine.maxGridHeight / 2) {
 									// check if y already defined
 									if (currentWaypoint.yDefined && !view.initialY && !suppressErrors.y) {
 										scriptErrors[scriptErrors.length] = [Keywords.yWord + " " + numberValue, "overwrites " + -currentWaypoint.y];
@@ -6416,13 +6434,13 @@ This file is part of LifeViewer
 				view.engine.angle = currentWaypoint.angle;
 			}
 
-			// set tilt, depth and layers
-			if (!(view.engine.isTriangular || view.engine.isHex)) {
-				// set tilt
-				if (currentWaypoint.tiltDefined) {
-					view.engine.tilt = currentWaypoint.tilt;
-				}
+			// set tilt
+			if (currentWaypoint.tiltDefined) {
+				view.engine.tilt = currentWaypoint.tilt;
+			}
 
+			// set depth and layers
+			if (!(view.engine.isTriangular || view.engine.isHex)) {
 				// set depth
 				if (!view.engine.isNone) {
 					if (currentWaypoint.depthDefined) {
@@ -6589,12 +6607,12 @@ This file is part of LifeViewer
 			}
 
 			// check if x or y offset make the pattern not fit on the maximum grid
-			if (view.xOffset !== 0 && (view.patternWidth + view.maxStepSpeed + Math.abs(view.xOffset) * 2 >= view.engine.maxGridSize)) {
+			if (view.xOffset !== 0 && (view.patternWidth + view.maxStepSpeed + Math.abs(view.xOffset) * 2 >= view.engine.maxGridWidth)) {
 				scriptErrors[scriptErrors.length] = [Keywords.xOffsetWord + " " + view.xOffset, "pattern does not fit on grid at view offset"];
 				view.xOffset = 0;
 			}
 
-			if (view.yOffset !== 0 && (view.patternHeight + view.maxStepSpeed + Math.abs(view.yOffset) * 2 >= view.engine.maxGridSize)) {
+			if (view.yOffset !== 0 && (view.patternHeight + view.maxStepSpeed + Math.abs(view.yOffset) * 2 >= view.engine.maxGridHeight)) {
 				scriptErrors[scriptErrors.length] = [Keywords.yOffsetWord + " " + view.yOffset, "pattern does not fit on grid at view offset"];
 				view.yOffset = 0;
 			}
